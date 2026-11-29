@@ -482,6 +482,17 @@ class PaymentService:
                         att.lease_owner = None
                         att.failure_reason = att.failure_reason or "Reconciliation confirmed no gateway order after recovery window."
 
+                except HTTPException as rec_err:
+                    # Preserve deliberate conflict responses for a still-live recovery window.
+                    if rec_err.status_code == status.HTTP_409_CONFLICT:
+                        raise
+                    logger.warning("Uncertain order receipt check failed for %s: %s", rcpt, rec_err)
+                    # A failed provider lookup is not evidence that the order was not created.
+                    # Stop here: creating another order could charge the customer twice.
+                    raise HTTPException(
+                        status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                        detail="Unable to verify the previous Razorpay order attempt. Retry after gateway reconciliation; no replacement order was created.",
+                    ) from rec_err
                 except Exception as rec_err:
                     logger.warning("Uncertain order receipt check failed for %s: %s", rcpt, rec_err)
                     # A failed provider lookup is not evidence that the order was not created.
