@@ -3385,6 +3385,7 @@ class PaymentService:
                 )
             )
             await self._commit_or_500("payment capture reconciliation anomaly")
+            anomaly = await _open_ride_fare_anomaly(target_payment_id)
             return {
                 "already_processed": False,
                 "status": "RECONCILIATION_REQUIRED",
@@ -3395,7 +3396,7 @@ class PaymentService:
                 "ride_id": final_ride_id,
                 "amount_cents": final_amount_cents,
                 "purpose": final_purpose,
-                "reconciliation_anomaly_id": None,
+                "reconciliation_anomaly_id": anomaly.id if anomaly else None,
                 "message": reason,
             }
 
