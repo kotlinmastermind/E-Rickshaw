@@ -105,7 +105,9 @@ async def test_driver_cell_migration_on_movement(db_session):
     Old cell must not retain the driver; new cell must contain the driver.
     """
     driver_id = f"migrating_driver_{uuid.uuid4().hex[:6]}"
-    live_loc = LiveLocationService(db=db_session)
+    # This test isolates Redis/H3 cell migration. Database-backed availability
+    # reconciliation is covered by the dedicated availability race tests below.
+    live_loc = LiveLocationService(db=None)
 
     # Position 1: Central Delhi (Cell A)
     res_a = await live_loc.ingest_driver_location(
@@ -310,7 +312,9 @@ async def test_offline_cleanup_removes_from_h3_index(db_session):
     purged from the H3 spatial sets to prevent phantom dispatches.
     """
     driver_id = f"offline_test_{uuid.uuid4().hex[:6]}"
-    live_loc = LiveLocationService(db=db_session)
+    # Exercise Redis index removal without requiring a persisted availability row.
+    # DB-authoritative availability transitions are covered by dedicated tests.
+    live_loc = LiveLocationService(db=None)
 
     res = await live_loc.ingest_driver_location(
         driver_id=driver_id,
