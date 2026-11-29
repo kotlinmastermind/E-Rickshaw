@@ -1,6 +1,6 @@
 import pytest
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
 from httpx import AsyncClient, ASGITransport
 from sqlalchemy import select
 
@@ -307,7 +307,7 @@ async def test_driver_shift_status_contract_is_authoritative(db_session):
         user_id=driver_user.id,
         token_hash=hash_secret(str(uuid.uuid4())),
         is_revoked=False,
-        expires_at=datetime.now(timezone.utc) + __import__("datetime").timedelta(days=1),
+        expires_at=datetime.now(timezone.utc) + timedelta(days=1),
     ))
     await db_session.commit()
 
@@ -328,7 +328,7 @@ async def test_driver_shift_status_contract_is_authoritative(db_session):
         assert off_data["forecast"] is None
         assert off_data["compliance_reminders"] is None
 
-        started_at = datetime.now(timezone.utc) - __import__("datetime").timedelta(minutes=35)
+        started_at = datetime.now(timezone.utc) - timedelta(minutes=35)
         shift = DriverShift(
             driver_id=driver_profile.id,
             started_at=started_at,
