@@ -219,6 +219,7 @@ async def create_ride_request(
     user: User = Depends(get_current_customer),
     db: AsyncSession = Depends(get_db)
 ):
+    customer_user_id = user.id
     clean_key = idempotency_key.strip() if idempotency_key is not None else None
     if idempotency_key is not None and (not clean_key or len(clean_key) > 128):
         raise HTTPException(status_code=400, detail="Idempotency-Key must contain 1 to 128 characters.")
@@ -233,7 +234,7 @@ async def create_ride_request(
             select(Ride)
             .join(CustomerProfile, Ride.customer_id == CustomerProfile.id)
             .where(
-                CustomerProfile.user_id == user.id,
+                CustomerProfile.user_id == customer_user_id,
                 Ride.booking_idempotency_key == clean_key
             )
         )
@@ -284,7 +285,7 @@ async def create_ride_request(
         )
     try:
         return await service.create_ride_request(
-            customer_user_id=user.id,
+            customer_user_id=customer_user_id,
             estimate_id=payload.estimate_id,
             category_id=payload.category_id,
             pickup_address=payload.pickup_address,
@@ -316,6 +317,7 @@ async def schedule_ride(
     user: User = Depends(get_current_customer),
     db: AsyncSession = Depends(get_db)
 ):
+    customer_user_id = user.id
     clean_key = idempotency_key.strip() if idempotency_key is not None else None
     if idempotency_key is not None and (not clean_key or len(clean_key) > 128):
         raise HTTPException(status_code=400, detail="Idempotency-Key must contain 1 to 128 characters.")
@@ -330,7 +332,7 @@ async def schedule_ride(
             select(Ride)
             .join(CustomerProfile, Ride.customer_id == CustomerProfile.id)
             .where(
-                CustomerProfile.user_id == user.id,
+                CustomerProfile.user_id == customer_user_id,
                 Ride.booking_idempotency_key == clean_key
             )
         )
@@ -371,7 +373,7 @@ async def schedule_ride(
         )
     try:
         return await service.create_ride_request(
-            customer_user_id=user.id,
+            customer_user_id=customer_user_id,
             estimate_id=payload.estimate_id,
             category_id=payload.category_id,
             pickup_address=payload.pickup_address,
