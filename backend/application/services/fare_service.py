@@ -7,6 +7,10 @@ from fastapi import HTTPException, status
 from backend.domain.models import FareRule, FareEstimate, VehicleCategory, SurgeRule, GeofenceZone
 from backend.integrations.maps.provider import get_maps_provider
 
+class FareRuleNotFoundError(HTTPException):
+    """Raised only when a category has no applicable active tariff."""
+
+
 class FareService:
     def __init__(self, db: AsyncSession):
         self.db = db
@@ -90,7 +94,7 @@ class FareService:
 
         if rule is None:
             city_str = f" in city '{city_code}'" if city_code else ""
-            raise HTTPException(
+            raise FareRuleNotFoundError(
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail=(
                     f"No active fare rule configured for vehicle category "
@@ -266,12 +270,9 @@ class FareService:
                     "icon_url": cat.icon_url,
                     "estimate": estimate
                 })
-            except HTTPException as exc:
-                # A missing tariff makes only that category unavailable for comparison.
-                # Authorization, service-area, routing and infrastructure failures must
-                # remain visible instead of returning a silently incomplete fare list.
-                if exc.status_code == status.HTTP_404_NOT_FOUND:
-                    continue
-                raise
+            except FareRuleNotFoundError:
+                # Only an unconfigured category is omitted. Route/provider 404s and
+                # every other operational failure remain visible to the caller.
+                continue
         return comparisons
 
