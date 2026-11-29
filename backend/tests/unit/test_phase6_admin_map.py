@@ -188,7 +188,8 @@ async def test_road_restrictions_endpoints(db_session):
         assert len(data) >= 1
 
 @pytest.mark.asyncio
-async def test_active_ride_driver_location_auto_crumb_persistence(db_session):
+@pytest.mark.parametrize("ride_status", ["IN_PROGRESS", "PAUSED"])
+async def test_active_ride_driver_location_auto_crumb_persistence(db_session, ride_status):
     """Verifies that driver location updates automatically record breadcrumbs for active rides."""
     from backend.domain.models import User, DriverProfile, DriverAvailability, Ride, RideLocationHistory
     from backend.application.services.driver_service import DriverService
@@ -227,7 +228,7 @@ async def test_active_ride_driver_location_auto_crumb_persistence(db_session):
         assigned_driver_id=profile.id,
         vehicle_category_id="cat-vip",
         fare_rule_id="rule-vip",
-        status="IN_PROGRESS",
+        status=ride_status,
         pickup_address="Rajiv Chowk Gate 2",
         pickup_latitude=28.6328,
         pickup_longitude=77.2195,
