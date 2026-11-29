@@ -537,8 +537,6 @@ class DriverFinancialService:
         shift.status = "COMPLETED"
         shift.end_odometer_km = end_odometer_km
         shift.online_minutes = duration_minutes
-        shift.on_trip_minutes = int(duration_minutes * 0.65)
-        shift.idle_minutes = duration_minutes - shift.on_trip_minutes - shift.break_minutes
 
         await self.db.commit()
         await self.db.refresh(shift)
@@ -554,7 +552,7 @@ class DriverFinancialService:
             "shift_gross_earnings_rupees": round(shift.shift_gross_earnings_cents / 100, 2),
             "shift_net_earnings_rupees": round(shift.shift_net_earnings_cents / 100, 2),
             "distance_km": round(shift.end_odometer_km - shift.start_odometer_km, 1) if shift.end_odometer_km is not None and shift.start_odometer_km is not None else None,
-            "message": "Shift concluded successfully. Final earnings synchronized to ledger."
+            "message": "Driver shift closed successfully."
         }
 
     async def get_current_shift_status(self, user_id_or_driver_id: str) -> Dict[str, Any]:
