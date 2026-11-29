@@ -137,6 +137,9 @@ class ConnectionManager:
         self.admin_channels: Set[WebSocket] = set()
         # active subscriber tasks: driver_id -> asyncio.Task
         self._driver_sub_tasks: Dict[str, asyncio.Task] = {}
+        # One Redis subscriber per worker while at least one Admin socket is connected.
+        self._worker_id = str(uuid.uuid4())
+        self._admin_pubsub_task: Optional[asyncio.Task] = None
 
     async def connect_ride(self, ride_id: str, websocket: WebSocket):
         await websocket.accept()
@@ -297,11 +300,21 @@ class ConnectionManager:
     async def connect_admin(self, websocket: WebSocket):
         await websocket.accept()
         self.admin_channels.add(websocket)
+        self._ensure_admin_pubsub_listener()
 
     def disconnect_admin(self, websocket: WebSocket):
         self.admin_channels.discard(websocket)
+        if not self.admin_channels and self._admin_pubsub_task and not self._admin_pubsub_task.done():
+            self._admin_pubsub_task.cancel()
+            self._admin_pubsub_task = None
 
-    async def broadcast_admin(self, message: dict):
+    def _ensure_admin_pubsub_listener(self):
+        if self.admin_channels and (
+            self._admin_pubsub_task is None or self._admin_pubsub_task.done()
+        ):
+            self._admin_pubsub_task = asyncio.create_task(self._admin_pubsub_listener())
+
+    async def _broadcast_admin_local(self, message: dict):
         dead_admin_sockets = set()
         for ws in list(self.admin_channels):
             try:
@@ -310,6 +323,66 @@ class ConnectionManager:
                 dead_admin_sockets.add(ws)
         for ws in dead_admin_sockets:
             self.admin_channels.discard(ws)
+
+    async def _admin_pubsub_listener(self):
+        """Forward Admin events published by other API workers to local Admin sockets."""
+        channel = "admin:operational-events"
+        backoff = 1.0
+        max_backoff = 30.0
+        while self.admin_channels:
+            pubsub = None
+            try:
+                pubsub = await redis_client.get_pubsub()
+                await pubsub.subscribe(channel)
+                backoff = 1.0
+                async for item in pubsub.listen():
+                    if not self.admin_channels:
+                        return
+                    if not item or item.get("type") != "message":
+                        continue
+                    raw_data = item.get("data")
+                    if not raw_data:
+                        continue
+                    try:
+                        envelope = json.loads(raw_data) if isinstance(raw_data, str) else raw_data
+                    except (json.JSONDecodeError, TypeError, ValueError):
+                        logger.warning("Discarding malformed Admin operational event from Redis Pub/Sub.")
+                        continue
+                    if not isinstance(envelope, dict) or envelope.get("origin") == self._worker_id:
+                        continue
+                    event = envelope.get("event")
+                    if isinstance(event, dict):
+                        await self._broadcast_admin_local(event)
+            except asyncio.CancelledError:
+                break
+            except Exception:
+                logger.exception("Admin operational event subscriber failed; retrying.")
+                if not self.admin_channels:
+                    break
+                try:
+                    await asyncio.sleep(backoff)
+                except asyncio.CancelledError:
+                    break
+                backoff = min(backoff * 2, max_backoff)
+            finally:
+                if pubsub:
+                    try:
+                        await pubsub.unsubscribe(channel)
+                        await pubsub.close()
+                    except Exception:
+                        pass
+
+    async def broadcast_admin(self, message: dict):
+        """Broadcast locally and publish once for Admin sockets on other workers."""
+        if not isinstance(message, dict):
+            return
+        await self._broadcast_admin_local(message)
+        envelope = {"origin": self._worker_id, "event": message}
+        try:
+            await redis_client.publish("admin:operational-events", envelope)
+        except Exception:
+            # The Admin's authenticated HTTP polling remains the recovery path.
+            logger.warning("Admin event publish failed; periodic live-feed reconciliation remains active.")
 
 
 ws_manager = ConnectionManager()
