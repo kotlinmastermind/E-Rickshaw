@@ -460,8 +460,47 @@ class PaymentService:
                         await self.db.commit()
                         await self.db.refresh(att)
                         return att
+
+                    if att.status == "UNCERTAIN":
+                        # A successful but empty list can still be eventually consistent.
+                        # Keep the payment blocked for the same 15-minute recovery window
+                        # used by the background reconciler before retiring an attempt.
+                        created_at = att.created_at
+                        if created_at is None:
+                            raise HTTPException(
+                                status_code=status.HTTP_409_CONFLICT,
+                                detail="Previous Razorpay order outcome is still uncertain; no replacement order was created.",
+                            )
+                        if created_at.tzinfo is None:
+                            created_at = created_at.replace(tzinfo=timezone.utc)
+                        if created_at > datetime.now(timezone.utc) - timedelta(minutes=15):
+                            raise HTTPException(
+                                status_code=status.HTTP_409_CONFLICT,
+                                detail="Previous Razorpay order is still within the recovery window; retry after reconciliation. No replacement order was created.",
+                            )
+                        att.status = "FAILED"
+                        att.lease_owner = None
+                        att.failure_reason = att.failure_reason or "Reconciliation confirmed no gateway order after recovery window."
+
+                except HTTPException as rec_err:
+                    # Preserve deliberate conflict responses for a still-live recovery window.
+                    if rec_err.status_code == status.HTTP_409_CONFLICT:
+                        raise
+                    logger.warning("Uncertain order receipt check failed for %s: %s", rcpt, rec_err)
+                    # A failed provider lookup is not evidence that the order was not created.
+                    # Stop here: creating another order could charge the customer twice.
+                    raise HTTPException(
+                        status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                        detail="Unable to verify the previous Razorpay order attempt. Retry after gateway reconciliation; no replacement order was created.",
+                    ) from rec_err
                 except Exception as rec_err:
                     logger.warning("Uncertain order receipt check failed for %s: %s", rcpt, rec_err)
+                    # A failed provider lookup is not evidence that the order was not created.
+                    # Stop here: creating another order could charge the customer twice.
+                    raise HTTPException(
+                        status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                        detail="Unable to verify the previous Razorpay order attempt. Retry after gateway reconciliation; no replacement order was created.",
+                    ) from rec_err
 
             if att.status == "CREATING":
                 att.status = "FAILED"
