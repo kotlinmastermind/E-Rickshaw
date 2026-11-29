@@ -219,11 +219,12 @@ async def create_ride_request(
     user: User = Depends(get_current_customer),
     db: AsyncSession = Depends(get_db)
 ):
+    customer_user_id = user.id
     clean_key = idempotency_key.strip() if idempotency_key is not None else None
     if idempotency_key is not None and (not clean_key or len(clean_key) > 128):
         raise HTTPException(status_code=400, detail="Idempotency-Key must contain 1 to 128 characters.")
 
-    request_json = json.dumps(payload.model_dump(mode="json"), sort_keys=True, separators=(",", ":"))
+    request_json = json.dumps(payload.model_dump(mode="json", exclude={"estimate_id"}), sort_keys=True, separators=(",", ":"))
     request_hash = hashlib.sha256(request_json.encode("utf-8")).hexdigest()
 
     async def find_existing_booking():
@@ -233,7 +234,7 @@ async def create_ride_request(
             select(Ride)
             .join(CustomerProfile, Ride.customer_id == CustomerProfile.id)
             .where(
-                CustomerProfile.user_id == user.id,
+                CustomerProfile.user_id == customer_user_id,
                 Ride.booking_idempotency_key == clean_key
             )
         )
@@ -246,11 +247,15 @@ async def create_ride_request(
                 detail="This Idempotency-Key was already used for a different booking request."
             )
         return {
+            "id": existing.id,
             "ride_id": existing.id,
             "status": existing.status,
+            "category_id": existing.vehicle_category_id,
             "pickup_address": existing.pickup_address,
             "destination_address": existing.destination_address,
             "start_otp": existing.start_otp,
+            "estimated_fare_cents": existing.estimated_fare_cents,
+            "requested_at": existing.requested_at.isoformat() if existing.requested_at else None,
             "idempotent_replay": True
         }
 
@@ -280,7 +285,7 @@ async def create_ride_request(
         )
     try:
         return await service.create_ride_request(
-            customer_user_id=user.id,
+            customer_user_id=customer_user_id,
             estimate_id=payload.estimate_id,
             category_id=payload.category_id,
             pickup_address=payload.pickup_address,
@@ -308,9 +313,56 @@ async def create_ride_request(
 @router.post("/schedule")
 async def schedule_ride(
     payload: ScheduleRidePayload,
+    idempotency_key: Optional[str] = Header(None, alias="Idempotency-Key"),
     user: User = Depends(get_current_customer),
     db: AsyncSession = Depends(get_db)
 ):
+    customer_user_id = user.id
+    clean_key = idempotency_key.strip() if idempotency_key is not None else None
+    if idempotency_key is not None and (not clean_key or len(clean_key) > 128):
+        raise HTTPException(status_code=400, detail="Idempotency-Key must contain 1 to 128 characters.")
+
+    request_json = json.dumps(payload.model_dump(mode="json", exclude={"estimate_id"}), sort_keys=True, separators=(",", ":"))
+    request_hash = hashlib.sha256(request_json.encode("utf-8")).hexdigest()
+
+    async def find_existing_booking():
+        if not clean_key:
+            return None
+        stmt = (
+            select(Ride)
+            .join(CustomerProfile, Ride.customer_id == CustomerProfile.id)
+            .where(
+                CustomerProfile.user_id == customer_user_id,
+                Ride.booking_idempotency_key == clean_key
+            )
+        )
+        existing = (await db.execute(stmt)).scalars().first()
+        if existing is None:
+            return None
+        if existing.booking_request_hash != request_hash:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="This Idempotency-Key was already used for a different scheduled booking request."
+            )
+        return {
+            "id": existing.id,
+            "ride_id": existing.id,
+            "status": existing.status,
+            "category_id": existing.vehicle_category_id,
+            "pickup_address": existing.pickup_address,
+            "destination_address": existing.destination_address,
+            "start_otp": existing.start_otp,
+            "estimated_fare_cents": existing.estimated_fare_cents,
+            "requested_at": existing.requested_at.isoformat() if existing.requested_at else None,
+            "is_scheduled": existing.is_scheduled,
+            "scheduled_pickup_time": existing.scheduled_pickup_time.isoformat() if existing.scheduled_pickup_time else None,
+            "idempotent_replay": True
+        }
+
+    replay = await find_existing_booking()
+    if replay is not None:
+        return replay
+
     DispatchAdvancedService.validate_schedule_window(payload.scheduled_pickup_time)
     service = RideService(db)
     stops_data = [s.model_dump() for s in payload.stops] if payload.stops else None
@@ -319,22 +371,32 @@ async def schedule_ride(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Vehicle category_id is required. Please select a valid active vehicle category."
         )
-    return await service.create_ride_request(
-        customer_user_id=user.id,
-        estimate_id=payload.estimate_id,
-        category_id=payload.category_id,
-        pickup_address=payload.pickup_address,
-        destination_address=payload.destination_address,
-        pickup_latitude=payload.pickup_latitude,
-        pickup_longitude=payload.pickup_longitude,
-        destination_latitude=payload.destination_latitude,
-        destination_longitude=payload.destination_longitude,
-        payment_method=payload.payment_method,
-        is_scheduled=True,
-        scheduled_pickup_time=payload.scheduled_pickup_time,
-        promo_code=payload.promo_code,
-        stops=stops_data
-    )
+    try:
+        return await service.create_ride_request(
+            customer_user_id=customer_user_id,
+            estimate_id=payload.estimate_id,
+            category_id=payload.category_id,
+            pickup_address=payload.pickup_address,
+            destination_address=payload.destination_address,
+            pickup_latitude=payload.pickup_latitude,
+            pickup_longitude=payload.pickup_longitude,
+            destination_latitude=payload.destination_latitude,
+            destination_longitude=payload.destination_longitude,
+            payment_method=payload.payment_method,
+            is_scheduled=True,
+            scheduled_pickup_time=payload.scheduled_pickup_time,
+            promo_code=payload.promo_code,
+            stops=stops_data,
+            booking_idempotency_key=clean_key,
+            booking_request_hash=request_hash if clean_key else None
+        )
+    except IntegrityError:
+        await db.rollback()
+        if clean_key:
+            replay = await find_existing_booking()
+            if replay is not None:
+                return replay
+        raise
 
 @router.post("/advanced-request")
 async def create_advanced_ride_request(

@@ -4,6 +4,7 @@ Verifies:
 1. POST /api/v1/drivers/location/batch atomicity, DB persistence, and last_heartbeat update.
 2. POST /api/v1/rides/request Idempotency-Key validation and replay prevention.
 """
+import asyncio
 import uuid
 import pytest
 from httpx import AsyncClient, ASGITransport
@@ -183,7 +184,16 @@ async def test_ride_request_idempotency_key_replay():
         assert data2["ride_id"] == ride_id_1
         assert data2.get("idempotent_replay") is True
 
-        # Reusing a key for a different payload must never silently replay a different booking.
+        # A refreshed fare estimate is not a new booking intent; the persisted key still replays.
+        refreshed_estimate_retry = dict(payload, estimate_id=f"est-refresh-{uuid.uuid4()}")
+        refreshed_replay = await client.post(
+            "/api/v1/rides/request", json=refreshed_estimate_retry, headers=headers
+        )
+        assert refreshed_replay.status_code == 200, refreshed_replay.text
+        assert refreshed_replay.json()["ride_id"] == ride_id_1
+        assert refreshed_replay.json()["id"] == ride_id_1
+
+        # Reusing a key for a materially different route must never silently replay a different booking.
         changed_payload = dict(payload, destination_address="Railway Station Gate 2")
         conflict = await client.post("/api/v1/rides/request", json=changed_payload, headers=headers)
         assert conflict.status_code == 409
@@ -196,6 +206,33 @@ async def test_ride_request_idempotency_key_replay():
         )
         assert cancel_response.status_code == 200, cancel_response.text
 
+        # Two overlapping retries with one key must converge on one persisted Ride.
+        concurrent_key = f"idem-concurrent-{uuid.uuid4()}"
+        concurrent_headers = {**headers, "Idempotency-Key": concurrent_key}
+        concurrent_responses = await asyncio.gather(
+            client.post("/api/v1/rides/request", json=payload, headers=concurrent_headers),
+            client.post("/api/v1/rides/request", json=payload, headers=concurrent_headers),
+        )
+        assert all(response.status_code == 200 for response in concurrent_responses), [
+            response.text for response in concurrent_responses
+        ]
+        concurrent_ride_ids = {response.json()["ride_id"] for response in concurrent_responses}
+        assert len(concurrent_ride_ids) == 1
+        concurrent_ride_id = concurrent_ride_ids.pop()
+        async with async_session_maker() as session:
+            concurrent_rows = (await session.execute(
+                select(Ride).where(Ride.booking_idempotency_key == concurrent_key)
+            )).scalars().all()
+            assert len(concurrent_rows) == 1
+            assert concurrent_rows[0].id == concurrent_ride_id
+
+        cancel_concurrent = await client.post(
+            f"/api/v1/rides/{concurrent_ride_id}/cancel",
+            json={"reason": "Test scheduled booking"},
+            headers=concurrent_headers,
+        )
+        assert cancel_concurrent.status_code == 200, cancel_concurrent.text
+
         # Scheduled booking uses the same authoritative estimate and route binding.
         estimate_response = await client.post("/api/v1/fares/estimate", json={
             "category_id": cat.id,
@@ -206,7 +243,7 @@ async def test_ride_request_idempotency_key_replay():
         })
         assert estimate_response.status_code == 200, estimate_response.text
         estimate_id = estimate_response.json()["estimate_id"]
-        scheduled_response = await client.post("/api/v1/rides/schedule", json={
+        scheduled_payload = {
             "estimate_id": estimate_id,
             "category_id": cat.id,
             "pickup_address": "Connaught Place Inner Circle",
@@ -216,11 +253,37 @@ async def test_ride_request_idempotency_key_replay():
             "destination_latitude": 28.6129,
             "destination_longitude": 77.2295,
             "scheduled_pickup_time": (datetime.now(timezone.utc) + timedelta(days=1)).isoformat(),
-        }, headers=headers)
+        }
+        scheduled_headers = {**headers, "Idempotency-Key": f"idem-scheduled-{uuid.uuid4()}"}
+        scheduled_response = await client.post(
+            "/api/v1/rides/schedule", json=scheduled_payload, headers=scheduled_headers
+        )
         assert scheduled_response.status_code == 200, scheduled_response.text
         scheduled_data = scheduled_response.json()
         assert scheduled_data["ride_id"]
         assert scheduled_data["ride_id"] != ride_id_1
+
+        refreshed_scheduled_payload = dict(
+            scheduled_payload, estimate_id=f"estimate-refresh-{uuid.uuid4()}"
+        )
+        scheduled_replay = await client.post(
+            "/api/v1/rides/schedule",
+            json=refreshed_scheduled_payload,
+            headers=scheduled_headers,
+        )
+        assert scheduled_replay.status_code == 200, scheduled_replay.text
+        assert scheduled_replay.json()["ride_id"] == scheduled_data["ride_id"]
+        assert scheduled_replay.json()["idempotent_replay"] is True
+
+        changed_scheduled_payload = dict(
+            scheduled_payload, destination_address="Railway Station Gate 3"
+        )
+        scheduled_conflict = await client.post(
+            "/api/v1/rides/schedule",
+            json=changed_scheduled_payload,
+            headers=scheduled_headers,
+        )
+        assert scheduled_conflict.status_code == 409
 
     # Verify only ONE ride was created in database
     async with async_session_maker() as session:

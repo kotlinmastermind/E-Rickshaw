@@ -288,6 +288,13 @@ class RideService:
             Ride.customer_id == customer.id,
             Ride.status.in_(ACTIVE_RIDE_STATUSES)
         )
+        if booking_idempotency_key:
+            active_ride_stmt = active_ride_stmt.where(
+                or_(
+                    Ride.booking_idempotency_key.is_(None),
+                    Ride.booking_idempotency_key != booking_idempotency_key,
+                )
+            )
         existing_active = (await self.db.execute(active_ride_stmt)).scalars().first()
         if existing_active:
             raise HTTPException(

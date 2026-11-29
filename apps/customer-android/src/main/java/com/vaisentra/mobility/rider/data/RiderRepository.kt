@@ -535,7 +535,7 @@ object RiderRepository {
                 businessCostCenter = businessCostCenter
             )
             val bookingFingerprint = MessageDigest.getInstance("SHA-256")
-                .digest(request.toString().toByteArray(Charsets.UTF_8))
+                .digest(request.copy(estimateId = null).toString().toByteArray(Charsets.UTF_8))
                 .joinToString("") { "%02x".format(it.toInt() and 0xff) }
             val bookingIntentKey = "RIDE_BOOKING_${NetworkClient.currentUserId() ?: "unknown"}_$bookingFingerprint"
             val idempotencyKey = NetworkClient.checkoutSessionStore
@@ -993,21 +993,31 @@ object RiderRepository {
                 return Result.failure(IllegalStateException(error))
             }
 
-            val res = NetworkClient.apiService.scheduleRide(
-                mapOf(
-                    "estimate_id" to estimate.estimateId,
-                    "category_id" to selectedCategory.id,
-                    "pickup_address" to pickup,
-                    "destination_address" to dest,
-                    "pickup_latitude" to pLat,
-                    "pickup_longitude" to pLng,
-                    "destination_latitude" to dLat,
-                    "destination_longitude" to dLng,
-                    "payment_method" to draft.paymentMethod,
-                    "scheduled_pickup_time" to pickupTimeIso
-                )
+            val bookingPayload = mapOf(
+                "estimate_id" to estimate.estimateId,
+                "category_id" to selectedCategory.id,
+                "pickup_address" to pickup,
+                "destination_address" to dest,
+                "pickup_latitude" to pLat,
+                "pickup_longitude" to pLng,
+                "destination_latitude" to dLat,
+                "destination_longitude" to dLng,
+                "payment_method" to draft.paymentMethod,
+                "scheduled_pickup_time" to pickupTimeIso
             )
+            val bookingFingerprint = MessageDigest.getInstance("SHA-256")
+                .digest(
+                    bookingPayload.filterKeys { it != "estimate_id" }.toSortedMap().entries
+                        .joinToString("\u001f") { "${it.key}=${it.value}" }
+                        .toByteArray(Charsets.UTF_8)
+                )
+                .joinToString("") { "%02x".format(it.toInt() and 0xff) }
+            val bookingIntentKey = "SCHEDULED_RIDE_${NetworkClient.currentUserId() ?: "unknown"}_$bookingFingerprint"
+            val idempotencyKey = NetworkClient.checkoutSessionStore
+                .getOrCreateScopedIdempotencyKey(bookingIntentKey, "scheduled_ride")
+            val res = NetworkClient.apiService.scheduleRide(bookingPayload, idempotencyKey)
             if (res.isSuccessful) {
+                NetworkClient.checkoutSessionStore.clearScopedIdempotencyKey(bookingIntentKey)
                 Result.success(true)
             } else {
                 val error = parseApiErrorMessage(
