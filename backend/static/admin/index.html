@@ -4284,7 +4284,7 @@
         let _adminRideSnapshotRefreshInFlight = false;
         let _adminRideSnapshotRefreshPending = false;
 
-        function scheduleAdminRideSnapshotRefresh() {
+        function scheduleAdminOperationalSnapshotRefresh() {
             if (!STATE.adminToken) return;
             if (_adminRideSnapshotRefreshTimer) clearTimeout(_adminRideSnapshotRefreshTimer);
             _adminRideSnapshotRefreshTimer = setTimeout(async () => {
@@ -4305,26 +4305,38 @@
                     const data = await response.json();
                     if (!STATE.adminToken) return;
 
+                    STATE.drivers = Array.isArray(data.drivers) ? data.drivers : [];
                     STATE.activeRides = Array.isArray(data.active_rides) ? data.active_rides : [];
                     STATE.riders = Array.isArray(data.riders) ? data.riders : [];
+                    STATE.customers = Array.isArray(data.customers) ? data.customers : [];
                     if (data.stats) {
                         STATE.stats = { ...(STATE.stats || {}), ...data.stats };
+                        const onlineEl = document.getElementById('stat-online-drivers');
+                        if (onlineEl) onlineEl.innerText = data.stats.online_drivers ?? 0;
                         const activeEl = document.getElementById('stat-active-rides');
                         if (activeEl) activeEl.innerText = data.stats.active_rides ?? 0;
                         const activeRideBadge = document.getElementById('badge-active-rides-tab');
                         if (activeRideBadge) activeRideBadge.innerText = data.stats.active_rides ?? 0;
                         const waitingEl = document.getElementById('stat-waiting-riders');
                         if (waitingEl) waitingEl.innerText = data.stats.waiting_riders ?? 0;
+                        const pendingEl = document.getElementById('stat-pending-kyc');
+                        if (pendingEl) pendingEl.innerText = data.stats.pending_kyc ?? 0;
+                        const pendingBadge = document.getElementById('badge-pending-kyc');
+                        if (pendingBadge) pendingBadge.innerText = data.stats.pending_kyc ?? 0;
+                        const revenueEl = document.getElementById('stat-revenue');
+                        if (revenueEl) revenueEl.innerText = `₹${Number(data.stats.gross_booking_inr ?? 0).toLocaleString()}`;
                     }
                     renderMapMarkers();
+                    renderDriverTable();
                     renderRidesTable();
+                    renderCustomerTable();
                 } catch (error) {
                     console.warn('Admin ride state reconciliation failed; periodic sync remains available.', error);
                 } finally {
                     _adminRideSnapshotRefreshInFlight = false;
                     if (_adminRideSnapshotRefreshPending) {
                         _adminRideSnapshotRefreshPending = false;
-                        scheduleAdminRideSnapshotRefresh();
+                        scheduleAdminOperationalSnapshotRefresh();
                     }
                 }
             }, 150);
@@ -4365,6 +4377,12 @@
                 }
                 if (recordedAt) driver.location_recorded_at = recordedAt;
                 renderMapMarkers();
+                return;
+            }
+
+            if (eventType === 'DRIVER_DUTY_UPDATED') {
+                // Duty changes are invalidation signals; re-read the committed backend snapshot.
+                scheduleAdminOperationalSnapshotRefresh();
                 return;
             }
 
@@ -4432,7 +4450,7 @@
             if (rideId && knownRideStatuses.includes(nextStatus)) {
                 // Handles newly-created rides, missing rows, duplicate events and out-of-order
                 // lifecycle messages using the database's committed state as authority.
-                scheduleAdminRideSnapshotRefresh();
+                scheduleAdminOperationalSnapshotRefresh();
             }
         }
 

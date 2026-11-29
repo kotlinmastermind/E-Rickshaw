@@ -275,3 +275,68 @@ async def test_admin_telemetry_role_restriction(db_session):
     ) as ws:
         ws.send_text("ping")
         assert ws.receive_text() == "pong"
+
+
+
+@pytest.mark.asyncio
+async def test_admin_operational_events_fan_out_across_workers(monkeypatch):
+    """Admin events are delivered locally and published for other API workers."""
+    import json
+    from backend.api.routes import ws as ws_routes
+
+    class FakeWebSocket:
+        def __init__(self):
+            self.messages = []
+
+        async def send_json(self, message):
+            self.messages.append(message)
+
+    manager = ws_routes.ConnectionManager()
+    local_socket = FakeWebSocket()
+    manager.admin_channels.add(local_socket)
+    published = []
+
+    async def fake_publish(channel, message):
+        published.append((channel, message))
+        return 1
+
+    monkeypatch.setattr(ws_routes.redis_client, "publish", fake_publish)
+    local_event = {
+        "event_type": "TRIP_PAUSED",
+        "ride_id": "ride-123",
+        "status": "PAUSED",
+        "payload": {"ride_id": "ride-123", "status": "PAUSED"},
+    }
+
+    await manager.broadcast_admin(local_event)
+
+    assert local_socket.messages == [local_event]
+    assert len(published) == 1
+    channel, envelope = published[0]
+    assert channel == "admin:operational-events"
+    assert envelope["origin"] == manager._worker_id
+    assert envelope["event"] == local_event
+
+    remote_socket = FakeWebSocket()
+    manager.admin_channels.add(remote_socket)
+    remote_event = {
+        "event_type": "DRIVER_OFFLINE",
+        "payload": {"driver_id": "driver-456", "status": "OFFLINE"},
+    }
+    await manager._handle_admin_pubsub_message(json.dumps({
+        "origin": "another-api-worker",
+        "event": remote_event,
+    }))
+    assert remote_socket.messages == [remote_event]
+
+    # Redis echoes a worker's own publish to its local subscriber; do not duplicate it.
+    await manager._handle_admin_pubsub_message({
+        "origin": manager._worker_id,
+        "event": remote_event,
+    })
+    assert remote_socket.messages == [remote_event]
+
+    # Malformed or non-event messages are ignored safely.
+    await manager._handle_admin_pubsub_message("not-json")
+    await manager._handle_admin_pubsub_message({"origin": "another-api-worker", "event": "invalid"})
+    assert remote_socket.messages == [remote_event]

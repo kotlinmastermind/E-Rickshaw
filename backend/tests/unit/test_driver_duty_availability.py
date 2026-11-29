@@ -204,7 +204,7 @@ async def test_driver_availability_full_lifecycle(db_session):
 
 
 @pytest.mark.asyncio
-async def test_admin_set_driver_duty_endpoint(db_session):
+async def test_admin_set_driver_duty_endpoint(db_session, monkeypatch):
     """
     Verify that an administrator can operational override and toggle driver duty
     via PUT /api/v1/admin/drivers/{driver_id}/duty with audit logging.
@@ -257,6 +257,13 @@ async def test_admin_set_driver_duty_endpoint(db_session):
 
     transport = ASGITransport(app=app)
     from backend.api.deps import get_current_admin
+    from backend.api.routes import ws as ws_routes
+    admin_events = []
+
+    async def capture_admin_event(event):
+        admin_events.append(event)
+
+    monkeypatch.setattr(ws_routes.ws_manager, "broadcast_admin", capture_admin_event)
     app.dependency_overrides[get_current_admin] = lambda: admin_user
     try:
         async with AsyncClient(transport=transport, base_url="http://test") as client:
@@ -277,6 +284,14 @@ async def test_admin_set_driver_duty_endpoint(db_session):
             )
             assert res_offline.status_code == 200, res_offline.text
             assert res_offline.json()["is_online"] is False
+
+            assert [event["event_type"] for event in admin_events] == [
+                "DRIVER_DUTY_UPDATED", "DRIVER_DUTY_UPDATED"
+            ]
+            assert admin_events[0]["payload"]["driver_id"] == driver_profile.id
+            assert admin_events[0]["payload"]["is_online"] is True
+            assert admin_events[1]["payload"]["is_online"] is False
+            assert admin_events[0]["payload"]["changed_by"] == admin_user.id
     finally:
         app.dependency_overrides.pop(get_current_admin, None)
 
