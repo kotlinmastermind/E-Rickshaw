@@ -875,7 +875,7 @@ fun ShiftEndScreen(onNavigate: (String) -> Unit) {
             }
             Spacer(modifier = Modifier.height(20.dp))
             CockpitButton(
-                text = if (isSubmitting) "Closing Shift in Supabase..." else "Close Shift & Submit Handover",
+                text = if (isSubmitting) "Closing Shift..." else "Close Shift & Submit Handover",
                 enabled = !isSubmitting && !isStatusLoading && hasActiveShift && (closingOdo.toDoubleOrNull()?.let { it >= 0 } == true),
                 onClick = {
                     val odo = closingOdo.toDoubleOrNull() ?: return@CockpitButton
