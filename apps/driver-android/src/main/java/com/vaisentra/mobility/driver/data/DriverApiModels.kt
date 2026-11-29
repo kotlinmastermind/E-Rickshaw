@@ -214,6 +214,26 @@ data class DriverLogoutRequest(
     @SerializedName("fcm_token") val fcmToken: String? = null
 )
 
+
+data class DriverShiftStatusDto(
+    @SerializedName("has_active_shift") val hasActiveShift: Boolean = false,
+    @SerializedName("active_shift") val activeShift: Map<String, Any>? = null,
+    @SerializedName("shift_id") val shiftId: String? = null,
+    @SerializedName("status") val status: String? = null,
+    @SerializedName("started_at") val startedAt: String? = null,
+    @SerializedName("shift_start_time") val shiftStartTime: String? = null,
+    @SerializedName("start_odometer_km") val startOdometerKm: Double? = null,
+    @SerializedName("last_closing_odometer_km") val lastClosingOdometerKm: Double? = null,
+    @SerializedName("elapsed_minutes") val elapsedMinutes: Int? = null,
+    @SerializedName("elapsed_hours") val elapsedHours: Double? = null,
+    @SerializedName("continuous_driving_minutes") val continuousDrivingMinutes: Int? = null,
+    @SerializedName("trips_completed") val tripsCompleted: Int? = null,
+    @SerializedName("current_net_earnings_cents") val currentNetEarningsCents: Long? = null,
+    @SerializedName("current_net_earnings_rupees") val currentNetEarningsRupees: Double? = null,
+    @SerializedName("forecast") val forecast: Map<String, Any>? = null,
+    @SerializedName("compliance_reminders") val complianceReminders: Map<String, Any>? = null,
+)
+
 data class StartShiftRequest(
     @SerializedName("vehicle_id") val vehicleId: String? = null,
     @SerializedName("start_odometer_km") val startOdometerKm: Double? = null
