@@ -679,7 +679,7 @@ object DriverRepository {
             val res = DriverNetworkClient.apiService.getShiftStatus()
             val body = res.body()
             if (res.isSuccessful && body != null) {
-                _isShiftActive.value = body.hasActiveShift
+                body.hasActiveShift?.let { _isShiftActive.value = it }
                 Result.success(body)
             } else {
                 Result.failure(IllegalStateException("getShiftStatus HTTP ${res.code()}"))
