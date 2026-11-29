@@ -69,7 +69,8 @@ async def test_fare_estimate_rejects_nonexistent_category_without_cross_category
             dest_lng=77.2295
         )
     assert exc_info.value.status_code == 404
-    assert "No active fare rule configured" in exc_info.value.detail
+    assert "Vehicle category" in exc_info.value.detail
+    assert "not found" in exc_info.value.detail
 
 @pytest.mark.asyncio
 async def test_fare_comparison_omits_unconfigured_categories_without_fake_fares(db_session):
