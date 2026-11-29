@@ -46,7 +46,9 @@ async def readiness(db: AsyncSession = Depends(get_db)):
         db_healthy = False
 
     redis_health = await redis_client.health_check()
-    is_ready = db_healthy
+    redis_required = (getattr(settings, "ENVIRONMENT", "") or "").strip().lower() == "production"
+    redis_healthy = redis_health.get("status") == "HEALTHY"
+    is_ready = db_healthy and (redis_healthy or not redis_required)
 
     status_code = status.HTTP_200_OK if is_ready else status.HTTP_503_SERVICE_UNAVAILABLE
     response_data = {

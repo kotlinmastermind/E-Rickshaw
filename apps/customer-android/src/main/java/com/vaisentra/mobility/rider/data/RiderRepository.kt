@@ -21,6 +21,9 @@ import kotlinx.coroutines.CancellationException
 object RiderRepository {
 
     private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
+    private var activeRideSyncJob: kotlinx.coroutines.Job? = null
+    private val _activePoolTripId = MutableStateFlow<String?>(null)
+    val activePoolTripId: StateFlow<String?> = _activePoolTripId.asStateFlow()
 
     fun parseApiErrorMessage(raw: String?, defaultMessage: String = "An error occurred"): String {
         if (raw.isNullOrBlank()) return defaultMessage
@@ -130,6 +133,10 @@ object RiderRepository {
             destinationLat = lat,
             destinationLng = lng
         )
+    }
+
+    fun updateStops(stops: List<IntermediateStopInput>) {
+        _bookingDraft.value = _bookingDraft.value.copy(stops = stops)
     }
 
     fun selectVehicleCategory(code: String) {
@@ -448,7 +455,12 @@ object RiderRepository {
     suspend fun bookSharedPool(req: PoolBookingRequest): Result<PoolTripDto?> {
         return try {
             val res = NetworkClient.apiService.bookPool(req)
-            if (res.isSuccessful) Result.success(res.body()) else Result.failure(Exception("Failed to book pool"))
+            if (res.isSuccessful) {
+                res.body()?.id?.takeIf { it.isNotBlank() }?.let { _activePoolTripId.value = it }
+                Result.success(res.body())
+            } else {
+                Result.failure(Exception(parseApiErrorMessage(res.errorBody()?.string(), "Failed to book pool")))
+            }
         } catch (e: Exception) {
             Result.failure(e)
         }
@@ -518,7 +530,11 @@ object RiderRepository {
         pickupLat: Double,
         pickupLng: Double,
         destLat: Double,
-        destLng: Double
+        destLng: Double,
+        bookingForSelf: Boolean = true,
+        passengerName: String? = null,
+        passengerPhone: String? = null,
+        stops: List<IntermediateStopInput>? = _bookingDraft.value.stops.takeIf { it.isNotEmpty() }
     ): Result<ActiveRideDto> {
         return try {
             val request = RideBookingRequest(
@@ -532,7 +548,11 @@ object RiderRepository {
                 destinationLongitude = destLng,
                 paymentMethod = paymentMethod,
                 bookingMode = bookingMode,
-                businessCostCenter = businessCostCenter
+                businessCostCenter = businessCostCenter,
+                bookingForSelf = bookingForSelf,
+                passengerName = passengerName,
+                passengerPhone = passengerPhone,
+                stops = stops
             )
             val bookingFingerprint = MessageDigest.getInstance("SHA-256")
                 .digest(request.copy(estimateId = null).toString().toByteArray(Charsets.UTF_8))
@@ -559,7 +579,8 @@ object RiderRepository {
     }
 
     private fun startActiveRideSyncLoop(rideId: String) {
-        scope.launch {
+        activeRideSyncJob?.cancel()
+        activeRideSyncJob = scope.launch {
             while (_activeRide.value != null &&
                 _activeRide.value?.status !in listOf("COMPLETED", "CANCELLED", "EXPIRED")
             ) {
@@ -570,14 +591,13 @@ object RiderRepository {
                     if (res.isSuccessful && updated != null && updated.id == rideId &&
                         updated.status !in listOf("COMPLETED", "CANCELLED", "EXPIRED")
                     ) {
-                        // Nested driver object se name/phone/rating top-level par copy karein
                         _activeRide.value = updated.copy(
                             driverName = updated.driver?.name ?: updated.driverName,
                             driverPhone = updated.driver?.phone ?: updated.driverPhone,
                             driverRating = updated.driver?.rating ?: updated.driverRating,
-                            vehiclePlate = updated.driver?.licenseNumber ?: updated.vehiclePlate
+                            vehiclePlate = updated.vehiclePlate
                         )
-                    } else if (res.isSuccessful && (updated == null || updated.status in listOf("COMPLETED", "CANCELLED", "EXPIRED"))) {
+                    } else if ((res.isSuccessful && (updated == null || updated.status in listOf("COMPLETED", "CANCELLED", "EXPIRED"))) || res.code() == 404) {
                         _activeRide.value = null
                         RiderWebSocketClient.disconnect()
                     }
@@ -597,7 +617,7 @@ object RiderRepository {
                         driverName = ride.driver?.name ?: ride.driverName,
                         driverPhone = ride.driver?.phone ?: ride.driverPhone,
                         driverRating = ride.driver?.rating ?: ride.driverRating,
-                        vehiclePlate = ride.driver?.licenseNumber ?: ride.vehiclePlate
+                        vehiclePlate = ride.vehiclePlate
                     )
                     _activeRide.value = resolved
                     RiderWebSocketClient.connectRideTracking(ride.id)
@@ -605,15 +625,21 @@ object RiderRepository {
                     Result.success(resolved)
                 } else {
                     _activeRide.value = null
+                    activeRideSyncJob?.cancel()
                     RiderWebSocketClient.disconnect()
                     Result.success(null)
                 }
-            } else {
+            } else if (res.code() == 404) {
                 _activeRide.value = null
+                activeRideSyncJob?.cancel()
+                RiderWebSocketClient.disconnect()
                 Result.success(null)
+            } else {
+                // Preserve cached active ride across transient 5xx responses
+                Result.failure(IllegalStateException("Active ride check failed: HTTP ${res.code()}"))
             }
         } catch (e: Exception) {
-            _activeRide.value = null
+            // Preserve cached active ride across transient network errors
             Result.failure(e)
         }
     }
@@ -912,11 +938,20 @@ object RiderRepository {
         }
     }
 
-    suspend fun submitDispute(rideId: String, reason: String, description: String): Result<Boolean> {
+    suspend fun submitDispute(
+        rideId: String,
+        reason: String,
+        description: String,
+        claimedAmountCents: Int = 0
+    ): Result<Boolean> {
         return try {
             val res = NetworkClient.apiService.submitDispute(
                 rideId,
-                mapOf("reason_category" to reason, "explanation" to description)
+                mapOf(
+                    "dispute_reason" to reason,
+                    "claimed_amount_cents" to claimedAmountCents.coerceAtLeast(0),
+                    "customer_comment" to description
+                )
             )
             Result.success(res.isSuccessful)
         } catch (e: Exception) {
@@ -924,11 +959,23 @@ object RiderRepository {
         }
     }
 
-    suspend fun reportLostProperty(rideId: String, itemType: String, description: String): Result<Boolean> {
+    suspend fun reportLostProperty(
+        rideId: String,
+        itemType: String,
+        description: String,
+        seatLocation: String = "BACK_SEAT",
+        contactPhone: String = ""
+    ): Result<Boolean> {
         return try {
+            val resolvedPhone = contactPhone.ifBlank { NetworkClient.apiService.getCurrentUserMe().body()?.phoneNumber.orEmpty() }
             val res = NetworkClient.apiService.reportLostProperty(
                 rideId,
-                mapOf("item_category" to itemType, "description" to description)
+                mapOf(
+                    "item_type" to itemType,
+                    "description" to description,
+                    "seat_location" to seatLocation,
+                    "contact_phone" to resolvedPhone
+                )
             )
             Result.success(res.isSuccessful)
         } catch (e: Exception) {
@@ -1477,12 +1524,34 @@ object RiderRepository {
         }
     }
 
-    suspend fun resetForgotPassword(recoveryCode: String, newPassword: String): Result<Boolean> {
+    suspend fun requestPasswordRecovery(identifier: String): Result<String> {
+        return try {
+            val res = NetworkClient.apiService.requestPasswordRecovery(mapOf("identifier" to identifier))
+            if (res.isSuccessful) {
+                val uid = res.body()?.get("user_id")?.toString().orEmpty()
+                Result.success(uid)
+            } else {
+                Result.failure(Exception(parseApiErrorMessage(res.errorBody()?.string(), "Recovery request failed")))
+            }
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    suspend fun resetForgotPassword(userId: String, recoveryCode: String, newPassword: String): Result<Boolean> {
         return try {
             val res = NetworkClient.apiService.resetForgotPassword(
-                mapOf("recovery_code" to recoveryCode, "new_password" to newPassword)
+                mapOf(
+                    "user_id" to userId,
+                    "recovery_code" to recoveryCode,
+                    "new_password" to newPassword
+                )
             )
-            Result.success(res.isSuccessful)
+            if (res.isSuccessful) {
+                Result.success(true)
+            } else {
+                Result.failure(Exception(parseApiErrorMessage(res.errorBody()?.string(), "Password reset failed")))
+            }
         } catch (e: Exception) {
             Result.failure(e)
         }
@@ -1658,7 +1727,7 @@ object RiderRepository {
     suspend fun reportRouteAnomaly(rideId: String, currentLat: Double, currentLng: Double): Result<Boolean> {
         return try {
             val res = NetworkClient.apiService.reportRouteAnomaly(
-                mapOf("ride_id" to rideId, "current_latitude" to currentLat, "current_longitude" to currentLng, "anomaly_type" to "ROUTE_DEVIATION")
+                mapOf("ride_id" to rideId, "current_lat" to currentLat, "current_lng" to currentLng, "deviation_reason" to "ROUTE_DEVIATION")
             )
             Result.success(res.isSuccessful)
         } catch (e: Exception) {
@@ -1689,7 +1758,7 @@ object RiderRepository {
 
     suspend fun sendTicketMessage(ticketId: String, message: String): Result<Boolean> {
         return try {
-            val res = NetworkClient.apiService.sendTicketMessage(ticketId, mapOf("content" to message))
+            val res = NetworkClient.apiService.sendTicketMessage(ticketId, mapOf("message_text" to message))
             Result.success(res.isSuccessful)
         } catch (e: Exception) {
             Result.failure(e)
@@ -1716,7 +1785,7 @@ object RiderRepository {
 
     suspend fun sendInTripChatMessage(rideId: String, text: String): Result<Boolean> {
         return try {
-            val res = NetworkClient.apiService.sendInTripChatMessage(rideId, mapOf("text" to text, "message" to text))
+            val res = NetworkClient.apiService.sendInTripChatMessage(rideId, mapOf("message_text" to text))
             Result.success(res.isSuccessful)
         } catch (e: Exception) {
             Result.failure(e)
@@ -1741,11 +1810,9 @@ object RiderRepository {
                 updateDestination(newAddress, latitude, longitude)
                 Result.success(res.body())
             } else {
-                updateDestination(newAddress, latitude, longitude)
-                Result.success(emptyMap())
+                Result.failure(Exception(parseApiErrorMessage(res.errorBody()?.string(), "Destination change rejected")))
             }
         } catch (e: Exception) {
-            updateDestination(newAddress, latitude, longitude)
             Result.failure(e)
         }
     }

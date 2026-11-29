@@ -15,6 +15,7 @@ from backend.infrastructure.database.session import init_db, async_session_maker
 from backend.domain.models import VehicleCategory, FareRule, User, AdminRole, AdminUserRole
 from backend.domain.models.extended_models import AdministrativeAuditLog
 from backend.infrastructure.security.crypto import hash_password, validate_password_strength
+from backend.infrastructure.telemetry.crash_reporter import crash_reporter
 from backend.domain.state_machine.ride_state_machine import RideTransitionError
 from backend.api.routes import (
     auth, customer, customer_kyc, driver, vehicles, location,
@@ -217,22 +218,41 @@ async def lifespan(app: FastAPI):
     settings.validate_production_security()
     # Initialize database tables with retry protection
     await _seed_baseline_data()
-    dispatcher = asyncio.create_task(_dispatch_scheduled_broadcasts(), name="scheduled-in-app-broadcasts")
-    sla_worker = asyncio.create_task(_run_sla_escalation_worker(), name="sla-escalations")
-    recon_worker = asyncio.create_task(run_payment_reconciliation_loop(), name="payment-reconciliation")
-    incentives_worker = asyncio.create_task(_run_driver_incentives_worker(), name="driver-incentives")
-    dispatch_expiry_worker = asyncio.create_task(
-        run_dispatch_expiry_reaper_loop(), name="dispatch-expiry-reaper"
-    )
+
+    run_workers_env = os.getenv("RUN_BACKGROUND_WORKERS")
+    if run_workers_env is not None:
+        start_workers = run_workers_env.strip().lower() in ("1", "true", "yes")
+    else:
+        start_workers = os.getenv("TESTING") != "1"
+
+    worker_tasks: list[asyncio.Task] = []
+    if start_workers:
+        # In multi-worker production, acquire a soft leader lease when Redis is connected
+        # so periodic sweepers don't stampede across 4 Gunicorn workers simultaneously.
+        worker_leader_token = None
+        is_leader = True
+        try:
+            from backend.infrastructure.cache.redis_client import redis_client
+            if (getattr(settings, "ENVIRONMENT", "") or "").strip().lower() == "production":
+                worker_leader_token = f"workers-{os.getpid()}"
+                is_leader = await redis_client.acquire_lock("vaisentra:bg_workers:leader", worker_leader_token, timeout_seconds=120)
+        except Exception:
+            is_leader = True
+
+        if is_leader:
+            worker_tasks = [
+                asyncio.create_task(_dispatch_scheduled_broadcasts(), name="scheduled-in-app-broadcasts"),
+                asyncio.create_task(_run_sla_escalation_worker(), name="sla-escalations"),
+                asyncio.create_task(run_payment_reconciliation_loop(), name="payment-reconciliation"),
+                asyncio.create_task(_run_driver_incentives_worker(), name="driver-incentives"),
+                asyncio.create_task(run_dispatch_expiry_reaper_loop(), name="dispatch-expiry-reaper"),
+            ]
     try:
         yield
     finally:
-        dispatcher.cancel()
-        sla_worker.cancel()
-        recon_worker.cancel()
-        incentives_worker.cancel()
-        dispatch_expiry_worker.cancel()
-        for t in [dispatcher, sla_worker, recon_worker, incentives_worker, dispatch_expiry_worker]:
+        for t in worker_tasks:
+            t.cancel()
+        for t in worker_tasks:
             try:
                 await t
             except asyncio.CancelledError:
@@ -245,15 +265,40 @@ app = FastAPI(
     lifespan=lifespan
 )
 
-# CORS Configuration
+# CORS Configuration — strict explicit origin allowlist in production
+_is_prod_env = settings.ENVIRONMENT == "production"
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=settings.BACKEND_CORS_ORIGINS,
-    allow_origin_regex=r"https?://(localhost|127\.0\.0\.1)(:\d+)?|https://.*(\.onrender\.com|\.github\.io)",
+    allow_origins=list(settings.BACKEND_CORS_ORIGINS),
+    allow_origin_regex=None if _is_prod_env else r"https?://(localhost|127\.0\.0\.1)(:\d+)?|https://.*(\.onrender\.com|\.github\.io)",
     allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+    allow_headers=["Authorization", "Content-Type", "Idempotency-Key", "X-Correlation-ID", "X-Request-ID"],
 )
+
+ADMIN_CSP_HEADER = (
+    "default-src 'self'; "
+    "script-src 'self' 'unsafe-inline' https://cdn.tailwindcss.com https://unpkg.com; "
+    "style-src 'self' 'unsafe-inline' https://unpkg.com https://fonts.googleapis.com; "
+    "font-src 'self' https://fonts.gstatic.com data:; "
+    "img-src 'self' data: blob: https:; "
+    "connect-src 'self' ws: wss: https:; "
+    "frame-ancestors 'none'; "
+    "base-uri 'self'"
+)
+
+def _apply_security_headers(request: Request, response) -> None:
+    response.headers.setdefault("X-Content-Type-Options", "nosniff")
+    response.headers.setdefault("X-Frame-Options", "DENY")
+    response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
+    path = request.url.path
+    content_type = (response.headers.get("content-type") or "").lower()
+    if "text/html" in content_type and not path.startswith(("/docs", "/redoc", "/track/share")):
+        response.headers.setdefault("Content-Security-Policy", ADMIN_CSP_HEADER)
+    rl_headers = getattr(request.state, "rate_limit_headers", None)
+    if isinstance(rl_headers, dict):
+        for k, v in rl_headers.items():
+            response.headers[k] = str(v)
 
 # Feature 455 & 467: Request correlation ID & route latency tracking middleware
 @app.middleware("http")
@@ -265,6 +310,14 @@ async def correlation_and_telemetry_middleware(request: Request, call_next):
     except Exception as exc:
         duration_ms = (time.perf_counter() - start_time) * 1000.0
         logger.exception("Unhandled error on %s %s (corr=%s)", request.method, request.url.path, correlation_id)
+        try:
+            crash_reporter.capture_exception(
+                exc,
+                extra_context={"method": request.method, "path": request.url.path},
+                correlation_id=correlation_id,
+            )
+        except Exception:
+            pass
         return JSONResponse(
             status_code=500,
             content={
@@ -278,12 +331,14 @@ async def correlation_and_telemetry_middleware(request: Request, call_next):
             },
             headers={
                 "X-Correlation-ID": correlation_id,
-                "X-Response-Time-Ms": f"{duration_ms:.2f}"
+                "X-Response-Time-Ms": f"{duration_ms:.2f}",
+                "X-Content-Type-Options": "nosniff",
             }
         )
     duration_ms = (time.perf_counter() - start_time) * 1000.0
     response.headers["X-Correlation-ID"] = correlation_id
     response.headers["X-Response-Time-Ms"] = f"{duration_ms:.2f}"
+    _apply_security_headers(request, response)
     return response
 
 # Custom exception handler for Ride State Machine violations
@@ -361,6 +416,20 @@ STATIC_ASSET_EXTENSIONS = (
     ".ico", ".woff", ".woff2", ".ttf", ".eot", ".map", ".json", ".txt"
 )
 
+def _resolve_safe_admin_file(relative_path: str) -> Optional[str]:
+    """Resolve a path strictly inside STATIC_ADMIN_DIR, returning None on traversal or missing file."""
+    if not relative_path:
+        return None
+    base_dir = os.path.realpath(STATIC_ADMIN_DIR)
+    candidate = os.path.realpath(os.path.join(base_dir, relative_path))
+    try:
+        if os.path.commonpath([base_dir, candidate]) != base_dir or candidate == base_dir:
+            return None
+    except ValueError:
+        return None
+    return candidate if os.path.isfile(candidate) else None
+
+
 @app.get("/admin", include_in_schema=False)
 @app.get("/admin/{full_path:path}", include_in_schema=False)
 async def serve_admin_panel(full_path: str = ""):
@@ -373,8 +442,8 @@ async def serve_admin_panel(full_path: str = ""):
 
     # 2. Missing static assets must return 404 rather than index.html
     if norm.startswith("assets/") or norm.endswith(STATIC_ASSET_EXTENSIONS):
-        asset_file = os.path.join(STATIC_ADMIN_DIR, norm)
-        if os.path.isfile(asset_file):
+        asset_file = _resolve_safe_admin_file(norm)
+        if asset_file:
             return FileResponse(asset_file)
         return JSONResponse(status_code=404, content={"detail": "Asset not found"})
 
@@ -487,13 +556,13 @@ async def catch_all_spa(full_path: str):
 
     # Reject missing static asset files with 404
     if norm.startswith("assets/") or norm.endswith(STATIC_ASSET_EXTENSIONS):
-        asset_file = os.path.join(STATIC_ADMIN_DIR, norm)
-        if os.path.isfile(asset_file):
+        asset_file = _resolve_safe_admin_file(norm)
+        if asset_file:
             return FileResponse(asset_file)
         return JSONResponse(status_code=404, content={"detail": "Asset not found"})
 
-    file_path = os.path.join(STATIC_ADMIN_DIR, norm)
-    if os.path.isfile(file_path):
+    file_path = _resolve_safe_admin_file(norm)
+    if file_path:
         return FileResponse(file_path)
 
     index_file = os.path.join(STATIC_ADMIN_DIR, "index.html")

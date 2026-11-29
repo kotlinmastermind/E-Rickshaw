@@ -158,7 +158,7 @@ data class ActiveRideDto(
     @SerializedName("speed_kmh") val speedKmh: Double? = null,
     @SerializedName("created_at") val createdAt: String? = null
 ) {
-    val fare: Double get() = (totalFareCents ?: 12900) / 100.0
+    val fare: Double get() = (totalFareCents ?: 0) / 100.0
 }
 
 data class ActiveRideWrapperDto(
@@ -194,6 +194,7 @@ data class RideReceiptDto(
 // --- Shared Eco-Pool (Supabase: pooled_trips, pooled_bookings) ---
 data class PoolBookingRequest(
     @SerializedName("category_id") val categoryId: String,
+    @SerializedName("estimate_id") val estimateId: String,
     @SerializedName("pickup_address") val pickupAddress: String,
     @SerializedName("destination_address") val destinationAddress: String,
     @SerializedName("pickup_latitude") val pickupLatitude: Double,
@@ -493,7 +494,8 @@ data class BookingDraftState(
     val destinationLat: Double = 0.0,
     val destinationLng: Double = 0.0,
     val selectedCategoryCode: String = "E_RICKSHAW_STANDARD",
-    val paymentMethod: String = "UPI"
+    val paymentMethod: String = "UPI",
+    val stops: List<IntermediateStopInput> = emptyList()
 )
 
 // --- B2B Corporate Billing & Enterprise DTOs ---

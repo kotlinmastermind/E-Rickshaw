@@ -176,7 +176,7 @@ async def test_database_backup_and_isolated_restore_verification():
     service = DatabaseBackupService()
     snapshot = service.generate_snapshot(trigger_source="AUTOMATED_TEST")
 
-    assert snapshot["filename"].startswith(("luxury_db_snapshot_", "supabase_cloud_snapshot_"))
+    assert snapshot["filename"].startswith(("sqlite_snapshot_", "pg_snapshot_"))
     assert snapshot["size_bytes"] > 0
     assert len(snapshot["sha256_checksum"]) == 64
     assert snapshot["test_restore_passed"] is True

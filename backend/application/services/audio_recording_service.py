@@ -559,6 +559,14 @@ class AudioRecordingService:
         if not sess:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Session '{session_id}' not found.")
 
+        is_admin = (admin_user.role or "").strip().lower() in ("admin", "superadmin", "super administrator")
+        is_participant = admin_user.id in (sess.rider_user_id, sess.driver_user_id)
+        if not is_admin and not is_participant:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Access denied: You are not authorized to inspect this recording session.",
+            )
+
         # Load segments
         seg_stmt = select(AudioRecordingSegment).where(
             AudioRecordingSegment.session_id == session_id

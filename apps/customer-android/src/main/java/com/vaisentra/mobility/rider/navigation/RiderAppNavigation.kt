@@ -1,5 +1,6 @@
 package com.vaisentra.mobility.rider.navigation
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -89,6 +90,22 @@ fun RiderAppNavigation() {
             currentRoute = backStack.last()
         } else {
             currentRoute = "map_home"
+        }
+    }
+
+    val isAuthOrRootRoute = currentRoute in listOf("splash", "app_lock", "auth_phone", "map_home")
+    BackHandler(enabled = backStack.size > 1 && !isAuthOrRootRoute) {
+        navigateBack()
+    }
+
+    DisposableEffect(Unit) {
+        NetworkClient.onAuthExpired = {
+            backStack.clear()
+            backStack.add("auth_phone")
+            currentRoute = "auth_phone"
+        }
+        onDispose {
+            NetworkClient.onAuthExpired = null
         }
     }
 

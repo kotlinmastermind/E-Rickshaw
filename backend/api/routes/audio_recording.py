@@ -193,10 +193,14 @@ async def download_private_audio_file(
         )
 
     storage = get_storage_provider()
-    # Resolve local file path
-    base_dir = getattr(storage, "base_dir", None) or getattr(getattr(storage, "fallback", None), "base_dir", "")
-    full_path = os.path.abspath(os.path.join(base_dir, file.replace("/", os.sep)))
-    if not full_path.startswith(base_dir):
+    # Resolve local file path safely
+    raw_base_dir = getattr(storage, "base_dir", None) or getattr(getattr(storage, "fallback", None), "base_dir", "")
+    base_dir = os.path.realpath(raw_base_dir)
+    full_path = os.path.realpath(os.path.join(base_dir, file.replace("/", os.sep)))
+    try:
+        if os.path.commonpath([base_dir, full_path]) != base_dir or full_path == base_dir:
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied.")
+    except ValueError:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied.")
 
     content = await storage.get_audio_segment_bytes(full_path)

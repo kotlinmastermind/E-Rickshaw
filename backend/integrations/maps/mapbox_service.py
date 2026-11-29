@@ -7,6 +7,7 @@ import time
 import math
 import json
 import logging
+from urllib.parse import quote
 from typing import List, Dict, Any, Optional, Tuple
 import httpx
 
@@ -201,7 +202,7 @@ class MapboxService:
 
         if self.has_valid_token():
             try:
-                url = f"{MAPBOX_BASE_URL}/geocoding/v5/mapbox.places/{httpx.URL('', params={'q': q}).params['q']}.json"
+                url = f"{MAPBOX_BASE_URL}/geocoding/v5/mapbox.places/{quote(q, safe='')}.json"
                 params = {
                     "access_token": token,
                     "autocomplete": "true",
@@ -237,7 +238,7 @@ class MapboxService:
 
         # Fallback to Photon Komoot OpenStreetMap
         try:
-            photon_url = f"https://photon.komoot.io/api/?q={httpx.URL('', params={'q': q}).params['q']}&limit=8"
+            photon_url = f"https://photon.komoot.io/api/?q={quote(q, safe='')}&limit=8"
             if proximity:
                 photon_url += f"&lat={proximity[0]}&lon={proximity[1]}"
             async with httpx.AsyncClient(timeout=4.0) as client:

@@ -21,6 +21,21 @@ object RiderWebSocketClient {
     private const val TAG = "RiderWebSocket"
     private var webSocket: WebSocket? = null
     private var activeRideId: String? = null
+    private var reconnectAttempt: Int = 0
+    @Volatile
+    private var isManualDisconnect: Boolean = false
+    private val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
+
+    private fun scheduleReconnect(rideId: String) {
+        if (isManualDisconnect || activeRideId != rideId || NetworkClient.authToken.isNullOrBlank()) return
+        val delayMs = (1500L shl reconnectAttempt.coerceAtMost(4)).coerceAtMost(24_000L)
+        reconnectAttempt++
+        mainHandler.postDelayed({
+            if (!isManualDisconnect && activeRideId == rideId && webSocket == null) {
+                connectRideTracking(rideId)
+            }
+        }, delayMs)
+    }
 
     private val client: OkHttpClient by lazy {
         OkHttpClient.Builder()
@@ -35,7 +50,7 @@ object RiderWebSocketClient {
             return
         }
         disconnect()
-
+        isManualDisconnect = false
         activeRideId = rideId
         val baseHttpUrl = NetworkClient.baseUrl.trimEnd('/')
         val wsBaseUrl = if (baseHttpUrl.startsWith("https://")) {
@@ -53,6 +68,7 @@ object RiderWebSocketClient {
         Log.i(TAG, "Connecting WebSocket to: $targetUrl")
         webSocket = client.newWebSocket(requestBuilder.build(), object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
+                reconnectAttempt = 0
                 Log.i(TAG, "WebSocket connection established for ride $rideId")
             }
 
@@ -135,6 +151,7 @@ object RiderWebSocketClient {
                 Log.i(TAG, "WebSocket closed for ride $rideId")
                 if (this@RiderWebSocketClient.webSocket === webSocket && activeRideId == rideId) {
                     this@RiderWebSocketClient.webSocket = null
+                    if (code != 1000 && code != 1008) scheduleReconnect(rideId)
                 }
             }
 
@@ -142,12 +159,15 @@ object RiderWebSocketClient {
                 Log.w(TAG, "WebSocket failure on ride $rideId: ${t.message}")
                 if (this@RiderWebSocketClient.webSocket === webSocket && activeRideId == rideId) {
                     this@RiderWebSocketClient.webSocket = null
+                    if (response?.code != 401 && response?.code != 403) scheduleReconnect(rideId)
                 }
             }
         })
     }
 
     fun disconnect() {
+        isManualDisconnect = true
+        mainHandler.removeCallbacksAndMessages(null)
         try {
             webSocket?.close(1000, "App disconnected WebSocket")
         } catch (e: Exception) {
@@ -155,6 +175,7 @@ object RiderWebSocketClient {
         } finally {
             webSocket = null
             activeRideId = null
+            reconnectAttempt = 0
         }
     }
 }

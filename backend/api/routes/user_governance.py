@@ -126,11 +126,12 @@ async def enable_mfa(
 
 @router.post("/mfa/disable")
 async def disable_mfa(
+    payload: MfaEnablePayload,
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db)
 ):
     service = UserGovernanceService(db)
-    return await service.disable_mfa(current_user.id)
+    return await service.disable_mfa(current_user.id, payload.code)
 
 # 7. Trusted Device Management
 @router.get("/trusted-devices")

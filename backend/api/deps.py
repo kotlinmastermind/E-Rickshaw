@@ -1,4 +1,5 @@
 import os
+from datetime import datetime, timezone
 from typing import Optional
 from fastapi import Depends, HTTPException, Request, status
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
@@ -13,12 +14,13 @@ security_scheme = HTTPBearer(auto_error=True)
 
 async def get_current_user(
     credentials: HTTPAuthorizationCredentials = Depends(security_scheme),
-    db: AsyncSession = Depends(get_db)
+    db: AsyncSession = Depends(get_db),
+    request: Request = None,
 ) -> User:
     token = credentials.credentials
     try:
         payload = decode_jwt_token(token)
-    except Exception as e:
+    except Exception:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid, expired, or malformed authentication credentials.",
@@ -38,12 +40,17 @@ async def get_current_user(
     if await redis_client.exists(f"revoked_session:{session_id}") or await redis_client.exists(f"revoked_user:{user_id}"):
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Session has been revoked.")
 
-    # Validate active unrevoked session in DB
+    # Validate active unrevoked, unexpired session in DB
+    now = datetime.now(timezone.utc)
     session_stmt = select(Session).where(Session.id == session_id, Session.is_revoked == False)
     session_res = await db.execute(session_stmt)
     active_session = session_res.scalar_one_or_none()
     if not active_session:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Session has expired or was revoked.")
+    if active_session.expires_at:
+        exp = active_session.expires_at if active_session.expires_at.tzinfo else active_session.expires_at.replace(tzinfo=timezone.utc)
+        if exp <= now:
+            raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Session has expired or was revoked.")
 
     user_stmt = select(User).where(User.id == user_id, User.is_active == True)
     user_res = await db.execute(user_stmt)
@@ -51,6 +58,8 @@ async def get_current_user(
     if not user:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="User account is inactive or not found.")
 
+    if request is not None:
+        request.state.user = user
     return user
 
 async def get_current_active_user(user: User = Depends(get_current_user)) -> User:
@@ -104,6 +113,12 @@ async def get_current_driver(
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="No chauffeur profile found for this account."
+        )
+
+    if driver_prof.approval_status == "SUSPENDED":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Chauffeur account is suspended.",
         )
 
     path = getattr(request.url, "path", "") if request else ""
@@ -277,6 +292,85 @@ _ADMIN_PERMISSION_PATHS = {
     ("GET", "/admin/reconciliation/anomalies"): "admin.finance.refunds.read",
     ("POST", "/admin/reconciliation/anomalies/{anomaly_id}/resolve"): "admin.finance.refunds.approve",
     ("POST", "/admin/reconciliation/run"): "admin.finance.refunds.approve",
+    ("GET", "/admin/live-feed"): "admin.rides.read",
+    ("GET", "/admin/dashboard/stats"): "admin.analytics.read",
+    ("GET", "/admin/driver-earnings"): "admin.finance.payouts.read",
+    ("GET", "/admin/audit-logs"): "admin.audit.read",
+    ("GET", "/admin/permissions"): "admin.roles.manage",
+    ("GET", "/admin/reports"): "admin.reports.manage",
+    ("GET", "/admin/shared-rides/analytics"): "admin.analytics.read",
+    ("GET", "/admin/backups"): "admin.backups.manage",
+    ("POST", "/admin/backups/trigger"): "admin.backups.manage",
+    ("GET", "/admin/audio-recordings"): "admin.safety.audio.read",
+    ("GET", "/admin/audio-recordings/{session_id}"): "admin.safety.audio.read",
+    ("POST", "/admin/audio-recordings/{session_id}/playback"): "admin.safety.audio.playback",
+    ("POST", "/admin/audio-recordings/purge"): "admin.governance.retention",
+    ("GET", "/admin/disputes"): "admin.support.manage",
+    ("POST", "/admin/disputes/{dispute_id}/resolve"): "admin.support.manage",
+    ("POST", "/admin/commissions/{rule_id}/review"): "admin.finance.commissions.manage",
+    ("GET", "/admin/corporate-billings"): "admin.corporate.read",
+    ("GET", "/admin/corporate/accounts"): "admin.corporate.read",
+    ("GET", "/admin/corporate/accounts/{account_id}"): "admin.corporate.read",
+    ("POST", "/admin/corporate/accounts/{account_id}/approve"): "admin.corporate.manage",
+    ("POST", "/admin/corporate/accounts/{account_id}/reject"): "admin.corporate.manage",
+    ("POST", "/admin/corporate/accounts/{account_id}/suspend"): "admin.corporate.manage",
+    ("POST", "/admin/corporate/accounts/{account_id}/reactivate"): "admin.corporate.manage",
+    ("POST", "/admin/corporate/invoices/generate"): "admin.corporate.manage",
+    ("GET", "/admin/customer-kyc/documents"): "admin.customers.kyc.read",
+    ("GET", "/admin/customer-kyc/documents/{document_id}/download"): "admin.customers.kyc.read",
+    ("POST", "/admin/customer-kyc/documents/{document_id}/review"): "admin.customers.kyc.review",
+    ("GET", "/admin/customers/{customer_id}/wallet"): "admin.finance.wallet.read",
+    ("GET", "/admin/customers/{customer_id}/wallet/transactions"): "admin.finance.wallet.read",
+    ("POST", "/wallets/admin/compensate"): "admin.finance.wallet.approve",
+    ("PUT", "/admin/drivers/{driver_id}/duty"): "admin.drivers.approve",
+    ("GET", "/admin/drivers/{driver_id}/service-areas"): "admin.drivers.read",
+    ("PUT", "/admin/drivers/{driver_id}/service-areas/{service_area_id}"): "admin.drivers.approve",
+    ("DELETE", "/admin/drivers/{driver_id}/service-areas/{service_area_id}"): "admin.drivers.approve",
+    ("GET", "/admin/service-area-requests"): "admin.drivers.read",
+    ("POST", "/admin/service-area-requests/{request_id}/approve"): "admin.drivers.approve",
+    ("POST", "/admin/service-area-requests/{request_id}/reject"): "admin.drivers.approve",
+    ("GET", "/admin/fleet/stats"): "admin.fleet.read",
+    ("GET", "/admin/fleet/vehicles"): "admin.fleet.read",
+    ("POST", "/admin/fleet/vehicles"): "admin.fleet.manage",
+    ("PATCH", "/admin/fleet/vehicles/{vehicle_id}"): "admin.fleet.manage",
+    ("DELETE", "/admin/fleet/vehicles/{vehicle_id}"): "admin.fleet.manage",
+    ("POST", "/admin/fleet/vehicles/{vehicle_id}/assign"): "admin.fleet.manage",
+    ("POST", "/admin/fleet/vehicles/{vehicle_id}/unassign"): "admin.fleet.manage",
+    ("POST", "/admin/geofences/verify-point"): "admin.zones.manage",
+    ("POST", "/location/geofences"): "admin.geofences.manage",
+    ("POST", "/location/road-restrictions"): "admin.governance.manage",
+    ("DELETE", "/location/road-restrictions/{restriction_id}"): "admin.governance.manage",
+    ("GET", "/location/admin/fleet-map"): "admin.rides.read",
+    ("GET", "/admin/payout-accounts"): "admin.finance.payouts.read",
+    ("POST", "/admin/payout-accounts/{account_id}/verify"): "admin.finance.payouts.approve",
+    ("POST", "/admin/payout-accounts/{account_id}/reject"): "admin.finance.payouts.approve",
+    ("POST", "/admin/payouts/{payout_id}/execute"): "admin.finance.payouts.approve",
+    ("POST", "/admin/payouts/{payout_id}/manual-transfer"): "admin.finance.payouts.approve",
+    ("POST", "/admin/payouts/{payout_id}/confirm-manual-transfer"): "admin.finance.payouts.approve",
+    ("POST", "/admin/payouts/{payout_id}/reconcile"): "admin.finance.payouts.approve",
+    ("POST", "/admin/payouts/{payout_id}/retry"): "admin.finance.payouts.approve",
+    ("POST", "/admin/payouts/{payout_id}/fail"): "admin.finance.payouts.approve",
+    ("GET", "/admin/promos"): "admin.promos.manage",
+    ("POST", "/admin/promos"): "admin.promos.manage",
+    ("DELETE", "/admin/promos/{promo_id}"): "admin.promos.manage",
+    ("POST", "/admin/passes"): "admin.promos.manage",
+    ("GET", "/driver-onboarding/admin/tickets"): "admin.drivers.read",
+    ("PATCH", "/driver-onboarding/admin/tickets/{ticket_id}"): "admin.drivers.approve",
+    ("GET", "/drivers/financials/admin/summary"): "admin.finance.payouts.read",
+    ("GET", "/drivers/financials/admin/reconciliations"): "admin.finance.payouts.read",
+    ("POST", "/drivers/financials/admin/reconciliations/{reconciliation_id}/retry"): "admin.finance.payouts.approve",
+    ("GET", "/drivers/financials/admin/support-requests"): "admin.finance.payouts.read",
+    ("POST", "/drivers/financials/admin/support-requests/{request_id}/review"): "admin.finance.payouts.approve",
+    ("GET", "/drivers/vehicle-inspections/admin/driver/{driver_id}"): "admin.drivers.documents",
+    ("PUT", "/drivers/vehicle-inspections/admin/{inspection_id}/review"): "admin.drivers.documents",
+    ("GET", "/gift-cards/admin/overview"): "admin.promos.manage",
+    ("POST", "/gift-cards/admin/{gift_card_id}/cancel"): "admin.promos.manage",
+    ("GET", "/loyalty-feedback/admin/referrals/fraud-queue"): "admin.promos.manage",
+    ("POST", "/loyalty-feedback/admin/referrals/{referral_id}/review"): "admin.promos.manage",
+    ("GET", "/loyalty-feedback/admin/service-recovery/history"): "admin.support.manage",
+    ("POST", "/loyalty-feedback/admin/service-recovery"): "admin.support.manage",
+    ("GET", "/safety/admin/cases"): "admin.safety.cases.read",
+    ("POST", "/safety/admin/cases/{ticket_number}/resolve"): "admin.safety.cases.resolve",
 }
 
 
@@ -306,11 +400,13 @@ async def get_current_admin(
     route_path = getattr(route, "path", "")
     api_prefix = "/api/v1"
     normalized_path = route_path[len(api_prefix):] if route_path.startswith(api_prefix) else route_path
-    needed = _ADMIN_PERMISSION_PATHS.get((request.method.upper(), normalized_path), "admin.access") if request else "admin.access"
+    needed = _ADMIN_PERMISSION_PATHS.get((request.method.upper(), normalized_path)) if request else None
 
     assigned = (await db.execute(select(AdminUserRole.role_id).where(AdminUserRole.user_id == user.id))).scalars().all()
     if not assigned:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Administrator role assignment is required before console access.")
+    if not needed:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Administrator route is not registered in RBAC policy.")
     role_rows = (await db.execute(select(AdminRole).where(AdminRole.id.in_(assigned)))).scalars().all()
     if any(role.is_superuser for role in role_rows):
         return user

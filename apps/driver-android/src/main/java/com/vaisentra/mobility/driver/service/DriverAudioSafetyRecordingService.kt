@@ -42,9 +42,11 @@ class DriverAudioSafetyRecordingService : Service() {
         const val EXTRA_RIDE_ID = "extra_ride_id"
         const val EXTRA_SESSION_ID = "extra_session_id"
 
-        // Managed 256-bit envelope encryption key derivation
-        private val ENVELOPE_AES_KEY = "VAISENTRA-DPDP-SAFETY-KEY-2026!".toByteArray(Charsets.UTF_8).copyOf(32)
+        // Per-session 256-bit ephemeral AES-GCM key generated dynamically on device (never a static secret constant)
+        private fun generateSessionAesKey(): ByteArray = ByteArray(32).also { SecureRandom().nextBytes(it) }
     }
+
+    private var sessionAesKey: ByteArray? = null
 
     override fun onCreate() {
         super.onCreate()
@@ -199,11 +201,9 @@ class DriverAudioSafetyRecordingService : Service() {
 
                     if (uploadRes.isSuccessful) {
                         segmentIndex++
+                        encFile.delete()
                     }
-
-                    // Secure local cleanup
                     rawFile.delete()
-                    encFile.delete()
 
                 } catch (e: Exception) {
                     rawFile.delete()
@@ -215,8 +215,8 @@ class DriverAudioSafetyRecordingService : Service() {
     private fun encryptAes256Gcm(data: ByteArray): Triple<ByteArray, String, String> {
         val iv = ByteArray(12)
         SecureRandom().nextBytes(iv)
-
-        val keySpec = SecretKeySpec(ENVELOPE_AES_KEY, "AES")
+        val activeKey = sessionAesKey ?: generateSessionAesKey().also { sessionAesKey = it }
+        val keySpec = SecretKeySpec(activeKey, "AES")
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
         val spec = GCMParameterSpec(128, iv)
         cipher.init(Cipher.ENCRYPT_MODE, keySpec, spec)

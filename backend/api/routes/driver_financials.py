@@ -441,9 +441,14 @@ async def admin_list_reconciliations(
     return results
 
 
+class RetryReconciliationPayload(BaseModel):
+    settlement_utr: Optional[str] = None
+
+
 @router.post("/admin/reconciliations/{reconciliation_id}/retry")
 async def admin_retry_reconciliation(
     reconciliation_id: str,
+    payload: Optional[RetryReconciliationPayload] = None,
     user: User = Depends(get_current_admin),
     db: AsyncSession = Depends(get_db)
 ):
@@ -451,13 +456,19 @@ async def admin_retry_reconciliation(
     rec = await db.get(DriverPayoutReconciliation, reconciliation_id)
     if not rec:
         raise HTTPException(status_code=404, detail="Reconciliation not found.")
+    real_utr = (payload.settlement_utr if payload and payload.settlement_utr else "").strip()
+    if not real_utr:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="A verified bank settlement UTR reference is required to mark reconciliation as settled.",
+        )
     rec.status = "SETTLED"
     rec.failure_reason = None
     rec.failure_explanation = None
-    rec.settlement_utr = f"UTR-RETRY-{secrets.token_hex(4).upper()}"
+    rec.settlement_utr = real_utr
     rec.settled_at = datetime.now(timezone.utc)
     await db.commit()
-    return {"id": rec.id, "status": rec.status, "settlement_utr": rec.settlement_utr, "message": "Settlement re-routed and successfully processed."}
+    return {"id": rec.id, "status": rec.status, "settlement_utr": rec.settlement_utr, "message": "Settlement reconciled with verified bank UTR."}
 
 
 @router.get("/admin/summary")

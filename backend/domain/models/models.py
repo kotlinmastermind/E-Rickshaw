@@ -891,7 +891,7 @@ class GeofenceZone(Base):
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=generate_uuid)
     name: Mapped[str] = mapped_column(String(128), nullable=False)
-    city_code: Mapped[Optional[str]] = mapped_column(String(32), nullable=True, default="DELHI_NCR", index=True)
+    city_code: Mapped[Optional[str]] = mapped_column(String(32), nullable=True, index=True)
     zone_type: Mapped[str] = mapped_column(String(30), default="SERVICE_AREA")  # SERVICE_AREA, SURGE_ZONE, RESTRICTED
     coordinates_json: Mapped[str] = mapped_column(Text, nullable=False)  # JSON array [[lat, lng], ...]
     is_active: Mapped[bool] = mapped_column(Boolean, default=True)
@@ -1727,8 +1727,8 @@ class DriverLedgerEntry(Base):
             "category",
             "reference_id",
             unique=True,
-            sqlite_where=text("category IN ('TRIP_EARNING', 'PAYOUT_HOLD', 'PAYOUT_REVERSAL', 'COMMISSION', 'COMMISSION_SETTLEMENT') AND reference_id IS NOT NULL"),
-            postgresql_where=text("category IN ('TRIP_EARNING', 'PAYOUT_HOLD', 'PAYOUT_REVERSAL', 'COMMISSION', 'COMMISSION_SETTLEMENT') AND reference_id IS NOT NULL"),
+            sqlite_where=text("category IN ('TRIP_EARNING', 'CASH_TRIP_EARNING', 'PAYOUT_HOLD', 'PAYOUT_RETRY_HOLD', 'PAYOUT_REVERSAL', 'COMMISSION', 'COMMISSION_RECEIVABLE', 'COMMISSION_PAYABLE', 'COMMISSION_SETTLEMENT', 'INCENTIVE_BONUS') AND reference_id IS NOT NULL"),
+            postgresql_where=text("category IN ('TRIP_EARNING', 'CASH_TRIP_EARNING', 'PAYOUT_HOLD', 'PAYOUT_RETRY_HOLD', 'PAYOUT_REVERSAL', 'COMMISSION', 'COMMISSION_RECEIVABLE', 'COMMISSION_PAYABLE', 'COMMISSION_SETTLEMENT', 'INCENTIVE_BONUS') AND reference_id IS NOT NULL"),
         ),
     )
 

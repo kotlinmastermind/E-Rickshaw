@@ -18,6 +18,7 @@ from backend.domain.models import (
 )
 from backend.integrations.storage.provider import get_storage_provider
 from backend.application.services.wallet_service import WalletService
+from backend.domain.state_machine.ride_state_machine import RideStateMachine, RideStatus, ActorRole
 
 def utc_now() -> datetime:
     return datetime.now(timezone.utc)
@@ -360,17 +361,43 @@ class SupportAdvancedService:
         notes: Optional[str] = None,
         waiver_requested: bool = False
     ) -> Dict[str, Any]:
+        from backend.domain.models import DriverAvailability, RideStatusEvent
         guidance = await self.get_cancellation_guidance(user_id, ride_id)
-        ride = await self.db.get(Ride, ride_id)
+        ride = (await self.db.execute(select(Ride).where(Ride.id == ride_id).with_for_update())).scalar_one_or_none()
+        if not ride:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Ride not found")
+
+        RideStateMachine.validate_transition(ride.status, RideStatus.CANCELLED.value, ActorRole.CUSTOMER.value)
+        prev_status = ride.status
+        now_dt = utc_now()
 
         fee_cents = guidance["applicable_cancellation_fee_cents"]
         if waiver_requested and guidance["waiver_eligible"]:
             fee_cents = 0
 
-        ride.status = "CUSTOMER_CANCELLED"
+        ride.status = RideStatus.CANCELLED.value
+        ride.cancelled_at = now_dt
+        ride.cancelled_by_role = ActorRole.CUSTOMER.value
         ride.cancellation_reason = reason_code
         ride.cancellation_fee_cents = fee_cents
         ride.cancellation_fee_charged = fee_cents > 0
+
+        if ride.assigned_driver_id:
+            await self.db.execute(
+                update(DriverAvailability)
+                .where(DriverAvailability.driver_id == ride.assigned_driver_id)
+                .values(is_busy=False, updated_at=now_dt)
+            )
+        self.db.add(
+            RideStatusEvent(
+                ride_id=ride.id,
+                previous_status=prev_status,
+                new_status=RideStatus.CANCELLED.value,
+                triggered_by_user_id=user_id,
+                trigger_actor=ActorRole.CUSTOMER.value,
+                notes=f"Guided cancellation ({reason_code}), fee={fee_cents}",
+            )
+        )
 
         # If waiver was requested and fee was assessed, log a support ticket automatically
         ticket_number = None
@@ -406,7 +433,7 @@ class SupportAdvancedService:
 
         return {
             "ride_id": ride_id,
-            "status": "CUSTOMER_CANCELLED",
+            "status": ride.status,
             "cancellation_fee_cents": fee_cents,
             "fee_formatted": f"₹{fee_cents / 100:.2f}",
             "waiver_granted": fee_cents == 0,
@@ -834,13 +861,19 @@ class SupportAdvancedService:
         pay_res = await self.db.execute(select(Payment).where(Payment.ride_id == ride_id))
         payment = pay_res.scalars().first()
 
-        fare_cents = getattr(ride, "final_fare_cents", None) or getattr(ride, "estimated_fare_cents", None) or 50000
-        max_refund_cents = payment.amount_cents if payment else fare_cents
+        fare_cents = getattr(ride, "final_fare_cents", None) or getattr(ride, "estimated_fare_cents", None) or 0
+        settled_payment = payment and str(payment.status or "").upper() in ("CAPTURED", "PAID", "SETTLED", "SUCCESS")
+        max_refund_cents = payment.amount_cents if settled_payment else (fare_cents if ride.status == "COMPLETED" else 0)
+        if max_refund_cents <= 0:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Refund requests require a completed ride or captured payment.",
+            )
         claim_cents = requested_cents if requested_cents and requested_cents > 0 else max_refund_cents
         claim_cents = min(claim_cents, max_refund_cents)
 
-        # Goodwill auto-refund rule: claims <= ₹500 (50000 cents) once per ride auto-credit to wallet
-        auto_approved = claim_cents <= 50000
+        # Goodwill auto-refund rule: claims <= ₹500 (50000 cents) once per completed/paid ride auto-credit to wallet
+        auto_approved = bool((ride.status == "COMPLETED" or settled_payment) and 0 < claim_cents <= 50000)
 
         ticket_number = f"TCK-{utc_now().strftime('%Y%m%d')}-{uuid.uuid4().hex[:6].upper()}"
         complaint_ref = f"CMP-{utc_now().year}-{uuid.uuid4().hex[:6].upper()}"

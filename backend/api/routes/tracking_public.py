@@ -1,3 +1,5 @@
+import html
+import json
 from fastapi import APIRouter, Depends, HTTPException, status
 from fastapi.responses import HTMLResponse
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -16,7 +18,8 @@ async def public_ride_tracking_view(
     try:
         data = await service.resolve_shared_trip(token)
     except HTTPException as e:
-        error_title = "Link Expired or Revoked" if e.status_code == 410 else "Trip Not Found"
+        error_title = html.escape("Link Expired or Revoked" if e.status_code == 410 else "Trip Not Found")
+        error_detail = html.escape(str(e.detail or ""))
         return HTMLResponse(content=f"""
         <!DOCTYPE html>
         <html>
@@ -24,9 +27,23 @@ async def public_ride_tracking_view(
         <style>body{{font-family:sans-serif;background:#0d1117;color:#fff;text-align:center;padding:50px 20px;}}
         .card{{background:#161b22;padding:30px;border-radius:16px;max-width:400px;margin:auto;border:1px solid #30363d;}}
         h2{{color:#f85149;}}</style></head>
-        <body><div class="card"><h2>⚠️ {error_title}</h2><p>{e.detail}</p>
+        <body><div class="card"><h2>⚠️ {error_title}</h2><p>{error_detail}</p>
         <p style="color:#8b949e;font-size:12px;">This live tracking session has concluded or was revoked by the passenger.</p></div></body></html>
         """, status_code=e.status_code)
+
+    safe_status = html.escape(str(data.get("status") or ""))
+    safe_model = html.escape(str(data.get("vehicle_model") or ""))
+    safe_plate = html.escape(str(data.get("vehicle_plate_number") or ""))
+    safe_pickup = html.escape(str(data.get("pickup_label") or ""))
+    safe_dest = html.escape(str(data.get("destination_label") or ""))
+    raw_lat = data.get("driver_latitude")
+    raw_lng = data.get("driver_longitude")
+    has_coords = isinstance(raw_lat, (int, float)) and isinstance(raw_lng, (int, float))
+    init_lat = float(raw_lat) if has_coords else 22.9734
+    init_lng = float(raw_lng) if has_coords else 78.6569
+    init_zoom = 14 if has_coords else 5
+    token_js = json.dumps(token)
+    has_coords_js = "true" if has_coords else "false"
 
     # Return full interactive HTML tracking app
     html_page = f"""
@@ -64,35 +81,41 @@ async def public_ride_tracking_view(
         <div id="map"></div>
         <div class="card">
             <div>
-                <span class="status-badge" id="ride-status">{data['status']}</span>
-                <div class="vehicle-title">{data['vehicle_model']} <span class="plate">{data['vehicle_plate_number']}</span></div>
+                <span class="status-badge" id="ride-status">{safe_status}</span>
+                <div class="vehicle-title">{safe_model} <span class="plate">{safe_plate}</span></div>
             </div>
             <div class="route">
-                <div class="loc-row"><div class="dot green"></div> <span id="pickup-label">{data['pickup_label']}</span></div>
-                <div class="loc-row"><div class="dot red"></div> <span id="dest-label">{data['destination_label']}</span></div>
+                <div class="loc-row"><div class="dot green"></div> <span id="pickup-label">{safe_pickup}</span></div>
+                <div class="loc-row"><div class="dot red"></div> <span id="dest-label">{safe_dest}</span></div>
             </div>
             <p style="color:#6b7280; font-size:11px; margin-top:8px;">Auto-refreshing every 10 seconds directly from satellite telemetry.</p>
         </div>
 
         <script>
-            const token = "{token}";
-            let map = L.map('map', {{ zoomControl: false }}).setView([{data['driver_latitude']}, {data['driver_longitude']}], 14);
+            const token = {token_js};
+            let map = L.map('map', {{ zoomControl: false }}).setView([{init_lat}, {init_lng}], {init_zoom});
             L.tileLayer('https://{{s}}.basemaps.cartocdn.com/rastertiles/voyager/{{z}}/{{x}}/{{y}}{{r}}.png', {{ maxZoom: 19 }}).addTo(map);
 
-            let driverMarker = L.marker([{data['driver_latitude']}, {data['driver_longitude']}]).addTo(map).bindPopup("Driver Location");
+            let driverMarker = {has_coords_js} ? L.marker([{init_lat}, {init_lng}]).addTo(map).bindPopup("Driver Location") : null;
 
             async function refreshTelemetry() {{
                 try {{
-                    const res = await fetch(`/api/v1/rides/share/${{token}}`);
+                    const res = await fetch(`/api/v1/rides/share/${{encodeURIComponent(token)}}`);
                     if (res.status === 410 || res.status === 404) {{
                         location.reload();
                         return;
                     }}
                     const json = await res.json();
-                    document.getElementById('ride-status').innerText = json.status;
-                    const newLatLng = [json.driver_latitude, json.driver_longitude];
-                    driverMarker.setLatLng(newLatLng);
-                    map.panTo(newLatLng);
+                    document.getElementById('ride-status').innerText = json.status || '';
+                    if (typeof json.driver_latitude === 'number' && typeof json.driver_longitude === 'number') {{
+                        const newLatLng = [json.driver_latitude, json.driver_longitude];
+                        if (!driverMarker) {{
+                            driverMarker = L.marker(newLatLng).addTo(map).bindPopup("Driver Location");
+                        }} else {{
+                            driverMarker.setLatLng(newLatLng);
+                        }}
+                        map.panTo(newLatLng);
+                    }}
                 }} catch (e) {{ console.error("Telemetry poll failed", e); }}
             }}
             setInterval(refreshTelemetry, 10000);

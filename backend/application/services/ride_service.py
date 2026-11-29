@@ -10,8 +10,9 @@ from fastapi import HTTPException, status
 from backend.domain.models import (
     Ride, RideStatusEvent, RideAssignment, FareEstimate, FarePriceLock, FareRule, VehicleCategory,
     CustomerProfile, DriverProfile, DriverAvailability, DriverLocation,
-    Payment, DriverRating, Vehicle, DriverWallet
+    Payment, DriverRating, Vehicle, DriverWallet, DriverLedgerEntry
 )
+from backend.infrastructure.cache.redis_client import redis_client
 from backend.domain.state_machine.ride_state_machine import (
     RideStateMachine, RideStatus, ActorRole, RideTransitionError, ACTIVE_RIDE_STATUSES
 )
@@ -104,6 +105,11 @@ class RideService:
         is_scheduled: bool = False,
         scheduled_pickup_time: Optional[datetime] = None,
         promo_code: Optional[str] = None,
+        booking_for_self: bool = True,
+        passenger_name: Optional[str] = None,
+        passenger_phone: Optional[str] = None,
+        booking_mode: str = "STANDARD",
+        business_cost_center: Optional[str] = None,
         stops: Optional[List[Dict[str, Any]]] = None,
         booking_idempotency_key: Optional[str] = None,
         booking_request_hash: Optional[str] = None
@@ -343,7 +349,12 @@ class RideService:
             is_scheduled=is_scheduled,
             scheduled_pickup_time=scheduled_pickup_time,
             promo_code_id=promo_id,
-            discount_cents=discount_cents
+            discount_cents=discount_cents,
+            booking_for_self=booking_for_self,
+            passenger_name=passenger_name,
+            passenger_phone=passenger_phone,
+            booking_mode=booking_mode or "STANDARD",
+            business_cost_center=business_cost_center,
         )
         self.db.add(ride)
         await self.db.flush()
@@ -475,7 +486,9 @@ class RideService:
         driver_latitude: Optional[float] = None,
         driver_longitude: Optional[float] = None
     ) -> Dict[str, Any]:
-        ride = await self.get_ride_by_id(ride_id)
+        ride = (await self.db.execute(select(Ride).where(Ride.id == ride_id).with_for_update())).scalar_one_or_none()
+        if not ride:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Ride not found.")
         driver = await self._get_driver_by_user_id(driver_user_id)
 
         if ride.assigned_driver_id != driver.id:
@@ -553,8 +566,32 @@ class RideService:
 
         RideStateMachine.validate_transition(ride.status, RideStatus.IN_PROGRESS.value, ActorRole.DRIVER.value)
 
+        otp_attempt_key = f"ride_otp_attempts:{ride.id}"
+        try:
+            current_attempts = await redis_client.get(otp_attempt_key)
+            if current_attempts and int(current_attempts) >= 5:
+                raise HTTPException(
+                    status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                    detail="Too many failed OTP attempts. Please ask the passenger to confirm the ride or contact support.",
+                )
+        except HTTPException:
+            raise
+        except Exception:
+            pass
+
         if not verify_otp_constant_time(otp_code.strip(), ride.start_otp):
+            try:
+                attempts = await redis_client.incr(otp_attempt_key)
+                if attempts == 1:
+                    await redis_client.expire(otp_attempt_key, 1800)
+            except Exception:
+                pass
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid authorization passcode. Please verify with passenger.")
+
+        try:
+            await redis_client.delete(otp_attempt_key)
+        except Exception:
+            pass
 
         now = datetime.now(timezone.utc)
         ride.status = RideStatus.IN_PROGRESS.value
@@ -583,7 +620,9 @@ class RideService:
         actual_distance_km: Optional[float] = None,
         actual_duration_minutes: Optional[float] = None
     ) -> Dict[str, Any]:
-        ride = await self.get_ride_by_id(ride_id)
+        ride = (await self.db.execute(select(Ride).where(Ride.id == ride_id).with_for_update())).scalar_one_or_none()
+        if not ride:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Ride not found.")
         driver = await self._get_driver_by_user_id(driver_user_id)
 
         if ride.assigned_driver_id != driver.id:
@@ -609,6 +648,7 @@ class RideService:
 
         RideStateMachine.validate_transition(ride.status, RideStatus.COMPLETED.value, ActorRole.DRIVER.value)
 
+        prev_status = ride.status
         now = datetime.now(timezone.utc)
         ride.status = RideStatus.COMPLETED.value
         ride.completed_at = now
@@ -743,21 +783,37 @@ class RideService:
         if cust_profile:
             await PromoPassService.attribute_referral_reward(self.db, cust_profile.user_id)
 
-        # Create Payment entity
-        payment = Payment(
-            ride_id=ride.id,
-            customer_id=ride.customer_id,
-            driver_id=driver.id,
-            amount_cents=ride.final_fare_cents,
-            payment_method=ride.payment_method,
-            status="PENDING" if ride.payment_method != "WALLET" else "PAID",
-            idempotency_key=f"pay_ride_{ride.id}"
-        )
-        self.db.add(payment)
+        # Create or reuse Payment entity cleanly to prevent duplicate idempotency key failures
+        payment_idem = f"pay_ride_{ride.id}"
+        payment = (
+            await self.db.execute(
+                select(Payment).where(
+                    or_(Payment.ride_id == ride.id, Payment.idempotency_key == payment_idem)
+                ).order_by(Payment.created_at.desc())
+            )
+        ).scalars().first()
+        if not payment:
+            payment = Payment(
+                ride_id=ride.id,
+                customer_id=ride.customer_id,
+                driver_id=driver.id,
+                amount_cents=ride.final_fare_cents,
+                payment_method=ride.payment_method,
+                status="PENDING" if ride.payment_method != "WALLET" else "PAID",
+                idempotency_key=payment_idem,
+            )
+            self.db.add(payment)
+            await self.db.flush()
+        else:
+            payment.driver_id = payment.driver_id or driver.id
+            if payment.status in ("CREATED", "PENDING"):
+                payment.amount_cents = ride.final_fare_cents
+                if ride.payment_method == "WALLET":
+                    payment.status = "PAID"
 
         event = RideStatusEvent(
             ride_id=ride.id,
-            previous_status=RideStatus.IN_PROGRESS.value,
+            previous_status=prev_status,
             new_status=RideStatus.COMPLETED.value,
             triggered_by_user_id=driver_user_id,
             trigger_actor=ActorRole.DRIVER.value,
@@ -784,10 +840,20 @@ class RideService:
         ride_id: str,
         reason: str
     ) -> Dict[str, Any]:
-        ride = await self.get_ride_by_id(ride_id)
+        ride = (await self.db.execute(select(Ride).where(Ride.id == ride_id).with_for_update())).scalar_one_or_none()
+        if not ride:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Ride not found.")
         actor_role = ActorRole.CUSTOMER.value if role == "customer" else (
             ActorRole.DRIVER.value if role == "driver" else ActorRole.ADMIN.value
         )
+        if actor_role == ActorRole.CUSTOMER.value:
+            cust = (await self.db.execute(select(CustomerProfile).where(CustomerProfile.user_id == user_id))).scalar_one_or_none()
+            if not cust or ride.customer_id != cust.id:
+                raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="You are not authorized to cancel this ride.")
+        elif actor_role == ActorRole.DRIVER.value:
+            drv = await self._get_driver_by_user_id(user_id)
+            if ride.assigned_driver_id != drv.id:
+                raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="You are not authorized to cancel this ride.")
 
         RideStateMachine.validate_transition(ride.status, RideStatus.CANCELLED.value, actor_role)
 

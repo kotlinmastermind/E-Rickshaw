@@ -346,11 +346,16 @@ fun OtpVerifyScreen(
     }
 }
 
-// Screen 4: Password & PIN Reset
+// Screen 4: Password & PIN Reset (2-step verified recovery)
 @Composable
 fun PasswordResetScreen(onNavigate: (String) -> Unit) {
-    var phone by remember { mutableStateOf("") }
-    var newPin by remember { mutableStateOf("") }
+    val scope = rememberCoroutineScope()
+    var identifier by remember { mutableStateOf("") }
+    var recoveryUserId by remember { mutableStateOf<String?>(null) }
+    var recoveryCode by remember { mutableStateOf("") }
+    var newPassword by remember { mutableStateOf("") }
+    var codeRequested by remember { mutableStateOf(false) }
+    var isBusy by remember { mutableStateOf(false) }
 
     Column(
         modifier = Modifier
@@ -358,22 +363,57 @@ fun PasswordResetScreen(onNavigate: (String) -> Unit) {
             .background(CanvasBlack)
             .padding(24.dp)
     ) {
-        NeoHeader(title = "Reset Credentials", subtitle = "PIN recovery & passkey reconfiguration", onBack = { onNavigate("auth_phone") })
+        NeoHeader(title = "Reset Credentials", subtitle = "2-step verified account password recovery", onBack = { onNavigate("auth_phone") })
         Spacer(modifier = Modifier.height(20.dp))
 
         NeoCard {
-            NeoTextField(value = phone, onValueChange = { phone = it }, placeholder = "Registered Phone", label = "Registered Phone")
-            Spacer(modifier = Modifier.height(14.dp))
-            NeoTextField(value = newPin, onValueChange = { newPin = it }, placeholder = "New 4-Digit Security PIN", label = "New PIN", visualTransformation = PasswordVisualTransformation())
+            NeoTextField(value = identifier, onValueChange = { identifier = it }, placeholder = "Phone (+91...) or Email", label = "Registered Phone or Email")
+            if (codeRequested) {
+                Spacer(modifier = Modifier.height(14.dp))
+                NeoTextField(value = recoveryCode, onValueChange = { recoveryCode = it }, placeholder = "6-Digit Recovery Code", label = "Verification Code")
+                Spacer(modifier = Modifier.height(14.dp))
+                NeoTextField(value = newPassword, onValueChange = { newPassword = it }, placeholder = "Minimum 8 characters", label = "New Password", visualTransformation = PasswordVisualTransformation())
+            }
             Spacer(modifier = Modifier.height(20.dp))
-            NeoButton(text = "Update Security Password", onClick = {
-                val resetVal = if (newPin.isNotBlank()) newPin else "1234"
-                kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
-                    RiderRepository.resetForgotPassword(resetVal, resetVal)
+            NeoButton(
+                text = if (isBusy) "Please wait..." else if (!codeRequested) "Request Recovery Code" else "Reset Password",
+                enabled = !isBusy,
+                onClick = {
+                    scope.launch {
+                        isBusy = true
+                        if (!codeRequested) {
+                            val cleanId = identifier.trim()
+                            if (cleanId.isBlank()) {
+                                DialogController.showToast("Enter your registered phone or email.")
+                            } else {
+                                val res = withContext(Dispatchers.IO) { RiderRepository.requestPasswordRecovery(cleanId) }
+                                res.onSuccess { uid ->
+                                    recoveryUserId = uid
+                                    codeRequested = true
+                                    DialogController.showToast("Recovery code requested. Check your registered channel.")
+                                }.onFailure { err ->
+                                    DialogController.showToast(err.message ?: "Unable to request recovery code.")
+                                }
+                            }
+                        } else {
+                            if (recoveryCode.isBlank() || newPassword.length < 8) {
+                                DialogController.showToast("Enter the recovery code and a password of at least 8 characters.")
+                            } else {
+                                val res = withContext(Dispatchers.IO) {
+                                    RiderRepository.resetForgotPassword(recoveryUserId.orEmpty(), recoveryCode.trim(), newPassword)
+                                }
+                                res.onSuccess {
+                                    DialogController.showToast("Password reset successful. Please sign in.")
+                                    onNavigate("auth_phone")
+                                }.onFailure { err ->
+                                    DialogController.showToast(err.message ?: "Password reset failed.")
+                                }
+                            }
+                        }
+                        isBusy = false
+                    }
                 }
-                DialogController.showToast("Password successfully reset via backend recovery!")
-                onNavigate("auth_phone")
-            })
+            )
         }
     }
 }

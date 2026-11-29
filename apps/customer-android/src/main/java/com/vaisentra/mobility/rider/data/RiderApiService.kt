@@ -290,11 +290,14 @@ interface RiderApiService {
     @GET("api/v1/safety/vehicle-credentials/{ride_id}")
     suspend fun getVehicleCredentials(@Path("ride_id") rideId: String): Response<Map<String, Any>>
 
-    @GET("api/v1/chat/rides/{ride_id}/messages")
+    @GET("api/v1/rides/{ride_id}/chat/messages")
     suspend fun getInTripChatMessages(@Path("ride_id") rideId: String): Response<List<Map<String, Any>>>
 
-    @POST("api/v1/chat/rides/{ride_id}/messages")
+    @POST("api/v1/rides/{ride_id}/chat/messages")
     suspend fun sendInTripChatMessage(@Path("ride_id") rideId: String, @Body body: Map<String, String>): Response<Map<String, Any>>
+
+    @POST("api/v1/auth/recovery/request")
+    suspend fun requestPasswordRecovery(@Body body: Map<String, String>): Response<Map<String, Any>>
 
     // --- Advanced Wallets & Fintech ---
     @POST("api/v1/wallets/auto-topup/config")

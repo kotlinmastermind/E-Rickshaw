@@ -11,8 +11,9 @@ from backend.domain.models import (
     User, CustomerProfile, DriverProfile, Ride, DriverRating,
     Wallet, WalletTransaction, ReferralRecord, Notification,
     LoyaltyPointsLedger, CustomerMilestoneBadge, PersonalizedOffer,
-    CustomerSurvey, ServiceRecoveryCredit, DriverWallet
+    CustomerSurvey, ServiceRecoveryCredit, DriverWallet, DriverLedgerEntry
 )
+from backend.application.services.wallet_service import WalletService
 
 class LoyaltyFeedbackService:
     def __init__(self, db: AsyncSession):
@@ -204,6 +205,23 @@ class LoyaltyFeedbackService:
         now = datetime.now(timezone.utc)
         prev_tip = ride.tip_cents or 0
         tip_difference = tip_cents - prev_tip
+        if tip_difference <= 0:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="New tip amount must exceed the previously applied tip."
+            )
+
+        # Debit customer wallet strictly first so drivers are never credited without funds
+        await WalletService.debit_wallet(
+            session=self.db,
+            user_id=customer.user_id,
+            amount_cents=tip_difference,
+            transaction_type="DEBIT",
+            source="CHAUFFEUR_TIP",
+            reference_id=ride.id,
+            description=f"Gratuity to Chauffeur for Journey #{ride.id[:8]}",
+            idempotency_key=f"tip-{ride.id}-{tip_cents}-{uuid.uuid4().hex[:8]}"
+        )
 
         # Set tip adjustment window to 2 hours if not already set
         if not ride.tip_adjustment_expires_at:
@@ -213,13 +231,13 @@ class LoyaltyFeedbackService:
         ride.tip_status = "ADJUSTED" if prev_tip > 0 else "CHARGED"
         ride.tip_adjusted_at = now
 
-        # Credit driver wallet
-        if ride.assigned_driver_id and tip_difference > 0:
+        # Credit driver wallet and append immutable ledger entry
+        if ride.assigned_driver_id:
             stmt_drv = select(DriverProfile).where(DriverProfile.id == ride.assigned_driver_id)
             res_drv = await self.db.execute(stmt_drv)
             driver = res_drv.scalar_one_or_none()
             if driver:
-                stmt_dw = select(DriverWallet).where(DriverWallet.driver_id == driver.id)
+                stmt_dw = select(DriverWallet).where(DriverWallet.driver_id == driver.id).with_for_update()
                 d_wallet = (await self.db.execute(stmt_dw)).scalar_one_or_none()
                 if not d_wallet:
                     d_wallet = DriverWallet(driver_id=driver.id, balance_cents=tip_difference, currency="INR")
@@ -228,24 +246,19 @@ class LoyaltyFeedbackService:
                     d_wallet.balance_cents += tip_difference
                     d_wallet.updated_at = now
                 driver.wallet_balance_cents = (driver.wallet_balance_cents or 0) + tip_difference
-
-        # Debit customer wallet if wallet exists
-        stmt_w = select(Wallet).where(Wallet.user_id == customer.user_id)
-        res_w = await self.db.execute(stmt_w)
-        wallet = res_w.scalar_one_or_none()
-        if wallet and wallet.balance_cents >= tip_difference and tip_difference > 0:
-            wallet.balance_cents -= tip_difference
-            w_tx = WalletTransaction(
-                wallet_id=wallet.id,
-                transaction_type="DEBIT",
-                amount_cents=tip_difference,
-                balance_after_cents=wallet.balance_cents,
-                source="CHAUFFEUR_TIP",
-                reference_id=ride.id,
-                idempotency_key=f"tip-{ride.id}-{uuid.uuid4().hex[:6]}",
-                description=f"Gratuity to Chauffeur for Journey #{ride.id[:8]}"
-            )
-            self.db.add(w_tx)
+                self.db.add(
+                    DriverLedgerEntry(
+                        id=str(uuid.uuid4()),
+                        driver_id=driver.id,
+                        entry_type="CREDIT",
+                        category="TIP_EARNING",
+                        amount_cents=tip_difference,
+                        balance_after_cents=d_wallet.balance_cents,
+                        reference_id=ride.id,
+                        description=f"Passenger gratuity for ride #{ride.id[:8]}",
+                        created_at=now,
+                    )
+                )
 
         # Notify Chauffeur
         if ride.assigned_driver_id:

@@ -193,11 +193,9 @@ class BatchDispatchOptimizer:
         return bool(acquired)
 
     async def release_driver_lock(self, driver_id: str, ride_id: str) -> None:
-        """Releases the dispatch lock if held by this ride."""
+        """Atomically releases the dispatch lock only if still held by this ride."""
         lock_key = f"dispatch:lock:{driver_id}"
-        val = await redis_client.get(lock_key)
-        if val == ride_id:
-            await redis_client.delete(lock_key)
+        await redis_client.release_lock(lock_key, ride_id)
 
     async def optimize_and_assign(
         self,

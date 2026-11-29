@@ -205,7 +205,12 @@ fun CashCollectionScreen(
                 CockpitCard(glow = true) {
                     Column {
                         Text("AMOUNT DUE FROM PASSENGER", color = CockpitTextMuted, fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                        Text("₹${"%.2f".format(totalBill)}", color = CrimsonAlert, fontSize = 28.sp, fontWeight = FontWeight.ExtraBold)
+                        Text(
+                            if (totalBill != null) "₹${"%.2f".format(totalBill)}" else "Calculating fare...",
+                            color = CrimsonAlert,
+                            fontSize = 28.sp,
+                            fontWeight = FontWeight.ExtraBold
+                        )
                     }
                 }
 

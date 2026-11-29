@@ -391,8 +391,12 @@ fun PickupNavScreen(
                                 onShowToast("No active ride found.")
                                 return@CockpitButton
                             }
+                            if (!hasDriverFix) {
+                                onShowToast("Waiting for valid GPS location before marking arrival.")
+                                return@CockpitButton
+                            }
                             isUpdating = true
-                            DriverRepository.markArrived(rideId, targetLat, targetLng) { ok ->
+                            DriverRepository.markArrived(rideId, driverLat, driverLng) { ok ->
                                 isUpdating = false
                                 if (ok) {
                                     onShowToast("Status updated to ARRIVED")
@@ -997,7 +1001,7 @@ fun InTripNavScreen(
                             }
                             isFinishing = true
                             DriverVoiceNavigationEngine.stopNavigation()
-                            DriverRepository.finishTrip(rideId, targetLat, targetLng) { ok ->
+                            DriverRepository.finishTrip(rideId) { ok ->
                                 isFinishing = false
                                 if (ok) {
                                     onShowToast("Trip finished! Generating fare settlement.")

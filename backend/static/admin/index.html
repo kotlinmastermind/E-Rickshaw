@@ -938,10 +938,10 @@
                     <p class="text-xs text-slate-400">Real-time emergency broadcast triggers, cabin audio sentinel
                         streams, route deviation alerts</p>
                 </div>
-                <div
+                <div id="soc-active-badge"
                     class="px-3 py-1 rounded-full bg-crimson-dim border border-crimson-glow/30 text-xs text-crimson-glow font-mono font-bold flex items-center gap-2">
                     <span class="w-2 h-2 rounded-full bg-crimson-glow animate-ping"></span>
-                    ALL SYSTEMS SECURE (0 ACTIVE SOS)
+                    SYNCING SAFETY DESK...
                 </div>
             </div>
 
@@ -952,49 +952,17 @@
                         <thead
                             class="bg-surface/90 text-slate-400 uppercase font-mono text-[10px] tracking-wider border-b border-border">
                             <tr>
-                                <th class="py-3.5 px-4">Event Type</th>
-                                <th class="py-3.5 px-4">Pilot / Commuter</th>
-                                <th class="py-3.5 px-4">Location Landmark</th>
-                                <th class="py-3.5 px-4">Time Elapsed</th>
-                                <th class="py-3.5 px-4">Security Action</th>
+                                <th class="py-3.5 px-4">Case / Event</th>
+                                <th class="py-3.5 px-4">Reporter / Ride</th>
+                                <th class="py-3.5 px-4">Details</th>
+                                <th class="py-3.5 px-4">Reported At</th>
+                                <th class="py-3.5 px-4">Status</th>
                                 <th class="py-3.5 px-4 text-right">Dispatch Control</th>
                             </tr>
                         </thead>
-                        <tbody class="divide-y divide-border text-slate-300">
+                        <tbody id="safety-cases-table-body" class="divide-y divide-border text-slate-300">
                             <tr>
-                                <td class="py-3.5 px-4 font-bold text-amber-glow flex items-center gap-2">
-                                    <i data-lucide="alert-circle" class="w-4 h-4"></i> Route Deviation Watchdog
-                                </td>
-                                <td class="py-3.5 px-4">Pilot Mukesh S. (DL-1ER-2201)</td>
-                                <td class="py-3.5 px-4 font-mono text-slate-200">Vikas Marg (+340m off course)</td>
-                                <td class="py-3.5 px-4 text-slate-400 font-mono">4 mins ago</td>
-                                <td class="py-3.5 px-4">
-                                    <span
-                                        class="px-2 py-0.5 rounded-md bg-amber-dim text-amber-glow font-mono text-[10px]">REASON
-                                        LOGGED: WATERLOGGING</span>
-                                </td>
-                                <td class="py-3.5 px-4 text-right">
-                                    <button onclick="showToast('Pilot contacted via masked security proxy')"
-                                        class="px-2.5 py-1 rounded-lg bg-surface border border-border text-xs text-white hover:text-cyan-glow">Call
-                                        Pilot</button>
-                                </td>
-                            </tr>
-                            <tr>
-                                <td class="py-3.5 px-4 font-bold text-emerald-glow flex items-center gap-2">
-                                    <i data-lucide="mic" class="w-4 h-4"></i> Audio Safety Shield Closed
-                                </td>
-                                <td class="py-3.5 px-4">Rider Priya S. (#TRP-8812)</td>
-                                <td class="py-3.5 px-4 font-mono text-slate-200">Mayur Vihar Metro Corridor</td>
-                                <td class="py-3.5 px-4 text-slate-400 font-mono">1h ago</td>
-                                <td class="py-3.5 px-4">
-                                    <span
-                                        class="px-2 py-0.5 rounded-md bg-emerald-dim text-emerald-glow font-mono text-[10px]">ENCRYPTED
-                                        AES-256 STORED</span>
-                                </td>
-                                <td class="py-3.5 px-4 text-right">
-                                    <button onclick="showToast('Audit report dispatched to safety auditor')"
-                                        class="px-2.5 py-1 rounded-lg bg-surface border border-border text-xs text-white hover:text-cyan-glow">Audit</button>
-                                </td>
+                                <td colspan="6" class="py-6 text-center text-slate-500 font-mono">Loading live safety & SOS cases from database...</td>
                             </tr>
                         </tbody>
                     </table>
@@ -1765,20 +1733,18 @@
             <div class="grid grid-cols-1 sm:grid-cols-3 gap-4">
                 <div class="glass-card p-4 rounded-2xl border-l-4 border-l-emerald-glow">
                     <p class="text-xs text-slate-400 font-medium">PostgreSQL Supabase Pooler</p>
-                    <p id="sys-db-status" class="text-lg font-bold font-mono text-emerald-glow mt-1">ONLINE • 200 OK</p>
-                    <p id="sys-db-latency" class="text-[10px] text-slate-500 mt-0.5">Latency: ~660 ms</p>
+                    <p id="sys-db-status" class="text-lg font-bold font-mono text-emerald-glow mt-1">CHECKING...</p>
+                    <p id="sys-db-latency" class="text-[10px] text-slate-500 mt-0.5">Latency: --</p>
                 </div>
                 <div class="glass-card p-4 rounded-2xl border-l-4 border-l-cyan-glow">
                     <p class="text-xs text-slate-400 font-medium">Redis Distributed Cache & Locks</p>
-                    <p id="sys-redis-status" class="text-lg font-bold font-mono text-cyan-glow mt-1">HEALTHY • 0 DROPS
-                    </p>
-                    <p id="sys-redis-latency" class="text-[10px] text-slate-500 mt-0.5">Latency: ~62 ms</p>
+                    <p id="sys-redis-status" class="text-lg font-bold font-mono text-cyan-glow mt-1">CHECKING...</p>
+                    <p id="sys-redis-latency" class="text-[10px] text-slate-500 mt-0.5">Latency: --</p>
                 </div>
                 <div class="glass-card p-4 rounded-2xl border-l-4 border-l-purple-500">
                     <p class="text-xs text-slate-400 font-medium">Last Point-in-Time Backup</p>
-                    <p id="sys-backup-time" class="text-lg font-bold font-mono text-purple-400 mt-1">Automated Nightly
-                    </p>
-                    <p class="text-[10px] text-slate-500 mt-0.5">SHA-256 Verified Immutable</p>
+                    <p id="sys-backup-time" class="text-lg font-bold font-mono text-purple-400 mt-1">Checking...</p>
+                    <p id="sys-backup-meta" class="text-[10px] text-slate-500 mt-0.5">Verifying latest snapshot...</p>
                 </div>
             </div>
 
@@ -1904,7 +1870,7 @@
         </section>
 
         <!-- TAB: AUDIO SAFETY & STATUTORY RECORDINGS REVIEW -->
-        <section id="tab-content-audio" class="tab-content hidden flex-1 flex-col p-6 overflow-y-auto">
+        <section id="section-audio" class="tab-section hidden flex-1 flex-col p-6 overflow-y-auto">
             <div class="flex items-center justify-between mb-6">
                 <div>
                     <h2 class="text-xl font-bold text-white flex items-center gap-2">
@@ -2561,7 +2527,7 @@
         const _nativeFetch = window.fetch.bind(window);
         window.fetch = async (input, init = {}) => {
             const url = typeof input === 'string' ? input : (input && input.url) || '';
-            const isAdminApi = url.startsWith('/api/v1/admin/');
+            const isAdminApi = url.startsWith('/api/v1/admin/') || url.includes('/admin/');
             if (!isAdminApi) {
                 return _nativeFetch(input, init);
             }
@@ -2843,6 +2809,10 @@
                 loadSystemHealth();
             } else if (tabId === 'giftcards') {
                 loadGiftCards();
+            } else if (tabId === 'audio') {
+                loadAudioSessions();
+            } else if (tabId === 'safety') {
+                loadSafetyCasesData();
             }
             lucide.createIcons();
         }
@@ -2990,8 +2960,13 @@
                 document.getElementById('drawer-fare').innerText = driver.fare;
                 document.getElementById('drawer-passenger').innerText = driver.riderName;
 
-                // Draw active animated route on map!
-                drawRoute([driver.lat, driver.lng], [driver.lat + 0.015, driver.lng + 0.025]);
+                if (driver.lat != null && driver.lng != null && driver.destLat != null && driver.destLng != null &&
+                    Number.isFinite(Number(driver.lat)) && Number.isFinite(Number(driver.lng)) &&
+                    Number.isFinite(Number(driver.destLat)) && Number.isFinite(Number(driver.destLng))) {
+                    drawRoute([driver.lat, driver.lng], [driver.destLat, driver.destLng]);
+                } else {
+                    clearRoute();
+                }
             } else {
                 tripCard.classList.add('hidden');
                 clearRoute();
@@ -3078,7 +3053,7 @@
             lucide.createIcons();
 
             try {
-                const response = await _nativeFetch('/api/v1/admin/rides/' + encodeURIComponent(ride.id));
+                const response = await fetch('/api/v1/admin/rides/' + encodeURIComponent(ride.id));
                 if (!response.ok) throw new Error('Ride history request failed (' + response.status + ').');
                 const detail = await response.json();
                 historyContent.innerHTML = '';
@@ -3338,37 +3313,50 @@
                 if (driver.status === 'REJECTED') dutyBadge = '<span class="text-crimson-glow font-mono">🔴 REJECTED</span>';
                 if (driver.status === 'SUSPENDED') dutyBadge = '<span class="text-crimson-glow font-mono">⛔ SUSPENDED</span>';
 
+                const safeName = escHtml(driver.name || '');
+                const safePhone = escHtml(driver.phone || '');
+                const safeDl = escHtml(driver.dl || '');
+                const safePlate = escHtml(driver.plate || 'Not assigned');
+                const safeModel = escHtml(driver.model || 'Not recorded');
+                const safeCategory = escHtml(driver.category || 'Not assigned');
+                const safeDriverId = escHtml(driver.id || '');
+                const isPendingKyc = (driver.approval_status === 'PENDING' || driver.status === 'PENDING');
                 tr.innerHTML = `
                     <td class="py-3.5 px-4 font-semibold text-white flex items-center gap-2.5">
                         <div class="w-7 h-7 rounded-lg bg-surface flex items-center justify-center text-xs">👨‍✈️</div>
                         <div>
-                            <div>${driver.name}</div>
-                            <span class="text-[10px] text-slate-400 font-mono font-normal">ID: #${driver.id.slice(0, 8)}</span>
+                            <div>${safeName}</div>
+                            <span class="text-[10px] text-slate-400 font-mono font-normal">ID: #${escHtml(String(driver.id || '').slice(0, 8))}</span>
                         </div>
                     </td>
                     <td class="py-3.5 px-4 font-mono text-slate-300">
-                        <div>${driver.phone}</div>
-                        <span class="text-[10px] text-slate-500">${driver.dl}</span>
+                        <div>${safePhone}</div>
+                        <span class="text-[10px] text-slate-500">${safeDl}</span>
                     </td>
                     <td class="py-3.5 px-4">
-                        <span class="font-mono font-bold text-white">${driver.plate || 'Not assigned'}</span>
-                        <div class="text-[10px] text-slate-400">${driver.model || 'Not recorded'}</div>
+                        <span class="font-mono font-bold text-white">${safePlate}</span>
+                        <div class="text-[10px] text-slate-400">${safeModel}</div>
                     </td>
-                    <td class="py-3.5 px-4 text-cyan-glow">${driver.category || 'Not assigned'}</td>
+                    <td class="py-3.5 px-4 text-cyan-glow">${safeCategory}</td>
                     <td class="py-3.5 px-4">${dutyBadge}</td>
                     <td class="py-3.5 px-4">${kycBadge}</td>
                     <td class="py-3.5 px-4 text-right">
-                        ${(driver.approval_status === 'PENDING' || driver.status === 'PENDING') ? `
-                            <button onclick="openKycModal('${driver.id}', '${driver.name.replace(/'/g, "\\'")}', '${driver.phone}', '${driver.category.replace(/'/g, "\\'")}')" class="px-3 py-1 rounded-lg bg-cyan-glow text-black font-extrabold text-[11px] hover:opacity-90 transition-all shadow-sm">
+                        ${isPendingKyc ? `
+                            <button type="button" data-review-kyc="${safeDriverId}" class="px-3 py-1 rounded-lg bg-cyan-glow text-black font-extrabold text-[11px] hover:opacity-90 transition-all shadow-sm">
                                 Review KYC
                             </button>
                         ` : `
-                            <button onclick="switchTab('map'); openDriverInspector(STATE.drivers.find(d => d.id === '${driver.id}') || STATE.drivers[0])" class="px-2.5 py-1 rounded-lg bg-surface hover:bg-card border border-border text-slate-300 hover:text-cyan-glow text-[11px] transition-all">
+                            <button type="button" data-locate-driver="${safeDriverId}" class="px-2.5 py-1 rounded-lg bg-surface hover:bg-card border border-border text-slate-300 hover:text-cyan-glow text-[11px] transition-all">
                                 Locate on Map
                             </button>
                         `}
                     </td>
                 `;
+                tr.querySelector('[data-review-kyc]')?.addEventListener('click', () => openKycModal(driver.id, driver.name, driver.phone, driver.category));
+                tr.querySelector('[data-locate-driver]')?.addEventListener('click', () => {
+                    switchTab('map');
+                    openDriverInspector(STATE.drivers.find(d => d.id === driver.id) || STATE.drivers[0]);
+                });
                 tbody.appendChild(tr);
             });
         }
@@ -3397,35 +3385,44 @@
                 if (ride.status === 'PAUSED') statusBadge = '<span class="px-2 py-0.5 rounded-md bg-amber-dim text-amber-glow font-mono text-[10px] font-bold">PAUSED</span>';
                 if (ride.status === 'COMPLETED') statusBadge = '<span class="px-2 py-0.5 rounded-md bg-emerald-dim text-emerald-glow font-mono text-[10px] font-bold">COMPLETED</span>';
                 if (ride.status === 'REQUESTED') statusBadge = '<span class="px-2 py-0.5 rounded-md bg-amber-dim text-amber-glow font-mono text-[10px] font-bold animate-pulse">REQUESTED</span>';
-                const dispatchState = ride.current_offer
+                const rawDispatchState = ride.current_offer
                     ? 'OFFERED · ' + Number(ride.current_offer.expires_in_seconds || 0) + 's remaining'
                     : (ride.dispatch_status || '—');
+                const dispatchState = escHtml(rawDispatchState);
 
                 const tr = document.createElement('tr');
                 tr.className = 'hover:bg-surface/50 transition-colors';
+                const shortRideId = escHtml(String(ride.id || '').slice(0, 8));
                 tr.innerHTML = `
-                    <td class="py-3.5 px-4 font-mono font-bold text-white">#${ride.id.slice(0, 8)}</td>
-                    <td class="py-3.5 px-4 text-slate-200 font-semibold">${ride.rider}</td>
+                    <td class="py-3.5 px-4 font-mono font-bold text-white">#${shortRideId}</td>
+                    <td class="py-3.5 px-4 text-slate-200 font-semibold">${escHtml(ride.rider || '')}</td>
                     <td class="py-3.5 px-4">
-                        <span class="text-slate-200">${ride.driver}</span>
-                        <div class="text-[10px] font-mono text-slate-500">${ride.plate}</div>
+                        <span class="text-slate-200">${escHtml(ride.driver || '')}</span>
+                        <div class="text-[10px] font-mono text-slate-500">${escHtml(ride.plate || '')}</div>
                     </td>
                     <td class="py-3.5 px-4 text-xs">
-                        <div class="text-emerald-glow font-medium">📍 ${ride.pickup}</div>
-                        <div class="text-cyan-glow font-medium">🏁 ${ride.drop}</div>
+                        <div class="text-emerald-glow font-medium">📍 ${escHtml(ride.pickup || '')}</div>
+                        <div class="text-cyan-glow font-medium">🏁 ${escHtml(ride.drop || '')}</div>
                     </td>
-                    <td class="py-3.5 px-4 font-mono font-bold text-emerald-glow">${ride.fare}</td>
-                    <td class="py-3.5 px-4 text-slate-400 font-mono">${ride.payment}</td>
+                    <td class="py-3.5 px-4 font-mono font-bold text-emerald-glow">${escHtml(ride.fare || '')}</td>
+                    <td class="py-3.5 px-4 text-slate-400 font-mono">${escHtml(ride.payment || '')}</td>
                     <td class="py-3.5 px-4">${statusBadge}<div class="mt-1 text-[10px] font-mono text-slate-500">Dispatch: ${dispatchState}</div></td>
                     <td class="py-3.5 px-4 text-right">
-                        <button onclick="switchTab('map'); showToast('Showing route for #${ride.id.slice(0, 8)}')" class="px-2.5 py-1 rounded-lg bg-surface hover:bg-card border border-border text-slate-300 hover:text-cyan-glow text-[11px]">
+                        <button type="button" data-inspect-route class="px-2.5 py-1 rounded-lg bg-surface hover:bg-card border border-border text-slate-300 hover:text-cyan-glow text-[11px]">
                             Inspect Route
                         </button>
-                        <button onclick="openRideInspector(STATE.activeRides.find(item => item.id === '${ride.id}'))" class="ml-1 px-2.5 py-1 rounded-lg bg-cyan-dim hover:bg-cyan-glow/20 border border-cyan-glow/20 text-cyan-glow text-[11px]">
+                        <button type="button" data-ride-history class="ml-1 px-2.5 py-1 rounded-lg bg-cyan-dim hover:bg-cyan-glow/20 border border-cyan-glow/20 text-cyan-glow text-[11px]">
                             Offer History
                         </button>
                     </td>
                 `;
+                tr.querySelector('[data-inspect-route]')?.addEventListener('click', () => {
+                    switchTab('map');
+                    showToast(`Showing route for #${String(ride.id || '').slice(0, 8)}`);
+                });
+                tr.querySelector('[data-ride-history]')?.addEventListener('click', () => {
+                    openRideInspector(STATE.activeRides.find(item => item.id === ride.id));
+                });
                 tbody.appendChild(tr);
             });
         }
@@ -3459,13 +3456,13 @@
                 tr.className = 'hover:bg-surface/50 transition-colors';
                 tr.innerHTML = `
                     <td class="py-3.5 px-4 font-semibold text-white">
-                        <div>${user.name}</div>
-                        <span class="text-[10px] text-slate-500 font-mono">#${user.id.slice(0, 8)}</span>
+                        <div>${escHtml(user.name || '')}</div>
+                        <span class="text-[10px] text-slate-500 font-mono">#${escHtml(String(user.id || '').slice(0, 8))}</span>
                     </td>
-                    <td class="py-3.5 px-4 font-mono text-slate-300">${user.phone}</td>
-                    <td class="py-3.5 px-4 font-mono text-white">${user.rides}</td>
-                    <td class="py-3.5 px-4 font-mono font-bold text-emerald-glow">${user.spend}</td>
-                    <td class="py-3.5 px-4 text-amber-glow font-mono">${user.rating == null ? 'Not rated' : `${user.rating} ★`}</td>
+                    <td class="py-3.5 px-4 font-mono text-slate-300">${escHtml(user.phone || '')}</td>
+                    <td class="py-3.5 px-4 font-mono text-white">${escHtml(user.rides ?? 0)}</td>
+                    <td class="py-3.5 px-4 font-mono font-bold text-emerald-glow">${escHtml(user.spend || '')}</td>
+                    <td class="py-3.5 px-4 text-amber-glow font-mono">${user.rating == null ? 'Not rated' : `${escHtml(user.rating)} ★`}</td>
                     <td class="py-3.5 px-4">
                         <button type="button" data-customer-wallet class="px-2.5 py-1 rounded-lg bg-emerald-dim border border-emerald-glow/30 text-emerald-glow text-[11px] font-bold hover:bg-emerald-glow/10">View Wallet & Ledger</button>
                     </td>
@@ -3475,14 +3472,15 @@
                         </span>
                     </td>
                     <td class="py-3.5 px-4">
-                        <span class="px-2 py-0.5 rounded-md ${kycClass} font-mono text-[10px] font-bold">${kycStatus}</span>
+                        <span class="px-2 py-0.5 rounded-md ${kycClass} font-mono text-[10px] font-bold">${escHtml(kycStatus)}</span>
                     </td>
                     <td class="py-3.5 px-4 text-right">
-                        <button onclick="toggleCustomerStatus('${user.id}', ${!user.active})" class="px-2.5 py-1 rounded-lg bg-surface hover:bg-card border border-border text-slate-300 hover:text-white text-[11px] transition-all">
+                        <button type="button" data-customer-status class="px-2.5 py-1 rounded-lg bg-surface hover:bg-card border border-border text-slate-300 hover:text-white text-[11px] transition-all">
                             ${user.active ? 'Suspend' : 'Activate'}
                         </button>
                     </td>
                 `;
+                tr.querySelector('[data-customer-status]')?.addEventListener('click', () => toggleCustomerStatus(user.id, !user.active));
                 tr.querySelector('[data-customer-wallet]')?.addEventListener('click', () => openCustomerWalletLedger(user.id, user.name, user.phone));
                 if (pendingDoc) {
                     const actionCell = tr.querySelector('td:last-child');
@@ -3676,29 +3674,29 @@
                 card.innerHTML = `
                     <div>
                         <div class="flex items-center justify-between mb-2">
-                            <span class="text-2xl">${cat.icon || '🛺'}</span>
+                            <span class="text-2xl">${escHtml(cat.icon || '🛺')}</span>
                             <span class="px-2 py-0.5 rounded-md bg-emerald-dim text-emerald-glow text-[10px] font-mono font-bold">ACTIVE TARIFF</span>
                         </div>
-                        <h4 class="text-sm font-bold text-white">${cat.name}</h4>
-                        <p class="text-xs text-slate-400">${cat.desc || 'Clean electric mobility'}</p>
+                        <h4 class="text-sm font-bold text-white">${escHtml(cat.name || '')}</h4>
+                        <p class="text-xs text-slate-400">${escHtml(cat.desc || 'Clean electric mobility')}</p>
                     </div>
 
                     <div class="pt-2 border-t border-border space-y-1.5 text-xs font-mono">
                         <div class="flex justify-between text-slate-300">
                             <span>Base Fare:</span>
-                            <strong class="text-white">${cat.base}</strong>
+                            <strong class="text-white">${escHtml(cat.base ?? '')}</strong>
                         </div>
                         <div class="flex justify-between text-slate-300">
                             <span>Distance Rate:</span>
-                            <strong class="text-cyan-glow">${cat.perKm}</strong>
+                            <strong class="text-cyan-glow">${escHtml(cat.perKm ?? '')}</strong>
                         </div>
                         <div class="flex justify-between text-slate-300">
                             <span>Time Rate:</span>
-                            <strong class="text-slate-200">${cat.perMin}</strong>
+                            <strong class="text-slate-200">${escHtml(cat.perMin ?? '')}</strong>
                         </div>
                         <div class="flex justify-between text-slate-300">
                             <span>Min Ride Bill:</span>
-                            <strong class="text-emerald-glow">${cat.minFare}</strong>
+                            <strong class="text-emerald-glow">${escHtml(cat.minFare ?? '')}</strong>
                         </div>
                     </div>
 
@@ -4527,10 +4525,12 @@
             const isError = type === 'error';
             toast.className = `pointer-events-auto flex items-center space-x-3 px-4 py-3 rounded-2xl ${isError ? 'bg-crimson-dim border-crimson-glow/40 text-crimson-glow' : 'bg-surface border-cyan-glow/30 text-white'} border shadow-2xl backdrop-blur-xl text-xs font-semibold transform translate-y-4 opacity-0 transition-all duration-300`;
 
-            toast.innerHTML = `
-                <i data-lucide="${isError ? 'alert-circle' : 'check-circle'}" class="w-4 h-4 ${isError ? 'text-crimson-glow' : 'text-cyan-glow'} flex-shrink-0"></i>
-                <span>${message}</span>
-            `;
+            const iconEl = document.createElement('i');
+            iconEl.setAttribute('data-lucide', isError ? 'alert-circle' : 'check-circle');
+            iconEl.className = `w-4 h-4 ${isError ? 'text-crimson-glow' : 'text-cyan-glow'} flex-shrink-0`;
+            const msgEl = document.createElement('span');
+            msgEl.textContent = String(message ?? '');
+            toast.append(iconEl, msgEl);
 
             container.appendChild(toast);
             lucide.createIcons();
@@ -4629,74 +4629,81 @@
                 if (p.status === 'FAILED') statusBadge = '<span class="px-2 py-0.5 rounded-md bg-crimson-dim text-crimson-glow font-mono text-[10px] font-bold">FAILED</span>';
                 if (p.status === 'REJECTED') statusBadge = '<span class="px-2 py-0.5 rounded-md bg-crimson-dim text-crimson-glow font-mono text-[10px] font-bold">REJECTED</span>';
 
-                const maskedDest = p.bank_account_mask || p.bank_account_masked || 'Primary Account';
+                const maskedDest = escHtml(p.bank_account_mask || p.bank_account_masked || 'Primary Account');
+                const safeId = escHtml(p.id || '');
                 let actionBtns = '';
                 if (p.status === 'REQUESTED' || p.status === 'PENDING') {
                     actionBtns = `
                         <div class="flex items-center justify-end gap-1.5">
-                            <button onclick="approvePayout('${p.id}')" class="px-2.5 py-1 rounded-lg bg-cyan-dim hover:bg-cyan-glow hover:text-black text-cyan-glow border border-cyan-glow/30 text-[11px] font-bold transition-all">Approve</button>
-                            <button onclick="openPayoutRejectModal('${p.id}')" class="px-2.5 py-1 rounded-lg bg-crimson-dim hover:bg-crimson-glow hover:text-white text-crimson-glow border border-crimson-glow/30 text-[11px] font-bold transition-all">Reject</button>
+                            <button type="button" data-payout-action="approve" class="px-2.5 py-1 rounded-lg bg-cyan-dim hover:bg-cyan-glow hover:text-black text-cyan-glow border border-cyan-glow/30 text-[11px] font-bold transition-all">Approve</button>
+                            <button type="button" data-payout-action="reject" class="px-2.5 py-1 rounded-lg bg-crimson-dim hover:bg-crimson-glow hover:text-white text-crimson-glow border border-crimson-glow/30 text-[11px] font-bold transition-all">Reject</button>
                         </div>
                     `;
                 } else if (p.status === 'APPROVED') {
                     const providerBtn = p.execution_mode === 'RAZORPAYX'
-                        ? `<button onclick="executeProviderPayout('${p.id}')" class="px-2.5 py-1 rounded-lg bg-cyan-glow text-black font-extrabold text-[11px] hover:opacity-90 transition-all">Execute Provider</button>`
+                        ? `<button type="button" data-payout-action="execute" class="px-2.5 py-1 rounded-lg bg-cyan-glow text-black font-extrabold text-[11px] hover:opacity-90 transition-all">Execute Provider</button>`
                         : '';
                     actionBtns = `
                         <div class="flex items-center justify-end gap-1.5">
                             ${providerBtn}
-                            <button onclick="openPayoutSettleModal('${p.id}', '${amtRupees}', '${maskedDest.replace(/'/g, '')}')" class="px-3 py-1 rounded-lg bg-emerald-glow text-black font-extrabold text-[11px] hover:opacity-90 transition-all">Record Transfer UTR</button>
-                            <button onclick="openPayoutRejectModal('${p.id}')" class="px-2.5 py-1 rounded-lg bg-crimson-dim hover:bg-crimson-glow hover:text-white text-crimson-glow border border-crimson-glow/30 text-[11px] font-bold transition-all">Reject</button>
+                            <button type="button" data-payout-action="settle" class="px-3 py-1 rounded-lg bg-emerald-glow text-black font-extrabold text-[11px] hover:opacity-90 transition-all">Record Transfer UTR</button>
+                            <button type="button" data-payout-action="reject" class="px-2.5 py-1 rounded-lg bg-crimson-dim hover:bg-crimson-glow hover:text-white text-crimson-glow border border-crimson-glow/30 text-[11px] font-bold transition-all">Reject</button>
                         </div>
                     `;
                 } else if (p.status === 'AWAITING_MANUAL_TRANSFER') {
                     actionBtns = `
                         <div class="flex items-center justify-end gap-1.5">
-                            <span class="text-[10px] text-slate-400 font-mono">UTR: <strong class="text-white">${p.settlement_reference || 'N/A'}</strong></span>
-                            <button onclick="confirmManualTransfer('${p.id}')" class="px-3 py-1 rounded-lg bg-emerald-glow text-black font-extrabold text-[11px] hover:opacity-90 transition-all">Confirm Paid</button>
-                            <button onclick="failPayoutPrompt('${p.id}')" class="px-2.5 py-1 rounded-lg bg-crimson-dim text-crimson-glow border border-crimson-glow/30 text-[11px] font-bold">Mark Failed</button>
+                            <span class="text-[10px] text-slate-400 font-mono">UTR: <strong class="text-white">${escHtml(p.settlement_reference || 'N/A')}</strong></span>
+                            <button type="button" data-payout-action="confirm" class="px-3 py-1 rounded-lg bg-emerald-glow text-black font-extrabold text-[11px] hover:opacity-90 transition-all">Confirm Paid</button>
+                            <button type="button" data-payout-action="fail" class="px-2.5 py-1 rounded-lg bg-crimson-dim text-crimson-glow border border-crimson-glow/30 text-[11px] font-bold">Mark Failed</button>
                         </div>
                     `;
                 } else if (p.status === 'PROCESSING') {
                     actionBtns = `
                         <div class="flex items-center justify-end gap-1.5">
-                            <button onclick="reconcilePayout('${p.id}')" class="px-2.5 py-1 rounded-lg bg-cyan-dim text-cyan-glow border border-cyan-glow/30 text-[11px] font-bold">Reconcile</button>
-                            <button onclick="failPayoutPrompt('${p.id}')" class="px-2.5 py-1 rounded-lg bg-crimson-dim text-crimson-glow border border-crimson-glow/30 text-[11px] font-bold">Mark Failed</button>
+                            <button type="button" data-payout-action="reconcile" class="px-2.5 py-1 rounded-lg bg-cyan-dim text-cyan-glow border border-cyan-glow/30 text-[11px] font-bold">Reconcile</button>
+                            <button type="button" data-payout-action="fail" class="px-2.5 py-1 rounded-lg bg-crimson-dim text-crimson-glow border border-crimson-glow/30 text-[11px] font-bold">Mark Failed</button>
                         </div>
                     `;
                 } else if (p.status === 'FAILED') {
                     actionBtns = `
                         <div class="flex items-center justify-end gap-1.5">
-                            <span class="text-[10px] text-crimson-glow" title="${p.failure_reason || ''}">${(p.failure_reason || 'Failed').slice(0, 20)}</span>
-                            <button onclick="retryPayout('${p.id}')" class="px-2.5 py-1 rounded-lg bg-amber-dim text-amber-glow border border-amber-glow/30 text-[11px] font-bold">Retry</button>
+                            <span class="text-[10px] text-crimson-glow" title="${escHtml(p.failure_reason || '')}">${escHtml((p.failure_reason || 'Failed').slice(0, 20))}</span>
+                            <button type="button" data-payout-action="retry" class="px-2.5 py-1 rounded-lg bg-amber-dim text-amber-glow border border-amber-glow/30 text-[11px] font-bold">Retry</button>
                         </div>
                     `;
                 } else if (p.status === 'PAID' || p.status === 'SETTLED') {
-                    actionBtns = `<span class="text-[10px] text-slate-400 font-mono">UTR: <strong class="text-white">${p.settlement_reference || p.payout_reference || 'N/A'}</strong></span>`;
+                    actionBtns = `<span class="text-[10px] text-slate-400 font-mono">UTR: <strong class="text-white">${escHtml(p.settlement_reference || p.payout_reference || 'N/A')}</strong></span>`;
                 } else {
-                    actionBtns = `<span class="text-[10px] text-crimson-glow" title="${p.rejection_reason || ''}">${(p.rejection_reason || 'Reversed to Wallet').slice(0, 24)}</span>`;
+                    actionBtns = `<span class="text-[10px] text-crimson-glow" title="${escHtml(p.rejection_reason || '')}">${escHtml((p.rejection_reason || 'Reversed to Wallet').slice(0, 24))}</span>`;
                 }
 
                 tr.innerHTML = `
-                    <td class="py-3.5 px-4 font-mono font-bold text-white">#${p.id.slice(0, 8)}</td>
+                    <td class="py-3.5 px-4 font-mono font-bold text-white">#${escHtml(String(p.id || '').slice(0, 8))}</td>
                     <td class="py-3.5 px-4">
-                        <div class="text-white font-medium">Pilot #${(p.driver_id || '').slice(0, 8)}</div>
-                        <span class="text-[10px] text-slate-500 font-mono">${p.driver_id || ''}</span>
+                        <div class="text-white font-medium">Pilot #${escHtml((p.driver_id || '').slice(0, 8))}</div>
+                        <span class="text-[10px] text-slate-500 font-mono">${escHtml(p.driver_id || '')}</span>
                     </td>
                     <td class="py-3.5 px-4 font-mono font-bold text-emerald-glow text-sm">₹${amtRupees}</td>
                     <td class="py-3.5 px-4 font-mono text-amber-glow">₹${((p.commission_settled_cents || 0) / 100).toFixed(2)}</td>
-                    <td class="py-3.5 px-4 font-mono text-slate-300">${p.bank_account_mask || p.bank_account_masked || 'Not provided'}</td>
-                    <td class="py-3.5 px-4 text-slate-400 text-[11px] font-mono">${(p.requested_at || '').replace('T', ' ').slice(0, 19)}</td>
+                    <td class="py-3.5 px-4 font-mono text-slate-300">${escHtml(p.bank_account_mask || p.bank_account_masked || 'Not provided')}</td>
+                    <td class="py-3.5 px-4 text-slate-400 text-[11px] font-mono">${escHtml((p.requested_at || '').replace('T', ' ').slice(0, 19))}</td>
                     <td class="py-3.5 px-4">${statusBadge}</td>
                     <td class="py-3.5 px-4 text-right">${actionBtns}</td>
                 `;
-                if (z.zone_type === 'SERVICE_AREA') {
-                    const toggle = document.createElement('button');
-                    toggle.textContent = z.is_active ? 'Deactivate' : 'Activate';
-                    toggle.className = 'ml-1 px-2.5 py-1 rounded-lg bg-surface border border-border text-[11px] ' + (z.is_active ? 'text-rose-300' : 'text-emerald-300');
-                    toggle.onclick = () => toggleServiceAreaStatus(z.id);
-                    tr.lastElementChild.appendChild(toggle);
-                }
+                tr.querySelectorAll('[data-payout-action]').forEach(btn => {
+                    btn.addEventListener('click', () => {
+                        const act = btn.getAttribute('data-payout-action');
+                        if (act === 'approve') approvePayout(p.id);
+                        else if (act === 'reject') openPayoutRejectModal(p.id);
+                        else if (act === 'execute') executeProviderPayout(p.id);
+                        else if (act === 'settle') openPayoutSettleModal(p.id, amtRupees, p.bank_account_mask || p.bank_account_masked || 'Primary Account');
+                        else if (act === 'confirm') confirmManualTransfer(p.id);
+                        else if (act === 'fail') failPayoutPrompt(p.id);
+                        else if (act === 'reconcile') reconcilePayout(p.id);
+                        else if (act === 'retry') retryPayout(p.id);
+                    });
+                });
                 tbody.appendChild(tr);
             });
             lucide.createIcons();
@@ -4966,26 +4973,28 @@
                 let actions = `
                     <div class="flex items-center justify-end gap-1.5">
                         ${a.verification_status === 'VERIFIED'
-                            ? `<button onclick="openPayoutAccountRejectModal('${a.id}')" class="px-2.5 py-1 rounded-lg bg-crimson-dim text-crimson-glow border border-crimson-glow/30 text-[11px] font-bold">${a.is_primary ? 'Revoke' : 'Reject'}</button>`
-                            : `<button onclick="openPayoutAccountVerifyModal('${a.id}', '${destText.replace(/'/g, '')}')" class="px-2.5 py-1 rounded-lg bg-emerald-glow text-black font-extrabold text-[11px]">Verify</button>
-                               <button onclick="openPayoutAccountRejectModal('${a.id}')" class="px-2.5 py-1 rounded-lg bg-crimson-dim text-crimson-glow border border-crimson-glow/30 text-[11px] font-bold">Reject</button>`}
+                            ? `<button type="button" data-pa-reject class="px-2.5 py-1 rounded-lg bg-crimson-dim text-crimson-glow border border-crimson-glow/30 text-[11px] font-bold">${a.is_primary ? 'Revoke' : 'Reject'}</button>`
+                            : `<button type="button" data-pa-verify class="px-2.5 py-1 rounded-lg bg-emerald-glow text-black font-extrabold text-[11px]">Verify</button>
+                               <button type="button" data-pa-reject class="px-2.5 py-1 rounded-lg bg-crimson-dim text-crimson-glow border border-crimson-glow/30 text-[11px] font-bold">Reject</button>`}
                     </div>`;
 
                 tr.innerHTML = `
                     <td class="py-3.5 px-4">
-                        <div class="text-white font-medium">${a.driver_name || 'Pilot'}</div>
-                        <span class="text-[10px] text-slate-500 font-mono">${(a.driver_id || '').slice(0, 12)}</span>
+                        <div class="text-white font-medium">${escHtml(a.driver_name || 'Pilot')}</div>
+                        <span class="text-[10px] text-slate-500 font-mono">${escHtml((a.driver_id || '').slice(0, 12))}</span>
                     </td>
                     <td class="py-3.5 px-4">
-                        <div class="text-white font-mono text-[11px]">${a.account_type || 'BANK_ACCOUNT'}</div>
-                        <span class="text-[10px] text-slate-400">${a.bank_name || ''}</span>
+                        <div class="text-white font-mono text-[11px]">${escHtml(a.account_type || 'BANK_ACCOUNT')}</div>
+                        <span class="text-[10px] text-slate-400">${escHtml(a.bank_name || '')}</span>
                     </td>
-                    <td class="py-3.5 px-4 font-mono text-cyan-glow">${destText}</td>
-                    <td class="py-3.5 px-4 text-slate-300">${a.beneficiary_name || ''}</td>
+                    <td class="py-3.5 px-4 font-mono text-cyan-glow">${escHtml(destText)}</td>
+                    <td class="py-3.5 px-4 text-slate-300">${escHtml(a.beneficiary_name || '')}</td>
                     <td class="py-3.5 px-4">${statusBadge}</td>
-                    <td class="py-3.5 px-4 text-[11px] text-slate-400 font-mono">${provenanceText}</td>
+                    <td class="py-3.5 px-4 text-[11px] text-slate-400 font-mono">${escHtml(provenanceText)}</td>
                     <td class="py-3.5 px-4 text-right">${actions}</td>
                 `;
+                tr.querySelector('[data-pa-verify]')?.addEventListener('click', () => openPayoutAccountVerifyModal(a.id, destText));
+                tr.querySelector('[data-pa-reject]')?.addEventListener('click', () => openPayoutAccountRejectModal(a.id));
                 tbody.appendChild(tr);
             });
             lucide.createIcons();
@@ -5107,21 +5116,24 @@
                 if (r.status === 'REJECTED') statusBadge = '<span class="px-2 py-0.5 rounded-md bg-crimson-dim text-crimson-glow font-mono text-[10px] font-bold">REJECTED</span>';
 
                 tr.innerHTML = `
-                    <td class="py-3.5 px-4 font-mono font-bold text-white">#${r.id.slice(0, 8)}</td>
+                    <td class="py-3.5 px-4 font-mono font-bold text-white">#${escHtml(String(r.id || '').slice(0, 8))}</td>
                     <td class="py-3.5 px-4">
-                        <div class="text-white font-medium">Pilot #${(r.driver_id || '').slice(0, 8)}</div>
+                        <div class="text-white font-medium">Pilot #${escHtml((r.driver_id || '').slice(0, 8))}</div>
                     </td>
-                    <td class="py-3.5 px-4 text-cyan-glow font-semibold">${r.support_type || 'EMERGENCY_REPAIR'}</td>
-                    <td class="py-3.5 px-4 font-mono font-bold text-emerald-glow">₹${(r.amount_rupees || 0).toLocaleString()}</td>
-                    <td class="py-3.5 px-4 text-slate-300 text-xs max-w-xs truncate" title="${r.reason || ''}">${r.reason || 'N/A'}</td>
-                    <td class="py-3.5 px-4 font-mono text-slate-400">${r.repayment_terms_weeks || 4} wks (0% APR)</td>
+                    <td class="py-3.5 px-4 text-cyan-glow font-semibold">${escHtml(r.support_type || 'EMERGENCY_REPAIR')}</td>
+                    <td class="py-3.5 px-4 font-mono font-bold text-emerald-glow">₹${(Number(r.amount_rupees) || 0).toLocaleString()}</td>
+                    <td class="py-3.5 px-4 font-mono text-slate-400">${escHtml(r.repayment_terms_weeks || 4)} wks (0% APR)</td>
+                    <td class="py-3.5 px-4 text-slate-300 text-xs max-w-xs truncate" title="${escHtml(r.reason || '')}">${escHtml(r.reason || 'N/A')}</td>
                     <td class="py-3.5 px-4">${statusBadge}</td>
                     <td class="py-3.5 px-4 text-right">
-                        <button onclick="openWelfareReviewModal('${r.id}', '${r.support_type}', '${r.amount_rupees}', '${(r.reason || '').replace(/'/g, "\\'")}')" class="px-3 py-1 rounded-lg bg-amber-dim hover:bg-amber-glow hover:text-black text-amber-glow border border-amber-glow/30 font-bold text-[11px] transition-all">
+                        <button type="button" data-welfare-review class="px-3 py-1 rounded-lg bg-amber-dim hover:bg-amber-glow hover:text-black text-amber-glow border border-amber-glow/30 font-bold text-[11px] transition-all">
                             Review Board
                         </button>
                     </td>
                 `;
+                tr.querySelector('[data-welfare-review]')?.addEventListener('click', () => {
+                    openWelfareReviewModal(r.id, r.support_type, r.amount_rupees, r.reason || '');
+                });
                 tbody.appendChild(tr);
             });
             lucide.createIcons();
@@ -5820,10 +5832,10 @@
                 tr.className = 'hover:bg-surface/50 transition-colors';
                 tr.innerHTML = `
                     <td class="py-3 px-4 font-semibold text-white">
-                        <div>${r.reason || 'Peak Mobility Demand'}</div>
-                        <span class="text-[10px] text-slate-500 font-mono">Zone: ${r.zone_name || r.zone_id || 'Citywide'}</span>
+                        <div>${escHtml(r.reason || 'Peak Mobility Demand')}</div>
+                        <span class="text-[10px] text-slate-500 font-mono">Zone: ${escHtml(r.zone_name || r.zone_id || 'Citywide')}</span>
                     </td>
-                    <td class="py-3 px-4 font-mono font-bold text-amber-glow text-sm">${(r.multiplier || 1.0).toFixed(1)}x</td>
+                    <td class="py-3 px-4 font-mono font-bold text-amber-glow text-sm">${(Number(r.multiplier) || 1.0).toFixed(1)}x</td>
                     <td class="py-3 px-4 font-mono text-slate-300">5.0x Cap</td>
                     <td class="py-3 px-4">
                         <span class="px-2 py-0.5 rounded-md bg-emerald-dim text-emerald-glow font-mono text-[10px] font-bold">
@@ -5831,7 +5843,7 @@
                         </span>
                     </td>
                     <td class="py-3 px-4 text-right font-mono text-slate-400 text-[11px]">
-                        Expires in ${r.duration_hours || 4}h
+                        ${r.ends_at ? 'Until ' + escHtml(String(r.ends_at).slice(0, 16).replace('T', ' ')) : 'Expires in ' + escHtml(r.duration_hours || 4) + 'h'}
                     </td>
                 `;
                 tbody.appendChild(tr);
@@ -6136,24 +6148,25 @@
                 if (d.status === 'REJECTED') statusBadge = '<span class="px-2 py-0.5 rounded-md bg-crimson-dim text-crimson-glow font-mono text-[10px] font-bold">REJECTED</span>';
 
                 tr.innerHTML = `
-                    <td class="py-3 px-4 font-mono font-bold text-white">#${d.id.slice(0, 8)}</td>
+                    <td class="py-3 px-4 font-mono font-bold text-white">#${escHtml(String(d.id || '').slice(0, 8))}</td>
                     <td class="py-3 px-4">
-                        <div class="text-white font-medium">Ride #${(d.ride_id || '').slice(0, 8)}</div>
-                        <span class="text-[10px] text-slate-500 font-mono">User: ${(d.customer_id || '').slice(0, 8)}</span>
+                        <div class="text-white font-medium">Ride #${escHtml((d.ride_id || '').slice(0, 8))}</div>
+                        <span class="text-[10px] text-slate-500 font-mono">User: ${escHtml((d.customer_id || '').slice(0, 8))}</span>
                     </td>
-                    <td class="py-3 px-4 text-purple-400 font-semibold">${d.dispute_reason || 'FARE_OVERCHARGE'}</td>
-                    <td class="py-3 px-4 font-mono font-bold text-emerald-glow">₹${(d.claimed_amount_rupees || 0).toFixed(2)}</td>
+                    <td class="py-3 px-4 text-purple-400 font-semibold">${escHtml(d.dispute_reason || 'FARE_OVERCHARGE')}</td>
+                    <td class="py-3 px-4 font-mono font-bold text-emerald-glow">₹${(Number(d.claimed_amount_rupees) || 0).toFixed(2)}</td>
                     <td class="py-3 px-4">${statusBadge}</td>
                     <td class="py-3 px-4 text-right">
                         ${d.status === 'OPEN' || d.status === 'PENDING' ? `
-                            <button onclick="openDisputeResolveModal('${d.id}', '${d.claimed_amount_rupees || 0}')" class="px-3 py-1 rounded-lg bg-purple-600 hover:bg-purple-500 text-white font-bold text-[11px] transition-all shadow-sm">
+                            <button type="button" data-dispute-resolve class="px-3 py-1 rounded-lg bg-purple-600 hover:bg-purple-500 text-white font-bold text-[11px] transition-all shadow-sm">
                                 Resolve Dispute
                             </button>
                         ` : `
-                            <span class="text-[10px] text-slate-400 font-mono">${(d.admin_resolution_notes || 'Resolved').slice(0, 20)}</span>
+                            <span class="text-[10px] text-slate-400 font-mono">${escHtml((d.admin_resolution_notes || 'Resolved').slice(0, 20))}</span>
                         `}
                     </td>
                 `;
+                tr.querySelector('[data-dispute-resolve]')?.addEventListener('click', () => openDisputeResolveModal(d.id, d.claimed_amount_rupees || 0));
                 tbody.appendChild(tr);
             });
             lucide.createIcons();
@@ -6294,32 +6307,108 @@
                 }
 
                 tr.innerHTML = `
-                    <td class="py-3 px-4 text-slate-400 font-mono text-[11px]">${(a.timestamp || a.created_at || '').replace('T', ' ').slice(0, 19)}</td>
+                    <td class="py-3 px-4 text-slate-400 font-mono text-[11px]">${escHtml((a.timestamp || a.created_at || '').replace('T', ' ').slice(0, 19))}</td>
                     <td class="py-3 px-4 text-white font-medium">
-                        <div>${a.actor_email || a.actor_role || 'Admin Superuser'}</div>
-                        <span class="text-[10px] text-slate-500 font-mono">${(a.actor_id || a.admin_user_id || '').slice(0, 8)}</span>
+                        <div>${escHtml(a.actor_email || a.actor_role || 'Admin Superuser')}</div>
+                        <span class="text-[10px] text-slate-500 font-mono">${escHtml((a.actor_id || a.admin_user_id || '').slice(0, 8))}</span>
                     </td>
-                    <td class="py-3 px-4 text-cyan-glow font-bold">${a.action || 'ACTION'}</td>
-                    <td class="py-3 px-4 text-slate-300">${a.target_resource || a.resource_type || '--'}</td>
-                    <td class="py-3 px-4 text-slate-400 font-mono">${(a.target_id || a.resource_id || '--').slice(0, 12)}</td>
-                    <td class="py-3 px-4 text-slate-400 font-mono text-[10px] max-w-xs truncate" title="${diffText}">${diffText}</td>
+                    <td class="py-3 px-4 text-cyan-glow font-bold">${escHtml(a.action || 'ACTION')}</td>
+                    <td class="py-3 px-4 text-slate-300">${escHtml(a.target_resource || a.resource_type || '--')}</td>
+                    <td class="py-3 px-4 text-slate-400 font-mono">${escHtml((a.target_id || a.resource_id || '--').slice(0, 12))}</td>
+                    <td class="py-3 px-4 text-slate-400 font-mono text-[10px] max-w-xs truncate" title="${escHtml(diffText)}">${escHtml(diffText)}</td>
                 `;
                 tbody.appendChild(tr);
             });
         }
 
         async function loadSystemHealth() {
+            const elDbStatus = document.getElementById('sys-db-status');
+            const elDbLat = document.getElementById('sys-db-latency');
+            const elRedisStatus = document.getElementById('sys-redis-status');
+            const elRedisLat = document.getElementById('sys-redis-latency');
             try {
                 const start = performance.now();
-                const res = await fetch('/health');
-                const latency = Math.round(performance.now() - start);
-                if (res.ok) {
-                    const elDb = document.getElementById('sys-db-latency');
-                    if (elDb) elDb.innerText = `Latency: ~${latency} ms`;
-                    const elDbStatus = document.getElementById('sys-db-status');
-                    if (elDbStatus) elDbStatus.innerText = 'ONLINE • 200 OK';
+                const res = await fetch('/health/ready');
+                const roundtripMs = Math.round(performance.now() - start);
+                const body = await res.json().catch(() => ({}));
+                const checks = (body && body.checks) || (body && body.detail && body.detail.checks) || {};
+                const dbCheck = checks.database || {};
+                const redisCheck = checks.redis_cache || {};
+                if (elDbStatus) elDbStatus.innerText = dbCheck.status === 'HEALTHY' ? 'ONLINE • HEALTHY' : 'DEGRADED';
+                if (elDbLat) elDbLat.innerText = dbCheck.latency_ms != null ? `Latency: ${dbCheck.latency_ms} ms (RT ${roundtripMs} ms)` : 'Latency unavailable';
+                if (elRedisStatus) elRedisStatus.innerText = redisCheck.status || 'UNKNOWN';
+                if (elRedisLat) elRedisLat.innerText = redisCheck.latency_ms != null ? `Backend: ${redisCheck.backend || 'redis'} • ${redisCheck.latency_ms} ms` : `Backend: ${redisCheck.backend || 'fallback'}`;
+            } catch (e) {
+                if (elDbStatus) elDbStatus.innerText = 'UNREACHABLE';
+                if (elRedisStatus) elRedisStatus.innerText = 'UNREACHABLE';
+            }
+            try {
+                const bRes = await fetch('/api/v1/admin/backups');
+                if (bRes.ok) {
+                    const bData = await bRes.json();
+                    const latest = Array.isArray(bData) ? bData[0] : (bData.backups && bData.backups[0]);
+                    const elTime = document.getElementById('sys-backup-time');
+                    const elMeta = document.getElementById('sys-backup-meta');
+                    if (latest) {
+                        if (elTime) elTime.innerText = String(latest.created_at || latest.timestamp || 'Recorded').replace('T', ' ').slice(0, 19);
+                        if (elMeta) elMeta.innerText = `${latest.status || 'COMPLETED'} • ${latest.storage_path || 'Verified Snapshot'}`;
+                    } else {
+                        if (elTime) elTime.innerText = 'No Snapshots Yet';
+                        if (elMeta) elMeta.innerText = 'Click Trigger Cloud Backup to create one';
+                    }
                 }
             } catch (e) { }
+        }
+
+        async function loadSafetyCasesData() {
+            const tbody = document.getElementById('safety-cases-table-body');
+            const badge = document.getElementById('soc-active-badge');
+            if (!tbody) return;
+            try {
+                const res = await fetch('/api/v1/safety/admin/cases');
+                if (!res.ok) {
+                    tbody.innerHTML = '<tr><td colspan="6" class="py-6 text-center text-slate-500 font-mono">Unable to load safety cases (HTTP ' + res.status + ').</td></tr>';
+                    return;
+                }
+                const data = await res.json();
+                const cases = Array.isArray(data) ? data : (data.cases || data.items || []);
+                const openCount = cases.filter(c => !['RESOLVED', 'CLOSED'].includes((c.status || '').toUpperCase())).length;
+                if (badge) {
+                    badge.textContent = openCount > 0 ? `${openCount} ACTIVE SAFETY CASE(S)` : 'ALL SYSTEMS SECURE (0 ACTIVE SOS)';
+                }
+                tbody.innerHTML = '';
+                if (cases.length === 0) {
+                    tbody.innerHTML = '<tr><td colspan="6" class="py-6 text-center text-slate-500 font-mono">No active SOS alerts or safety incidents recorded.</td></tr>';
+                    return;
+                }
+                cases.forEach(c => {
+                    const tr = document.createElement('tr');
+                    tr.className = 'hover:bg-surface/50 transition-colors';
+                    const ticketNo = c.ticket_number || c.id || '';
+                    tr.innerHTML = `
+                        <td class="py-3.5 px-4 font-bold text-amber-glow">${escHtml(c.category || c.alert_type || 'SAFETY_CASE')} <span class="text-[10px] font-mono text-slate-500">#${escHtml(String(ticketNo).slice(0, 12))}</span></td>
+                        <td class="py-3.5 px-4 text-slate-200 font-mono text-[11px]">${escHtml(c.reporter_role || 'USER')} • Ride #${escHtml(String(c.ride_id || 'N/A').slice(0, 8))}</td>
+                        <td class="py-3.5 px-4 text-xs text-slate-300 max-w-xs truncate" title="${escHtml(c.description || '')}">${escHtml(c.description || '—')}</td>
+                        <td class="py-3.5 px-4 text-slate-400 font-mono text-[11px]">${escHtml(String(c.created_at || '').replace('T', ' ').slice(0, 19))}</td>
+                        <td class="py-3.5 px-4"><span class="px-2 py-0.5 rounded bg-surface font-mono text-[10px]">${escHtml(c.status || 'OPEN')}</span></td>
+                        <td class="py-3.5 px-4 text-right">${c.status !== 'RESOLVED' ? '<button type="button" data-resolve-safety class="px-2.5 py-1 rounded-lg bg-crimson-dim text-crimson-glow border border-crimson-glow/30 text-[11px] font-bold">Resolve</button>' : '<span class="text-[10px] text-emerald-glow font-mono">Resolved</span>'}</td>
+                    `;
+                    tr.querySelector('[data-resolve-safety]')?.addEventListener('click', async () => {
+                        const notes = prompt('Enter resolution notes for safety case ' + ticketNo + ':');
+                        if (!notes || notes.trim().length < 5) return;
+                        const r = await fetch(`/api/v1/safety/admin/cases/${encodeURIComponent(ticketNo)}/resolve`, {
+                            method: 'POST',
+                            headers: { 'Content-Type': 'application/json' },
+                            body: JSON.stringify({ resolution_notes: notes.trim(), follow_up_action: 'CASE_CLOSED_BY_SOC' })
+                        });
+                        if (r.ok) { showToast('Safety case resolved'); loadSafetyCasesData(); }
+                        else { showToast('Failed to resolve safety case', 'error'); }
+                    });
+                    tbody.appendChild(tr);
+                });
+            } catch (e) {
+                tbody.innerHTML = '<tr><td colspan="6" class="py-6 text-center text-slate-500 font-mono">Error loading safety cases.</td></tr>';
+            }
         }
 
         async function triggerDatabaseBackup() {
@@ -6350,7 +6439,7 @@
                 const searchQuery = document.getElementById('gc-search-query')?.value || '';
                 let url = '/api/v1/gift-cards/admin/overview?limit=50';
                 if (statusFilter) url += `&status_filter=${encodeURIComponent(statusFilter)}`;
-                if (searchQuery) url += `&search_query=${encodeURIComponent(searchQuery)}`;
+                if (searchQuery) url += `&search=${encodeURIComponent(searchQuery)}`;
 
                 const headers = {};
                 if (STATE.adminToken) headers['Authorization'] = `Bearer ${STATE.adminToken}`;
@@ -6392,21 +6481,22 @@
                     if (c.status === 'EXPIRED') statusBadge = '<span class="px-2 py-0.5 rounded-md bg-slate-800 text-slate-400 font-mono text-[10px] font-bold">EXPIRED</span>';
 
                     tr.innerHTML = `
-                        <td class="py-3 px-4 font-mono font-bold text-white">${c.masked_code}</td>
-                        <td class="py-3 px-4"><span class="px-2 py-0.5 rounded bg-surface border border-border text-[10px] text-slate-300 font-bold">${c.card_design || 'ROYAL_GOLD'}</span></td>
-                        <td class="py-3 px-4 font-mono text-white">₹${c.initial_value_rupees.toFixed(2)}</td>
-                        <td class="py-3 px-4 font-mono font-bold text-cyan-glow">₹${c.remaining_value_rupees.toFixed(2)}</td>
-                        <td class="py-3 px-4 text-slate-300">${c.recipient_name || c.recipient_phone || 'General Commuter'}</td>
+                        <td class="py-3 px-4 font-mono font-bold text-white">${escHtml(c.masked_code || '')}</td>
+                        <td class="py-3 px-4"><span class="px-2 py-0.5 rounded bg-surface border border-border text-[10px] text-slate-300 font-bold">${escHtml(c.card_design || 'ROYAL_GOLD')}</span></td>
+                        <td class="py-3 px-4 font-mono text-white">₹${(Number(c.initial_value_rupees) || 0).toFixed(2)}</td>
+                        <td class="py-3 px-4 font-mono font-bold text-cyan-glow">₹${(Number(c.remaining_value_rupees) || 0).toFixed(2)}</td>
+                        <td class="py-3 px-4 text-slate-300">${escHtml(c.recipient_name || c.recipient_phone || 'General Commuter')}</td>
                         <td class="py-3 px-4">${statusBadge}</td>
-                        <td class="py-3 px-4 text-slate-400 text-[10px]">${(c.expires_at || '').slice(0, 10)}</td>
+                        <td class="py-3 px-4 text-slate-400 text-[10px]">${escHtml((c.expires_at || '').slice(0, 10))}</td>
                         <td class="py-3 px-4 text-right">
                             ${c.status === 'ACTIVE' ? `
-                                <button onclick="adminCancelGiftCard('${c.id}')" class="px-2.5 py-1 rounded-lg bg-crimson-dim hover:bg-crimson-glow/20 border border-crimson-glow/30 text-crimson-glow text-[11px] font-bold transition-all">
+                                <button type="button" data-gc-cancel class="px-2.5 py-1 rounded-lg bg-crimson-dim hover:bg-crimson-glow/20 border border-crimson-glow/30 text-crimson-glow text-[11px] font-bold transition-all">
                                     Void / Cancel
                                 </button>
                             ` : `<span class="text-[10px] text-slate-600 font-mono">—</span>`}
                         </td>
                     `;
+                    tr.querySelector('[data-gc-cancel]')?.addEventListener('click', () => adminCancelGiftCard(c.id));
                     tbody.appendChild(tr);
                 });
                 lucide.createIcons();
@@ -6417,28 +6507,37 @@
 
         async function loadAudioSessions() {
             try {
-                const res = await fetch('/api/v1/admin/audio-recordings', { credentials: 'include' });
-                const sessions = await res.json();
+                const res = await fetch('/api/v1/admin/audio-recordings');
                 const tbody = document.getElementById('audio-sessions-tbody');
+                if (!res.ok) {
+                    tbody.innerHTML = '<tr><td colspan="7" class="p-6 text-center text-slate-500">Unable to load audio sessions.</td></tr>';
+                    return;
+                }
+                const sessions = await res.json();
                 if (!sessions || sessions.length === 0) {
                     tbody.innerHTML = '<tr><td colspan="7" class="p-6 text-center text-slate-500">No recorded safety sessions available.</td></tr>';
                     return;
                 }
-                tbody.innerHTML = sessions.map(s => `
-            <tr class="border-b border-border/50 hover:bg-slate-900/30">
-                <td class="p-3.5 font-mono text-cyan-glow">${s.session_id.substring(0, 16)}...</td>
-                <td class="p-3.5 font-mono">${s.ride_id.substring(0, 8)}...</td>
-                <td class="p-3.5"><span class="px-2 py-0.5 rounded text-[10px] bg-slate-800 text-slate-300">${s.recording_status}</span></td>
-                <td class="p-3.5">${Math.round(s.total_duration_seconds)}s</td>
-                <td class="p-3.5 font-mono">${s.total_segments}</td>
-                <td class="p-3.5 text-slate-400">${new Date(s.created_at).toLocaleString()}</td>
-                <td class="p-3.5 text-right">
-                    <button onclick="requestPlaybackPrompt('${s.session_id}')" class="px-3 py-1 bg-crimson-glow/20 border border-crimson-glow/40 text-crimson-glow hover:bg-crimson-glow/30 rounded-lg text-xs font-semibold">
-                        ▶ Authorize & Play
-                    </button>
-                </td>
-            </tr>
-        `).join('');
+                tbody.innerHTML = '';
+                sessions.forEach(s => {
+                    const tr = document.createElement('tr');
+                    tr.className = 'border-b border-border/50 hover:bg-slate-900/30';
+                    tr.innerHTML = `
+                        <td class="p-3.5 font-mono text-cyan-glow">${escHtml(String(s.session_id || '').substring(0, 16))}...</td>
+                        <td class="p-3.5 font-mono">${escHtml(String(s.ride_id || '').substring(0, 8))}...</td>
+                        <td class="p-3.5"><span class="px-2 py-0.5 rounded text-[10px] bg-slate-800 text-slate-300">${escHtml(s.recording_status || '')}</span></td>
+                        <td class="p-3.5">${Math.round(Number(s.total_duration_seconds) || 0)}s</td>
+                        <td class="p-3.5 font-mono">${escHtml(s.total_segments ?? 0)}</td>
+                        <td class="p-3.5 text-slate-400">${escHtml(new Date(s.created_at).toLocaleString())}</td>
+                        <td class="p-3.5 text-right">
+                            <button type="button" data-audio-play class="px-3 py-1 bg-crimson-glow/20 border border-crimson-glow/40 text-crimson-glow hover:bg-crimson-glow/30 rounded-lg text-xs font-semibold">
+                                ▶ Authorize & Play
+                            </button>
+                        </td>
+                    `;
+                    tr.querySelector('[data-audio-play]')?.addEventListener('click', () => requestPlaybackPrompt(s.session_id));
+                    tbody.appendChild(tr);
+                });
             } catch (e) {
                 console.error("Failed to load audio sessions", e);
             }
@@ -6492,9 +6591,10 @@
                 const headers = { 'Content-Type': 'application/json' };
                 if (STATE.adminToken) headers['Authorization'] = `Bearer ${STATE.adminToken}`;
 
-                const res = await fetch(`/api/v1/gift-cards/admin/${giftCardId}/cancel?reason=${encodeURIComponent(reason.trim())}`, {
+                const res = await fetch(`/api/v1/gift-cards/admin/${encodeURIComponent(giftCardId)}/cancel`, {
                     method: 'POST',
-                    headers
+                    headers,
+                    body: JSON.stringify({ reason: reason.trim() })
                 });
                 if (res.ok) {
                     showToast('Gift card cancelled and logged to audit ledger.');

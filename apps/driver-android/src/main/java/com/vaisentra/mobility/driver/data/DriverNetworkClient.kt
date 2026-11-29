@@ -174,16 +174,26 @@ object DriverNetworkClient {
             val path = request.url.encodedPath
             if (!path.contains("/auth/login") && !path.contains("/auth/otp") && !path.contains("/auth/token/refresh")) {
                 Log.w(TAG, "401 Unauthorized encountered on $path. Checking refresh token...")
-                val currentRefresh = refreshToken
-                if (!currentRefresh.isNullOrBlank() && !isTokenExpired(currentRefresh)) {
-                    val rotated = attemptTokenRefresh(currentRefresh)
-                    if (rotated) {
-                        response.close()
-                        val newRequest = request.newBuilder()
-                            .header("Authorization", "Bearer $authToken")
-                            .build()
-                        return@Interceptor chain.proceed(newRequest)
+                val requestToken = request.header("Authorization")?.removePrefix("Bearer ")?.trim()
+                val rotated = synchronized(this) {
+                    val latestToken = authToken
+                    if (!latestToken.isNullOrBlank() && latestToken != requestToken && !isTokenExpired(latestToken)) {
+                        true
+                    } else {
+                        val currentRefresh = refreshToken
+                        if (!currentRefresh.isNullOrBlank() && !isTokenExpired(currentRefresh)) {
+                            attemptTokenRefresh(currentRefresh)
+                        } else {
+                            false
+                        }
                     }
+                }
+                if (rotated) {
+                    response.close()
+                    val newRequest = request.newBuilder()
+                        .header("Authorization", "Bearer $authToken")
+                        .build()
+                    return@Interceptor chain.proceed(newRequest)
                 }
                 // Refresh failed or no refresh token: clear invalid session
                 Log.w(TAG, "Session expired or invalid credentials; clearing token.")
@@ -216,21 +226,24 @@ object DriverNetworkClient {
                 .retryOnConnectionFailure(true)
                 .build()
 
-            val res = rawClient.newCall(refreshRequest).execute()
-            if (res.isSuccessful) {
-                val bodyStr = res.body?.string() ?: ""
-                val json = JSONObject(bodyStr)
-                val newAccess = json.optString("access_token", "")
-                val newRefresh = json.optString("refresh_token", refresh)
-                if (newAccess.isNotBlank()) {
-                    setAuthToken(newAccess, newRefresh)
-                    Log.i(TAG, "Successfully auto-rotated access token via refresh token.")
-                    return true
+            var rotated = false
+            rawClient.newCall(refreshRequest).execute().use { res ->
+                if (res.isSuccessful) {
+                    val bodyStr = res.body?.string() ?: ""
+                    val json = JSONObject(bodyStr)
+                    val newAccess = json.optString("access_token", "")
+                    val newRefresh = json.optString("refresh_token", refresh)
+                    if (newAccess.isNotBlank()) {
+                        setAuthToken(newAccess, newRefresh)
+                        Log.i(TAG, "Successfully auto-rotated access token via refresh token.")
+                        rotated = true
+                    }
+                } else {
+                    Log.w(TAG, "Token refresh call failed with HTTP ${res.code}")
                 }
-            } else {
-                Log.w(TAG, "Token refresh call failed with HTTP ${res.code}")
+                Unit
             }
-            false
+            rotated
         } catch (e: Exception) {
             Log.e(TAG, "Exception during token refresh: ${e.message}", e)
             false

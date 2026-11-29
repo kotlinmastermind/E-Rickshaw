@@ -288,9 +288,16 @@ class PaymentService:
                         "provider_payment_id": provider_payment_id,
                     }
 
-                if ride.status in ["IN_PROGRESS", "ACCEPTED", "ARRIVED", "STARTED"]:
+                if ride.status in ["IN_PROGRESS", "PAUSED", "STARTED"]:
                     ride.status = "COMPLETED"
                     ride.completed_at = ride.completed_at or datetime.now(timezone.utc)
+                    if ride.assigned_driver_id:
+                        from backend.domain.models import DriverAvailability
+                        await self.db.execute(
+                            update(DriverAvailability)
+                            .where(DriverAvailability.driver_id == ride.assigned_driver_id)
+                            .values(is_busy=False)
+                        )
 
                 if ride.assigned_driver_id:
                     from backend.application.services.commission_service import CommissionService
@@ -3432,7 +3439,7 @@ class PaymentService:
         if final_ride_id and final_purpose == "RIDE_FARE":
             r_res = await self.db.execute(select(Ride).where(Ride.id == final_ride_id).with_for_update())
             ride = r_res.scalar_one_or_none()
-            if ride and ride.status in ["IN_PROGRESS", "ACCEPTED", "ARRIVED", "STARTED"]:
+            if ride and ride.status in ["IN_PROGRESS", "PAUSED", "STARTED"]:
                 now_comp = datetime.now(timezone.utc)
                 ride.status = "COMPLETED"
                 ride.completed_at = ride.completed_at or now_comp
@@ -3440,6 +3447,13 @@ class PaymentService:
                     ride.final_fare_cents = final_amount_cents or ride.estimated_fare_cents or 0
                 if not ride.assigned_driver_id and payment.driver_id:
                     ride.assigned_driver_id = payment.driver_id
+                if ride.assigned_driver_id:
+                    from backend.domain.models import DriverAvailability
+                    await self.db.execute(
+                        update(DriverAvailability)
+                        .where(DriverAvailability.driver_id == ride.assigned_driver_id)
+                        .values(is_busy=False)
+                    )
 
         self.db.add(
             PaymentEvent(

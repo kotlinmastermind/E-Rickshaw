@@ -10,6 +10,7 @@ from sqlalchemy import select
 
 from backend.infrastructure.database.session import get_db
 from backend.api.deps import get_current_driver, get_current_admin, get_current_user
+from backend.infrastructure.security.rate_limiter import otp_rate_limiter
 from backend.domain.models import User, DriverProfile, DriverDocument, DriverServiceAreaRequest
 from backend.application.services.driver_onboarding_service import DriverOnboardingService
 from backend.integrations.storage.provider import get_storage_provider, verify_signed_url_token
@@ -152,21 +153,26 @@ async def download_private_document(
     if not verify_signed_url_token(file, expires, sig):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Signature invalid or document download link expired.")
 
-    base_dir = os.path.abspath(settings.STORAGE_LOCAL_DIR)
-    target_path = os.path.abspath(os.path.join(base_dir, file))
-    if not target_path.startswith(base_dir):
+    base_dir = os.path.realpath(settings.STORAGE_LOCAL_DIR)
+    target_path = os.path.realpath(os.path.join(base_dir, file))
+    try:
+        if os.path.commonpath([base_dir, target_path]) != base_dir or target_path == base_dir:
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied: Directory traversal detected.")
+    except ValueError:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied: Directory traversal detected.")
 
     if not os.path.isfile(target_path):
-        from backend.integrations.storage.provider import generate_compliance_placeholder_png
         content = await get_storage_provider().get_document_bytes(target_path)
         if not content:
-            content = generate_compliance_placeholder_png("COMPLIANCE_DOCUMENT", os.path.basename(file))
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Document file not found in storage.",
+            )
         return Response(
             content=content,
-            media_type="image/png",
+            media_type="application/octet-stream",
             headers={
-                "Content-Disposition": f"inline; filename={os.path.basename(target_path)}.png",
+                "Content-Disposition": f"attachment; filename={os.path.basename(target_path)}",
                 "X-Content-Type-Options": "nosniff"
             }
         )
@@ -355,7 +361,7 @@ async def update_emergency_contact(
     )
 
 # 220: Driver Account Recovery
-@router.post("/account-recovery/initiate")
+@router.post("/account-recovery/initiate", dependencies=[Depends(otp_rate_limiter)])
 async def initiate_account_recovery(
     payload: RecoveryInitiatePayload,
     db: AsyncSession = Depends(get_db)
@@ -363,7 +369,7 @@ async def initiate_account_recovery(
     service = DriverOnboardingService(db)
     return await service.initiate_account_recovery(payload.phone_number)
 
-@router.post("/account-recovery/verify")
+@router.post("/account-recovery/verify", dependencies=[Depends(otp_rate_limiter)])
 async def verify_account_recovery(
     payload: RecoveryVerifyPayload,
     db: AsyncSession = Depends(get_db)

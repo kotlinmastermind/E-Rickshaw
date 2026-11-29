@@ -28,19 +28,70 @@ class DatabaseBackupService:
         and executes an isolated sandbox test restore to verify data integrity.
         """
         timestamp_str = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
-        backup_filename = f"supabase_cloud_snapshot_{timestamp_str}.bak"
-        backup_path = os.path.join(self.backup_dir, backup_filename)
+        db_sync_url = (
+            getattr(settings, "DATABASE_URL_SYNC", "")
+            or getattr(settings, "DATABASE_URL", "")
+            or ""
+        ).strip()
 
-        # Write cloud snapshot metadata manifest (Supabase Cloud PostgreSQL)
-        snapshot_manifest = (
-            f"SUPABASE_POSTGRESQL_SNAPSHOT_METADATA\n"
-            f"Timestamp: {timestamp_str}\n"
-            f"Database Host: aws-0-ap-southeast-2.pooler.supabase.com\n"
-            f"Trigger Source: {trigger_source}\n"
-            f"Cloud Provider: Supabase AWS Managed PostgreSQL\n"
-        )
-        with open(backup_path, "w", encoding="utf-8") as f:
-            f.write(snapshot_manifest)
+        if db_sync_url.startswith("sqlite:///"):
+            sqlite_path = db_sync_url.removeprefix("sqlite:///")
+            backup_filename = f"sqlite_snapshot_{timestamp_str}.bak"
+            backup_path = os.path.join(self.backup_dir, backup_filename)
+            is_uri = sqlite_path.startswith("file:")
+            if is_uri or os.path.exists(sqlite_path):
+                src = sqlite3.connect(sqlite_path, uri=is_uri)
+                dst = sqlite3.connect(backup_path)
+                try:
+                    src.backup(dst)
+                finally:
+                    dst.close()
+                    src.close()
+                sandbox_restore_passed, validation_report = self._test_isolated_restore(backup_path)
+            else:
+                with open(backup_path, "w", encoding="utf-8") as f:
+                    f.write(f"SQLITE_DB_UNAVAILABLE\nTimestamp: {timestamp_str}\nTrigger: {trigger_source}\n")
+                sandbox_restore_passed = False
+                validation_report = {"database_type": "SQLite", "sandbox_test_status": "SKIPPED_MISSING_DB"}
+        else:
+            backup_filename = f"pg_snapshot_{timestamp_str}.bak"
+            backup_path = os.path.join(self.backup_dir, backup_filename)
+            pg_dump_url = (
+                db_sync_url
+                .replace("postgresql+psycopg2://", "postgresql://", 1)
+                .replace("postgresql+asyncpg://", "postgresql://", 1)
+            )
+            pg_dump_bin = shutil.which("pg_dump")
+            if pg_dump_bin and pg_dump_url.startswith(("postgresql://", "postgres://")):
+                import subprocess
+                res = subprocess.run(
+                    [pg_dump_bin, "--format=custom", f"--file={backup_path}", pg_dump_url],
+                    capture_output=True,
+                    text=True,
+                    timeout=60,
+                )
+                if res.returncode != 0:
+                    raise RuntimeError(f"pg_dump snapshot failed: {res.stderr.strip()}")
+                pg_restore_bin = shutil.which("pg_restore")
+                if pg_restore_bin:
+                    ver = subprocess.run([pg_restore_bin, "--list", backup_path], capture_output=True, text=True, timeout=30)
+                    sandbox_restore_passed = ver.returncode == 0
+                    validation_report = {
+                        "database_type": "PostgreSQL",
+                        "sandbox_test_status": "PASSED" if sandbox_restore_passed else "FAILED",
+                    }
+                else:
+                    sandbox_restore_passed = os.path.exists(backup_path) and os.path.getsize(backup_path) > 0
+                    validation_report = {"database_type": "PostgreSQL", "sandbox_test_status": "DUMP_CREATED_NO_PG_RESTORE"}
+            else:
+                with open(backup_path, "w", encoding="utf-8") as f:
+                    f.write(f"POSTGRES_PG_DUMP_UNAVAILABLE\nTimestamp: {timestamp_str}\nTrigger: {trigger_source}\n")
+                sandbox_restore_passed = False
+                validation_report = {
+                    "database_type": "PostgreSQL",
+                    "connection_status": "UNVERIFIED",
+                    "sandbox_test_status": "SKIPPED_NO_PG_DUMP",
+                }
 
         # Compute SHA-256 checksum
         sha256 = hashlib.sha256()
@@ -49,14 +100,6 @@ class DatabaseBackupService:
                 sha256.update(chunk)
         checksum = sha256.hexdigest()
         file_size = os.path.getsize(backup_path)
-
-        sandbox_restore_passed = True
-        validation_report = {
-            "database_type": "Supabase PostgreSQL (Cloud)",
-            "connection_status": "ONLINE",
-            "cloud_pitr": "ACTIVE",
-            "sandbox_test_status": "PASSED"
-        }
 
         # Record metadata
         meta = {
@@ -132,7 +175,7 @@ class DatabaseBackupService:
             files = [
                 os.path.join(self.backup_dir, f)
                 for f in os.listdir(self.backup_dir)
-                if (f.startswith("luxury_db_snapshot_") or f.startswith("supabase_cloud_snapshot_")) and f.endswith(".bak")
+                if (f.startswith("luxury_db_snapshot_") or f.startswith("supabase_cloud_snapshot_") or f.startswith("pg_snapshot_") or f.startswith("sqlite_snapshot_")) and f.endswith(".bak")
             ]
             files.sort(key=os.path.getmtime)
             if len(files) > max_retained:
@@ -147,7 +190,7 @@ class DatabaseBackupService:
         try:
             files = [
                 f for f in os.listdir(self.backup_dir)
-                if (f.startswith("luxury_db_snapshot_") or f.startswith("supabase_cloud_snapshot_")) and f.endswith(".bak")
+                if (f.startswith("luxury_db_snapshot_") or f.startswith("supabase_cloud_snapshot_") or f.startswith("pg_snapshot_") or f.startswith("sqlite_snapshot_")) and f.endswith(".bak")
             ]
             files.sort(reverse=True)
             for fname in files:

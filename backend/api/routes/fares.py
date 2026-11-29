@@ -6,8 +6,9 @@ from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
 from backend.infrastructure.database.session import get_db
+from backend.api.deps import get_current_user
 from backend.application.services.fare_service import FareService
-from backend.domain.models import FarePriceLock, FareEstimate
+from backend.domain.models import FarePriceLock, FareEstimate, User, CustomerProfile, Ride, DriverProfile
 
 router = APIRouter(prefix="/fares", tags=["Fare Calculation"])
 
@@ -66,13 +67,26 @@ async def compare_vehicle_fares(payload: FareCompareRequest, db: AsyncSession = 
     )
 
 @router.post("/price-lock")
-async def lock_fare_price(payload: PriceLockRequest, db: AsyncSession = Depends(get_db)):
+async def lock_fare_price(
+    payload: PriceLockRequest,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
     if payload.lock_duration_hours < 1 or payload.lock_duration_hours > 24:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Price lock duration must be between 1 and 24 hours per platform governance policy."
         )
+    cust_prof = (
+        await db.execute(select(CustomerProfile).where(CustomerProfile.user_id == current_user.id))
+    ).scalar_one_or_none()
     if payload.ride_id:
+        ride = await db.get(Ride, payload.ride_id)
+        if not ride:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Ride not found.")
+        is_admin = (current_user.role or "").strip().lower() in ("admin", "superadmin", "super administrator")
+        if not is_admin and (not cust_prof or ride.customer_id != cust_prof.id):
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied: You do not own this ride.")
         from backend.application.services.settlement_advanced_service import SettlementAdvancedService
         service = SettlementAdvancedService(db)
         return await service.lock_price_for_ride(
@@ -103,7 +117,7 @@ async def lock_fare_price(payload: PriceLockRequest, db: AsyncSession = Depends(
 
         price_lock = FarePriceLock(
             id=str(uuid.uuid4()),
-            customer_id=None,
+            customer_id=cust_prof.id if cust_prof else None,
             category_id=real_category_id,
             city_code=estimate.get("city_code"),
             fare_rule_id=estimate["fare_rule_id"],
@@ -145,7 +159,22 @@ async def lock_fare_price(payload: PriceLockRequest, db: AsyncSession = Depends(
     )
 
 @router.post("/route-change-adjustment")
-async def adjust_route_fare(payload: RouteChangeAdjustmentRequest, db: AsyncSession = Depends(get_db)):
+async def adjust_route_fare(
+    payload: RouteChangeAdjustmentRequest,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    ride = await db.get(Ride, payload.ride_id)
+    if not ride:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Ride not found.")
+    is_admin = (current_user.role or "").strip().lower() in ("admin", "superadmin", "super administrator")
+    if not is_admin:
+        cust = (await db.execute(select(CustomerProfile).where(CustomerProfile.user_id == current_user.id))).scalar_one_or_none()
+        drv = (await db.execute(select(DriverProfile).where(DriverProfile.user_id == current_user.id))).scalar_one_or_none()
+        is_owner = bool(cust and ride.customer_id == cust.id)
+        is_driver = bool(drv and ride.assigned_driver_id == drv.id)
+        if not (is_owner or is_driver):
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied: You are not authorized to adjust this ride's fare.")
     from backend.application.services.settlement_advanced_service import SettlementAdvancedService
     service = SettlementAdvancedService(db)
     return await service.explain_and_apply_route_fare_change(

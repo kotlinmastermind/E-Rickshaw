@@ -587,14 +587,16 @@ object DriverRepository {
                     DriverWebSocketClient.disconnectRideTracking()
                 }
                 Result.success(_activeRide.value)
-            } else {
+            } else if (res.code() == 404) {
                 _activeRide.value = null
                 _currentRideId.value = ""
+                Result.success(null)
+            } else {
+                // Preserve cached active ride across transient 5xx responses
                 Result.failure(IllegalStateException("getActiveRide failed: HTTP ${res.code()}"))
             }
         } catch (e: Exception) {
-            _activeRide.value = null
-            _currentRideId.value = ""
+            // Preserve cached active ride across transient network errors
             Result.failure(e)
         }
     }

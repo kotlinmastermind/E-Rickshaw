@@ -146,16 +146,20 @@ class PromoPassService:
         if not cust_profile:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Customer profile not found")
 
-        # If payment is WALLET, debit user wallet
-        if payment_method == "WALLET":
-            await WalletService.debit_wallet(
-                session=session,
-                user_id=customer_user_id,
-                amount_cents=ride_pass.price_cents,
-                transaction_type="DEBIT",
-                source="RIDE_PASS_PURCHASE",
-                description=f"Purchased Ride Pass: {ride_pass.name}"
+        # Require verified WALLET debit so free passes cannot be obtained by passing another method string
+        if (payment_method or "").upper() != "WALLET":
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Ride pass purchases require WALLET balance payment.",
             )
+        await WalletService.debit_wallet(
+            session=session,
+            user_id=customer_user_id,
+            amount_cents=ride_pass.price_cents,
+            transaction_type="DEBIT",
+            source="RIDE_PASS_PURCHASE",
+            description=f"Purchased Ride Pass: {ride_pass.name}"
+        )
 
         now = datetime.now(timezone.utc)
         expires_at = now + timedelta(days=ride_pass.validity_days)
