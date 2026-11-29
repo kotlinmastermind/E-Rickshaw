@@ -1413,3 +1413,64 @@ async def test_database_service_area_route_resolution_and_city_code_spoofing(db_
 
 
 
+
+
+@pytest.mark.asyncio
+async def test_fare_category_code_resolves_to_canonical_active_database_id(db_session):
+    suffix = uuid.uuid4().hex[:6]
+    category = VehicleCategory(
+        id=f"cat_code_{suffix}",
+        code=f"CODE_{suffix.upper()}",
+        name="Code Resolved Vehicle",
+        is_active=True,
+    )
+    db_session.add(category)
+    await db_session.commit()
+
+    resolved = await FareService(db_session).resolve_active_category(category.code.lower())
+    assert resolved.id == category.id
+    assert resolved.code == category.code
+
+
+@pytest.mark.asyncio
+async def test_fare_category_resolver_rejects_inactive_category(db_session):
+    category = VehicleCategory(
+        id=f"cat_inactive_{uuid.uuid4().hex[:8]}",
+        code=f"INACTIVE_{uuid.uuid4().hex[:8]}",
+        name="Inactive Vehicle",
+        is_active=False,
+    )
+    db_session.add(category)
+    await db_session.commit()
+
+    with pytest.raises(HTTPException) as exc_info:
+        await FareService(db_session).resolve_active_category(category.code)
+    assert exc_info.value.status_code == 400
+
+
+@pytest.mark.asyncio
+async def test_fare_comparison_does_not_hide_unexpected_service_failures(db_session, monkeypatch):
+    from fastapi import status
+
+    service = FareService(db_session)
+
+    async def resolve_city(*args, **kwargs):
+        return "TEST_CITY"
+
+    async def fail_estimate(*args, **kwargs):
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Routing provider temporarily unavailable",
+        )
+
+    monkeypatch.setattr(service, "resolve_operating_city", resolve_city)
+    monkeypatch.setattr(service, "calculate_estimate", fail_estimate)
+
+    with pytest.raises(HTTPException) as exc_info:
+        await service.compare_all_classes(
+            pickup_lat=28.6328,
+            pickup_lng=77.2195,
+            dest_lat=28.6129,
+            dest_lng=77.2295,
+        )
+    assert exc_info.value.status_code == status.HTTP_503_SERVICE_UNAVAILABLE
