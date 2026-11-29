@@ -802,31 +802,33 @@ async def get_current_active_ride(
             "rating": cust_profile.rating_average if cust_profile.rating_count else None
         }
 
-    return {
-        "active_ride": {
-            "id": ride.id,
-            "status": ride.status,
-            "category_id": ride.vehicle_category_id,
-            "pickup_address": ride.pickup_address,
-            "pickup_latitude": ride.pickup_latitude,
-            "pickup_longitude": ride.pickup_longitude,
-            "destination_address": ride.destination_address,
-            "destination_latitude": ride.destination_latitude,
-            "destination_longitude": ride.destination_longitude,
-            "start_otp": ride.start_otp if user.role == "customer" else None,
-            "otp_verified": ride.otp_verified,
-            "estimated_fare_cents": ride.estimated_fare_cents,
-            "final_fare_cents": ride.final_fare_cents,
-            "payment_method": ride.payment_method,
-            "assigned_driver_id": ride.assigned_driver_id,
-            "driver": driver_info,
-            "passenger": passenger_info,
-            "customer": passenger_info,
-            "customer_name": passenger_info["name"] if passenger_info else None,
-            "customer_phone": passenger_info["phone"] if passenger_info else None,
-            "created_at": ride.requested_at.isoformat() if ride.requested_at else None
-        }
+    active_ride = {
+        "id": ride.id,
+        "status": ride.status,
+        "category_id": ride.vehicle_category_id,
+        "pickup_address": ride.pickup_address,
+        "pickup_latitude": ride.pickup_latitude,
+        "pickup_longitude": ride.pickup_longitude,
+        "destination_address": ride.destination_address,
+        "destination_latitude": ride.destination_latitude,
+        "destination_longitude": ride.destination_longitude,
+        "otp_verified": ride.otp_verified,
+        "estimated_fare_cents": ride.estimated_fare_cents,
+        "final_fare_cents": ride.final_fare_cents,
+        "payment_method": ride.payment_method,
+        "assigned_driver_id": ride.assigned_driver_id,
+        "driver": driver_info,
+        "passenger": passenger_info,
+        "customer": passenger_info,
+        "customer_name": passenger_info["name"] if passenger_info else None,
+        "customer_phone": passenger_info["phone"] if passenger_info else None,
+        "created_at": ride.requested_at.isoformat() if ride.requested_at else None
     }
+    # The trip-start OTP is a customer secret. Omit the field entirely from
+    # every non-customer response instead of returning a null placeholder.
+    if user.role == "customer":
+        active_ride["start_otp"] = ride.start_otp
+    return {"active_ride": active_ride}
 
 @router.get("/history")
 async def get_ride_history(
@@ -873,13 +875,12 @@ async def get_ride_history(
                 driver_name = u_driver.full_name or None
                 driver_phone = u_driver.phone_number or None
 
-        items.append({
+        item = {
             "id": r.id,
             "status": r.status,
             "pickup_address": r.pickup_address,
             "destination_address": r.destination_address,
             "total_fare_cents": r.final_fare_cents or r.estimated_fare_cents,
-            "otp_code": r.start_otp if user.role == "customer" else None,
             "driver_name": driver_name,
             "driver_phone": driver_phone,
             "driver_rating": driver_rating,
@@ -889,7 +890,10 @@ async def get_ride_history(
             "driver_lng": r.pickup_longitude,
             "speed_kmh": None,
             "created_at": r.requested_at.isoformat() if r.requested_at else None
-        })
+        }
+        if user.role == "customer":
+            item["otp_code"] = r.start_otp
+        items.append(item)
     return items
 
 @router.get("/{ride_id}")
@@ -925,7 +929,7 @@ async def get_ride_details(
             "total_trips": drv.total_trips
         }
 
-    return {
+    response = {
         "id": ride.id,
         "status": ride.status,
         "pickup_address": ride.pickup_address,
@@ -937,7 +941,6 @@ async def get_ride_details(
         "estimated_fare_cents": ride.estimated_fare_cents,
         "final_fare_cents": ride.final_fare_cents,
         "payment_method": ride.payment_method,
-        "start_otp": ride.start_otp if user.role == "customer" else None,
         "driver": driver_info,
         "requested_at": ride.requested_at.isoformat(),
         "assigned_at": ride.assigned_at.isoformat() if ride.assigned_at else None,
@@ -970,6 +973,9 @@ async def get_ride_details(
         "paired_return_ride_id": ride.paired_return_ride_id,
         "is_round_trip": ride.is_round_trip
     }
+    if user.role == "customer":
+        response["start_otp"] = ride.start_otp
+    return response
 
 # ----------------- RECENT DESTINATIONS & LINK PARSER -----------------
 @router.get("/recent-destinations")
