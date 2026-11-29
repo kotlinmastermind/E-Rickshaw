@@ -7,7 +7,7 @@ import zlib
 import struct
 import urllib.parse
 from abc import ABC, abstractmethod
-from typing import Tuple, Optional
+from typing import Dict, Tuple, Optional
 from fastapi import UploadFile, HTTPException, status
 from backend.core.config import settings
 
