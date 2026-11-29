@@ -323,8 +323,8 @@ class DriverTripOperationsService:
         if set(checklist) != required or not all(checklist.values()):
             raise HTTPException(400, "Confirm all trip completion checks before finishing.")
         ride = await self.record_event(ride_id, user_id, "COMPLETION_CHECKLIST", checklist)
-        if ride.status != "IN_PROGRESS":
-            raise HTTPException(409, "A paused or inactive ride cannot be completed.")
+        if ride.status not in {"IN_PROGRESS", "PAUSED"}:
+            raise HTTPException(409, "Completion checks are available only during an active trip.")
         await self.db.commit()
         return {"status": "READY_TO_COMPLETE"}
 
