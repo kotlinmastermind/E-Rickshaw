@@ -94,7 +94,8 @@ async def test_uncertain_order_attempt_blocks_new_order_when_receipt_lookup_fail
             fallback_receipt="receipt-123",
         )
 
-    assert exc.value.status_code == 503
+    assert exc.value.status_code == 409
+    assert "recovery window" in exc.value.detail
     assert "no replacement order was created" in exc.value.detail
 
 @pytest.mark.asyncio
