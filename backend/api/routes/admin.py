@@ -641,6 +641,27 @@ async def admin_set_driver_duty(
     )
     db.add(audit)
     await db.commit()
+
+    # Notify Admin dashboards only after the authoritative duty change is committed.
+    try:
+        from backend.api.routes.ws import ws_manager
+        await ws_manager.broadcast_admin({
+            "event_type": "DRIVER_DUTY_UPDATED",
+            "payload": {
+                "driver_id": driver.id,
+                "user_id": driver.user_id,
+                "is_online": result["is_online"],
+                "changed_at": result.get("last_heartbeat"),
+                "changed_by": admin.id,
+            },
+        })
+    except Exception:
+        # The authenticated live-feed polling remains the reconciliation fallback.
+        import logging
+        logging.getLogger(__name__).warning(
+            "Failed to publish Admin driver-duty event for driver %s", driver.id,
+            exc_info=True,
+        )
     return result
 
     audit = AdministrativeAuditLog(
