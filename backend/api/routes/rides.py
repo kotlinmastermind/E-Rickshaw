@@ -223,7 +223,7 @@ async def create_ride_request(
     if idempotency_key is not None and (not clean_key or len(clean_key) > 128):
         raise HTTPException(status_code=400, detail="Idempotency-Key must contain 1 to 128 characters.")
 
-    request_json = json.dumps(payload.model_dump(mode="json"), sort_keys=True, separators=(",", ":"))
+    request_json = json.dumps(payload.model_dump(mode="json", exclude={"estimate_id"}), sort_keys=True, separators=(",", ":"))
     request_hash = hashlib.sha256(request_json.encode("utf-8")).hexdigest()
 
     async def find_existing_booking():
@@ -320,7 +320,7 @@ async def schedule_ride(
     if idempotency_key is not None and (not clean_key or len(clean_key) > 128):
         raise HTTPException(status_code=400, detail="Idempotency-Key must contain 1 to 128 characters.")
 
-    request_json = json.dumps(payload.model_dump(mode="json"), sort_keys=True, separators=(",", ":"))
+    request_json = json.dumps(payload.model_dump(mode="json", exclude={"estimate_id"}), sort_keys=True, separators=(",", ":"))
     request_hash = hashlib.sha256(request_json.encode("utf-8")).hexdigest()
 
     async def find_existing_booking():
