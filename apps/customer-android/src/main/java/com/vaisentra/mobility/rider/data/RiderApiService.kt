@@ -211,7 +211,8 @@ interface RiderApiService {
 
     @POST("api/v1/rides/schedule")
     suspend fun scheduleRide(
-        @Body body: Map<String, @JvmSuppressWildcards Any>
+        @Body body: Map<String, @JvmSuppressWildcards Any>,
+        @Header("Idempotency-Key") idempotencyKey: String
     ): Response<Map<String, Any>>
 
     @GET("api/v1/customers/preferences")
