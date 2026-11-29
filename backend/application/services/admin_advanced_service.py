@@ -52,14 +52,19 @@ class AdminAdvancedService:
         name: str,
         zone_type: str,
         coordinates: List[Dict[str, float]],
-        surge_multiplier: float = 1.0
+        surge_multiplier: float = 1.0,
+        city_code: Optional[str] = None,
     ) -> GeofenceZone:
         if len(coordinates) < 3:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Geofence must have at least 3 coordinate vertices")
+        clean_city = (city_code or "").strip().upper()
+        if not clean_city:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="city_code is required when creating a geofence zone.")
 
         zone = GeofenceZone(
             name=name,
             zone_type=zone_type,
+            city_code=clean_city,
             coordinates_json=json.dumps(coordinates),
             surge_multiplier=surge_multiplier,
             is_active=True

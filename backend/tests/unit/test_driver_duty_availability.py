@@ -51,7 +51,7 @@ async def test_driver_availability_full_lifecycle(db_session):
         user_id=driver_user.id,
         token_hash=hash_secret(raw_token),
         is_revoked=False,
-        expires_at=datetime.now(timezone.utc)
+        expires_at=datetime.now(timezone.utc) + timedelta(hours=1)
     )
     db_session.add(token_obj)
     await db_session.commit()
@@ -247,7 +247,7 @@ async def test_admin_set_driver_duty_endpoint(db_session, monkeypatch):
         user_id=admin_user.id,
         token_hash=hash_secret(str(uuid.uuid4())),
         is_revoked=False,
-        expires_at=datetime.now(timezone.utc)
+        expires_at=datetime.now(timezone.utc) + timedelta(hours=1)
     )
     db_session.add(admin_token_obj)
     await db_session.commit()

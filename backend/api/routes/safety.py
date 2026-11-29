@@ -177,7 +177,7 @@ async def get_driver_credentials(
     db: AsyncSession = Depends(get_db)
 ):
     service = SafetyAdvancedService(db)
-    return await service.get_driver_credentials(ride_id)
+    return await service.get_driver_credentials(ride_id, current_user=current_user)
 
 
 # Feature 132: Vehicle Registration Verification Display
@@ -188,7 +188,7 @@ async def get_vehicle_credentials(
     db: AsyncSession = Depends(get_db)
 ):
     service = SafetyAdvancedService(db)
-    return await service.get_vehicle_credentials(ride_id)
+    return await service.get_vehicle_credentials(ride_id, current_user=current_user)
 
 
 # Feature 133: Safety Center with Local Emergency Numbers
@@ -231,7 +231,8 @@ async def check_unexpected_stop(
         payload.ride_id,
         payload.current_lat,
         payload.current_lng,
-        payload.stationary_duration_seconds
+        payload.stationary_duration_seconds,
+        current_user=current_user,
     )
 
 
@@ -349,7 +350,7 @@ async def notify_contacts_trip_start(
     db: AsyncSession = Depends(get_db)
 ):
     service = SafetyAdvancedService(db)
-    return await service.notify_trusted_contacts_on_trip_start(ride_id)
+    return await service.notify_trusted_contacts_on_trip_start(ride_id, current_user=current_user)
 
 
 # Feature 145: Notify Trusted Contacts on Arrival
@@ -360,7 +361,7 @@ async def notify_contacts_arrival(
     db: AsyncSession = Depends(get_db)
 ):
     service = SafetyAdvancedService(db)
-    return await service.notify_trusted_contacts_on_arrival(ride_id)
+    return await service.notify_trusted_contacts_on_arrival(ride_id, current_user=current_user)
 
 
 # Feature 146: PIN Confirmation for High-Risk Pickups
@@ -371,7 +372,7 @@ async def check_high_risk_status(
     db: AsyncSession = Depends(get_db)
 ):
     service = SafetyAdvancedService(db)
-    return await service.check_and_flag_high_risk_pickup(ride_id)
+    return await service.check_and_flag_high_risk_pickup(ride_id, current_user=current_user)
 
 
 @router.post("/verify-pickup-pin")

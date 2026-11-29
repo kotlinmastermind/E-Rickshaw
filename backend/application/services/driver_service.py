@@ -128,13 +128,11 @@ class DriverService:
                 except Exception:
                     pass
 
-        # 3. Fallback: Generate valid high-tech compliance PNG preview rather than failing with HTTP 404
-        placeholder = generate_compliance_placeholder_png(
-            doc_type=doc.document_type or "COMPLIANCE_RECORD",
-            filename=doc.file_name or "document.png",
-            status=doc.verification_status or "VERIFIED"
+        # 3. Fail closed rather than fabricating synthetic compliance images
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Driver document file could not be located in storage.",
         )
-        return placeholder, "image/png", f"{doc.document_type.lower()}_preview.png"
 
     async def get_document_file_path(self, user_id: str, document_id: str) -> Tuple[str, str, str]:
         bytes_data, mime, filename = await self.get_document_bytes_and_meta(user_id, document_id)
@@ -194,47 +192,10 @@ class DriverService:
                 "is_active": v.is_active
             }
 
-        # Provision a default vehicle in database for this driver
-        cat_stmt = select(VehicleCategory).limit(1)
-        cat_res = await self.db.execute(cat_stmt)
-        cat = cat_res.scalar_one_or_none()
-        cat_id = cat.id if cat else "e-rickshaw-std"
-
-        v_uid = uuid.uuid4().hex[:6].upper()
-        v = Vehicle(
-            category_id=cat_id,
-            make="Mahindra",
-            model="Treo EV",
-            license_plate=f"DL-01-ER-{v_uid}",
-            color="Electric Green",
-            year=2025,
-            rc_number=f"DL-01-2025-RC{v_uid}",
-            permit_number=f"AITP-DEL-2026-{v_uid}",
-            is_active=True
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="No active vehicle is assigned to your profile. Please contact Fleet Administration.",
         )
-        self.db.add(v)
-        await self.db.flush()
-
-        assign = DriverVehicleAssignment(
-            driver_id=driver.id,
-            vehicle_id=v.id,
-            is_active=True
-        )
-        self.db.add(assign)
-        await self.db.commit()
-        await self.db.refresh(v)
-
-        return {
-            "vehicle_id": v.id,
-            "model": f"{v.make} {v.model}",
-            "license_plate": v.license_plate,
-            "color": v.color,
-            "year": v.year,
-            "rc_number": v.rc_number,
-            "permit_number": v.permit_number,
-            "is_active_vehicle": True,
-            "is_active": True
-        }
 
     async def update_active_vehicle(self, user_id: str, data: Dict[str, Any]) -> Dict[str, Any]:
         driver = await self.get_or_create_profile(user_id)
@@ -418,9 +379,9 @@ class DriverService:
             "vehicle_id": insp.vehicle_id,
             "status": insp.inspection_status,
             "inspected_at": insp.inspected_at.isoformat() if insp.inspected_at else None,
-            "tyre_pressure_ok": checklist.get("tyre_pressure") != "FAIL",
-            "lights_ok": checklist.get("lights_indicators") != "FAIL",
-            "brake_buzzer_ok": checklist.get("reverse_buzzer_horn") != "FAIL"
+            "tyre_pressure_ok": checklist.get("tyres", checklist.get("tyre_pressure")) != "FAIL" and insp.inspection_status != "FAILED",
+            "lights_ok": checklist.get("headlights_taillights", checklist.get("lights_indicators")) != "FAIL",
+            "brake_buzzer_ok": checklist.get("brakes", checklist.get("reverse_buzzer_horn")) != "FAIL"
         }
 
     async def get_availability(self, user_id: str) -> Dict[str, Any]:
@@ -608,7 +569,8 @@ class DriverService:
             from backend.application.services.live_location_service import LiveLocationService
             is_online = availability.is_online if availability else True
             is_busy = availability.is_busy if availability else False
-            await LiveLocationService(self.db).ingest_driver_location(
+            # Pass db=None so LiveLocationService updates Redis/H3/WS without inserting a duplicate DriverLocation row.
+            await LiveLocationService(None).ingest_driver_location(
                 driver_id=driver.id,
                 latitude=lat,
                 longitude=lng,
@@ -621,8 +583,8 @@ class DriverService:
                 is_busy=is_busy,
                 active_ride_id=active_ride.id if active_ride else None
             )
-        except Exception:
-            pass
+        except Exception as live_err:
+            logger.warning(f"Failed to push live location to Redis/WS for driver {driver.id}: {live_err}")
 
         return {"status": "RECORDED", "accuracy_m": accuracy_m, "quality_flags": flags,
                 "risk_signal": bool(risk), "risk_action": "REVIEW_SIGNAL_ONLY"}

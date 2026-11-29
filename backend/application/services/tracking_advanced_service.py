@@ -19,6 +19,24 @@ class TrackingAdvancedService:
     def __init__(self, db: AsyncSession):
         self.db = db
 
+    async def _ensure_ride_participant(self, ride: Ride, current_user: User, driver_only: bool = False) -> str:
+        role = (current_user.role or "").strip().lower()
+        if role in ("admin", "superadmin", "super administrator"):
+            return role
+        if not driver_only and role == "customer":
+            participant = (await self.db.execute(
+                select(CustomerProfile).where(CustomerProfile.user_id == current_user.id)
+            )).scalar_one_or_none()
+            if participant is not None and ride.customer_id == participant.id:
+                return role
+        if role == "driver":
+            participant = (await self.db.execute(
+                select(DriverProfile).where(DriverProfile.user_id == current_user.id)
+            )).scalar_one_or_none()
+            if participant is not None and ride.assigned_driver_id == participant.id:
+                return role
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Ride participant access required")
+
     # -------------------------------------------------------------------------
     # Features 101 - 105, 118, 120, 121, 122: Advanced Telemetry & Tracking
     # -------------------------------------------------------------------------
@@ -29,22 +47,7 @@ class TrackingAdvancedService:
 
         # Telemetry is restricted to the ride participants (or Admin). The start
         # OTP is a customer-only secret and must never be returned to drivers/Admin.
-        role = (current_user.role or "").lower()
-        if role == "customer":
-            participant = (await self.db.execute(
-                select(CustomerProfile).where(CustomerProfile.user_id == current_user.id)
-            )).scalar_one_or_none()
-            if participant is None or ride.customer_id != participant.id:
-                raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Ride participant access required")
-        elif role == "driver":
-            participant = (await self.db.execute(
-                select(DriverProfile).where(DriverProfile.user_id == current_user.id)
-            )).scalar_one_or_none()
-            if participant is None or ride.assigned_driver_id != participant.id:
-                raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Ride participant access required")
-        elif role != "admin":
-            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Ride participant access required")
-
+        role = await self._ensure_ride_participant(ride, current_user)
         customer_can_view_otp = role == "customer"
 
         # Telemetry coordinates
@@ -429,19 +432,27 @@ class TrackingAdvancedService:
     # -------------------------------------------------------------------------
     # Features 115 & 116: Driver Arrival Photo & Vehicle Plate Confirmation
     # -------------------------------------------------------------------------
-    async def update_driver_arrival_photo(self, ride_id: str, photo_url: str) -> Dict[str, Any]:
+    async def update_driver_arrival_photo(self, ride_id: str, photo_url: str, current_user: Optional[User] = None) -> Dict[str, Any]:
         ride = await self.db.get(Ride, ride_id)
         if not ride:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Ride not found")
+        if current_user is not None:
+            await self._ensure_ride_participant(ride, current_user, driver_only=True)
 
         ride.driver_arrival_photo_url = photo_url
-        ride.arrived_at = datetime.now(timezone.utc)
-        ride.status = "ARRIVED"
+        if not ride.arrived_at:
+            ride.arrived_at = datetime.now(timezone.utc)
+        if ride.status == "ASSIGNED":
+            from backend.domain.state_machine.ride_state_machine import RideStateMachine, RideStatus, ActorRole
+            RideStateMachine.validate_transition(ride.status, RideStatus.ARRIVED.value, ActorRole.DRIVER.value)
+            ride.status = "ARRIVED"
+        elif ride.status != "ARRIVED":
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=f"Cannot record arrival photo in status {ride.status}.")
         await self.db.commit()
 
         return {
             "ride_id": ride.id,
-            "status": "ARRIVED",
+            "status": ride.status,
             "driver_arrival_photo_url": photo_url,
             "arrived_at": ride.arrived_at.isoformat()
         }
@@ -449,10 +460,12 @@ class TrackingAdvancedService:
     # -------------------------------------------------------------------------
     # Features 117, 118, 119: Route Preview, Deviations & User Preferences
     # -------------------------------------------------------------------------
-    async def get_route_preview(self, ride_id: str) -> Dict[str, Any]:
+    async def get_route_preview(self, ride_id: str, current_user: Optional[User] = None) -> Dict[str, Any]:
         ride = await self.db.get(Ride, ride_id)
         if not ride:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Ride not found")
+        if current_user is not None:
+            await self._ensure_ride_participant(ride, current_user)
 
         # Generate smooth polyline coordinates linking pickup, stops and drop
         points = [
@@ -473,10 +486,12 @@ class TrackingAdvancedService:
             "waypoints": points
         }
 
-    async def update_route_preference(self, ride_id: str, preference: str) -> Dict[str, Any]:
+    async def update_route_preference(self, ride_id: str, preference: str, current_user: Optional[User] = None) -> Dict[str, Any]:
         ride = await self.db.get(Ride, ride_id)
         if not ride:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Ride not found")
+        if current_user is not None:
+            await self._ensure_ride_participant(ride, current_user)
 
         pref_clean = preference.upper()
         if pref_clean not in ["FASTEST", "SCENIC", "SMOOTHEST"]:
@@ -494,10 +509,12 @@ class TrackingAdvancedService:
     # -------------------------------------------------------------------------
     # Feature 123: Trip Completion Receipt
     # -------------------------------------------------------------------------
-    async def get_completion_receipt(self, ride_id: str) -> Dict[str, Any]:
+    async def get_completion_receipt(self, ride_id: str, current_user: Optional[User] = None) -> Dict[str, Any]:
         ride = await self.db.get(Ride, ride_id)
         if not ride:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Ride not found")
+        if current_user is not None:
+            await self._ensure_ride_participant(ride, current_user)
 
         fare = ride.final_fare_cents or ride.estimated_fare_cents or 0
         fare_rupees = round(fare / 100, 2)
@@ -505,10 +522,10 @@ class TrackingAdvancedService:
         dur_min = round(ride.actual_duration_minutes or ride.estimated_duration_minutes or 0.0, 1)
 
         # Dynamic breakdown from FareRule if available
-        base_rupees = 25.0
+        base_rupees = 0.0
         distance_rupees = 0.0
         duration_rupees = 0.0
-        tax_rupees = round(fare_rupees * 0.05, 2)
+        tax_rupees = 0.0
         discount_rupees = round((ride.discount_cents or 0) / 100.0, 2)
 
         if ride.fare_rule_id:
@@ -518,14 +535,12 @@ class TrackingAdvancedService:
                 base_rupees = round(rule.base_fare_cents / 100.0, 2)
                 distance_rupees = round((dist_km * rule.per_km_cents) / 100.0, 2)
                 duration_rupees = round((dur_min * rule.per_minute_cents) / 100.0, 2)
-                tax_pct = getattr(rule, "tax_percentage", 5.0) or 5.0
+                tax_pct = rule.tax_percentage if rule.tax_percentage is not None else 0.0
                 tax_rupees = round(((base_rupees + distance_rupees + duration_rupees) * (tax_pct / 100.0)), 2)
 
-        if distance_rupees == 0.0 and fare_rupees > 0:
-            tax_rupees = round(fare_rupees * 0.05, 2)
-            subtotal = max(0.0, round(fare_rupees - tax_rupees, 2))
-            base_rupees = min(subtotal, 25.0)
-            distance_rupees = round(max(0.0, subtotal - base_rupees), 2)
+        if not ride.fare_rule_id and fare_rupees > 0:
+            subtotal = max(0.0, round(fare_rupees + discount_rupees, 2))
+            base_rupees = subtotal
 
         driver_name = None
         vehicle_model = ride.vehicle_model_override or None

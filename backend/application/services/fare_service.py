@@ -141,13 +141,13 @@ class FareService:
         # Distance & Time charges in minor currency units (paise/cents)
         distance_charge = round(route.distance_km * rule.per_km_cents)
         time_charge = round(route.duration_minutes * rule.per_minute_cents)
-        amenities_fee = getattr(rule, "amenities_fee_cents", 0) or 0
+        amenities_fee = rule.amenities_fee_cents if rule.amenities_fee_cents is not None else 0
         subtotal = rule.base_fare_cents + distance_charge + time_charge + amenities_fee
         
         # Minimum fare guard & surge multiplier
         calculated_fare = max(subtotal, rule.minimum_fare_cents)
         surge_mult = max(rule.surge_multiplier or 1.0, await self.get_surge_multiplier(category.id, pickup_lat, pickup_lng))
-        tax_pct = getattr(rule, "tax_percentage", 5.0) or 5.0
+        tax_pct = rule.tax_percentage if rule.tax_percentage is not None else 0.0
         tax_charge = round(calculated_fare * (tax_pct / 100.0))
         total_fare_cents = round(calculated_fare * surge_mult) + tax_charge
 

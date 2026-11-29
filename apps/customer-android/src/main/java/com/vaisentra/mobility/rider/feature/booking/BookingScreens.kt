@@ -963,8 +963,34 @@ fun MultiStopRouteScreen(onNavigate: (String) -> Unit) {
         NeoButton(
             text = "Confirm Multi-Stop Route & Compare Fares →",
             onClick = {
-                RiderRepository.updateDestination(destinationAddress, 28.6328, 77.2197)
-                onNavigate("fare_matrix")
+                val cleanDest = destinationAddress.trim()
+                if (cleanDest.isBlank()) {
+                    DialogController.showToast("Please enter a final destination address.")
+                    return@NeoButton
+                }
+                val draftState = RiderRepository.bookingDraft.value
+                kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Main).launch {
+                    val destResolved = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                        RiderRepository.resolveDestinationCoordinates(cleanDest, draftState.pickupLat, draftState.pickupLng)
+                    }
+                    val resolvedStops = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                        waypoints.mapNotNull { wp ->
+                            val cleanWp = wp.trim()
+                            if (cleanWp.isBlank() || cleanWp.startsWith("Waypoint ")) null
+                            else {
+                                val r = RiderRepository.resolveDestinationCoordinates(cleanWp, draftState.pickupLat, draftState.pickupLng)
+                                com.vaisentra.mobility.rider.data.IntermediateStopInput(
+                                    address = r.full_address,
+                                    latitude = r.latitude,
+                                    longitude = r.longitude
+                                )
+                            }
+                        }
+                    }
+                    RiderRepository.updateStops(resolvedStops)
+                    RiderRepository.updateDestination(destResolved.full_address, destResolved.latitude, destResolved.longitude)
+                    onNavigate("fare_matrix")
+                }
             },
             icon = "🗺️",
             backgroundColor = SapphirePrimary
@@ -1379,7 +1405,17 @@ fun ScheduleRideScreen(onNavigate: (String) -> Unit) {
             NeoTextField(value = flightNo, onValueChange = { flightNo = it }, placeholder = "Flight Number (Optional)", label = "Airport Flight Number", trailingText = "AUTO-SYNC ✈️")
             Spacer(modifier = Modifier.height(20.dp))
             NeoButton(text = "Confirm Scheduled Ride", onClick = {
-                val tomorrowIso = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", Locale.US).apply {
+                val cleanInput = pickupDate.trim()
+                val scheduledIso = runCatching {
+                    SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US).apply {
+                        isLenient = false
+                        timeZone = TimeZone.getDefault()
+                    }.parse(cleanInput)?.let { parsedDate ->
+                        SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", Locale.US).apply {
+                            timeZone = TimeZone.getTimeZone("UTC")
+                        }.format(parsedDate)
+                    }
+                }.getOrNull() ?: SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", Locale.US).apply {
                     timeZone = TimeZone.getTimeZone("UTC")
                 }.format(Date(System.currentTimeMillis() + 86_400_000L))
 
@@ -1387,11 +1423,11 @@ fun ScheduleRideScreen(onNavigate: (String) -> Unit) {
                     val res = RiderRepository.scheduleRideBooking(
                         pickup = bookingDraft.pickupAddress,
                         dest = bookingDraft.destinationAddress,
-                        pickupTimeIso = tomorrowIso
+                        pickupTimeIso = scheduledIso
                     )
                     kotlinx.coroutines.withContext(Dispatchers.Main) {
                         if (res.isSuccess) {
-                            DialogController.showToast("Ride scheduled for $pickupDate!")
+                            DialogController.showToast("Ride scheduled for $cleanInput!")
                             onNavigate("map_home")
                         } else {
                             DialogController.showToast(
@@ -1411,8 +1447,12 @@ fun ScheduleRideScreen(onNavigate: (String) -> Unit) {
 // =============================================================================
 @Composable
 fun BookForGuestScreen(onNavigate: (String) -> Unit) {
+    val scope = rememberCoroutineScope()
+    val bookingDraft by RiderRepository.bookingDraft.collectAsState()
+    val categories by RiderRepository.categories.collectAsState()
     var guestName by remember { mutableStateOf("") }
     var guestPhone by remember { mutableStateOf("") }
+    var isDispatching by remember { mutableStateOf(false) }
 
     Column(
         modifier = Modifier
@@ -1428,10 +1468,52 @@ fun BookForGuestScreen(onNavigate: (String) -> Unit) {
             Spacer(modifier = Modifier.height(14.dp))
             NeoTextField(value = guestPhone, onValueChange = { guestPhone = it }, placeholder = "Guest Mobile Number", label = "Guest Phone")
             Spacer(modifier = Modifier.height(20.dp))
-            NeoButton(text = "Dispatch for Guest", onClick = {
-                DialogController.showToast("Booking created! Live SMS tracking dispatched to $guestPhone")
-                onNavigate("dispatch_matching")
-            })
+            NeoButton(
+                text = if (isDispatching) "Dispatching Guest Ride..." else "Dispatch for Guest",
+                enabled = !isDispatching,
+                onClick = {
+                    val cleanName = guestName.trim()
+                    val cleanPhone = guestPhone.trim()
+                    if (cleanName.length < 2 || cleanPhone.length < 10) {
+                        DialogController.showToast("Enter valid guest name and 10-digit phone number.")
+                        return@NeoButton
+                    }
+                    if (!com.vaisentra.mobility.rider.data.NativeLocationEvaluator.isValidCoordinate(bookingDraft.pickupLat, bookingDraft.pickupLng) ||
+                        !com.vaisentra.mobility.rider.data.NativeLocationEvaluator.isValidCoordinate(bookingDraft.destinationLat, bookingDraft.destinationLng)
+                    ) {
+                        DialogController.showToast("Select pickup and destination before booking for a guest.")
+                        return@NeoButton
+                    }
+                    scope.launch {
+                        isDispatching = true
+                        val catId = categories.firstOrNull {
+                            it.id == bookingDraft.selectedCategoryCode || it.code == bookingDraft.selectedCategoryCode
+                        }?.id ?: categories.firstOrNull()?.id ?: bookingDraft.selectedCategoryCode
+                        val result = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                            RiderRepository.createRideBooking(
+                                pickupAddress = bookingDraft.pickupAddress,
+                                destinationAddress = bookingDraft.destinationAddress,
+                                categoryId = catId,
+                                paymentMethod = bookingDraft.paymentMethod,
+                                pickupLat = bookingDraft.pickupLat,
+                                pickupLng = bookingDraft.pickupLng,
+                                destLat = bookingDraft.destinationLat,
+                                destLng = bookingDraft.destinationLng,
+                                bookingForSelf = false,
+                                passengerName = cleanName,
+                                passengerPhone = cleanPhone
+                            )
+                        }
+                        isDispatching = false
+                        result.onSuccess {
+                            DialogController.showToast("Guest booking created for $cleanName!")
+                            onNavigate("dispatch_matching")
+                        }.onFailure { err ->
+                            DialogController.showToast("Booking Error: ${err.message}")
+                        }
+                    }
+                }
+            )
         }
     }
 }

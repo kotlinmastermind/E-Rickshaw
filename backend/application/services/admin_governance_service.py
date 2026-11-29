@@ -147,6 +147,21 @@ class AdminGovernanceService:
             raise HTTPException(404, "Private document content is not available from this storage provider.")
         return path, document.mime_type, Path(document.file_name).name
 
+    async def driver_document_content(self, document_id: str) -> tuple[bytes, str, str]:
+        document = await self.db.get(DriverDocument, document_id)
+        if not document:
+            raise HTTPException(404, "Driver document not found.")
+        root = Path(settings.STORAGE_LOCAL_DIR).resolve()
+        if document.storage_path and not str(document.storage_path).startswith("private://"):
+            path = Path(document.storage_path).resolve()
+            if path.is_relative_to(root) and path.is_file():
+                return path.read_bytes(), document.mime_type or "application/octet-stream", Path(document.file_name).name
+        from backend.integrations.storage.provider import get_storage_provider
+        content = await get_storage_provider().get_document_bytes(document.storage_path or "")
+        if not content:
+            raise HTTPException(404, "Private document content is not available from this storage provider.")
+        return content, document.mime_type or "application/octet-stream", Path(document.file_name).name
+
     async def has_supervisor_authority(self, admin_id: str) -> tuple[bool, str]:
         """
         Server-side verification of supervisory authority for sensitive operational reversals.
@@ -437,11 +452,17 @@ class AdminGovernanceService:
         category = await self.db.get(VehicleCategory, values["category_id"])
         if not category:
             raise HTTPException(404, "Vehicle category not found.")
-        current = (await self.db.execute(select(func.max(FareRule.version)).where(FareRule.category_id == category.id))).scalar_one() or 0
+        city_code = (values.get("city_code") or "").strip().upper() or None
+        ver_stmt = select(func.max(FareRule.version)).where(FareRule.category_id == category.id)
+        if city_code is not None:
+            ver_stmt = ver_stmt.where(FareRule.city_code == city_code)
+        else:
+            ver_stmt = ver_stmt.where(FareRule.city_code.is_(None))
+        current = (await self.db.execute(ver_stmt)).scalar_one() or 0
         rule = FareRule(category_id=category.id, version=current + 1, base_fare_cents=values["base_fare_cents"],
                         per_km_cents=values["per_km_cents"], per_minute_cents=values["per_minute_cents"],
                         minimum_fare_cents=values["minimum_fare_cents"], surge_multiplier=values["surge_multiplier"],
-                        fare_cap_cents=values.get("fare_cap_cents"), city_code=(values.get("city_code") or "").strip().upper() or None, is_active=False, workflow_status="DRAFT",
+                        fare_cap_cents=values.get("fare_cap_cents"), city_code=city_code, is_active=False, workflow_status="DRAFT",
                         effective_from=values["effective_from"], created_by=admin_id)
         self.db.add(rule)
         await self.db.flush()
@@ -469,7 +490,16 @@ class AdminGovernanceService:
         now = datetime.now(timezone.utc)
         if effective_from < now:
             raise HTTPException(422, "Activation time must be now or in the future.")
-        current = (await self.db.execute(select(FareRule).where(FareRule.category_id == rule.category_id, FareRule.is_active.is_(True), FareRule.workflow_status == "ACTIVE"))).scalars().all()
+        cur_stmt = select(FareRule).where(
+            FareRule.category_id == rule.category_id,
+            FareRule.is_active.is_(True),
+            FareRule.workflow_status == "ACTIVE",
+        )
+        if rule.city_code is not None:
+            cur_stmt = cur_stmt.where(FareRule.city_code == rule.city_code)
+        else:
+            cur_stmt = cur_stmt.where(FareRule.city_code.is_(None))
+        current = (await self.db.execute(cur_stmt)).scalars().all()
         for old in current:
             old.effective_until = effective_from
         rule.effective_from = effective_from

@@ -5,6 +5,7 @@ from typing import Optional, Dict, Any, List
 from fastapi import APIRouter, Depends, HTTPException, status, UploadFile, File, Form, Response, Query
 from fastapi.responses import Response as FastApiResponse
 from pydantic import BaseModel, Field
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.api.deps import get_current_driver, get_current_user, get_current_admin
@@ -138,9 +139,14 @@ async def get_inspection_details(
     user: User = Depends(get_current_driver),
     db: AsyncSession = Depends(get_db)
 ):
-    """Retrieves full inspection details by inspection ID."""
+    """Retrieves full inspection details by inspection ID for the owning driver or an administrator."""
     service = DriverInspectionService(db)
-    return await service.get_admin_inspection_details(inspection_id)
+    details = await service.get_admin_inspection_details(inspection_id)
+    if (user.role or "").strip().lower() not in ("admin", "superadmin", "super administrator"):
+        driver_prof = (await db.execute(select(DriverProfile).where(DriverProfile.user_id == user.id))).scalar_one_or_none()
+        if not driver_prof or details.get("driver_id") != driver_prof.id:
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied to another driver's vehicle inspection.")
+    return details
 
 
 @router.post("/{inspection_id}/photos")

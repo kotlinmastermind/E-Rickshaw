@@ -29,11 +29,11 @@ class DriverIncentiveService:
         now_ist = datetime.now(INDIA_TZ)
         target_date_str = date_override or (now_ist - timedelta(days=1)).strftime("%Y-%m-%d")
 
-        # 1. Fetch all daily targets for target date
+        # 1. Fetch all daily targets for target date with row lock to prevent concurrent double-award
         stmt = select(DriverDailyTarget).where(
             DriverDailyTarget.target_date == target_date_str,
             DriverDailyTarget.is_achieved == False
-        )
+        ).with_for_update()
         targets = (await self.db.execute(stmt)).scalars().all()
         settled_count = 0
         total_credited_cents = 0
@@ -42,46 +42,58 @@ class DriverIncentiveService:
             # Query eligible completed rides on target date in IST
             start_of_day = datetime.strptime(f"{target_date_str} 00:00:00", "%Y-%m-%d %H:%M:%S").replace(tzinfo=INDIA_TZ)
             end_of_day = start_of_day + timedelta(days=1)
+            start_utc = start_of_day.astimezone(timezone.utc)
+            end_utc = end_of_day.astimezone(timezone.utc)
 
             ride_count_stmt = select(func.count()).select_from(Ride).where(
                 Ride.assigned_driver_id == target.driver_id,
                 Ride.status == "COMPLETED",
-                Ride.created_at >= start_of_day.astimezone(timezone.utc),
-                Ride.created_at < end_of_day.astimezone(timezone.utc)
+                func.coalesce(Ride.completed_at, Ride.created_at) >= start_utc,
+                func.coalesce(Ride.completed_at, Ride.created_at) < end_utc
             )
             completed_trips = (await self.db.execute(ride_count_stmt)).scalar_one()
 
             if completed_trips >= target.target_trips:
-                # Qualified! Credit bonus
-                target.is_achieved = True
-                bonus_cents = target.bonus_incentive_cents
-
-                # 2. Update DriverWallet atomically
-                wallet_stmt = select(DriverWallet).where(DriverWallet.driver_id == target.driver_id)
-                wallet = (await self.db.execute(wallet_stmt)).scalar_one_or_none()
-                if not wallet:
-                    wallet = DriverWallet(driver_id=target.driver_id, balance_cents=0, currency="INR")
-                    self.db.add(wallet)
-                    await self.db.flush()
-
-                new_balance = wallet.balance_cents + bonus_cents
-                wallet.balance_cents = new_balance
-
-                # 3. Create Immutable Ledger Entry with idempotency
                 idempotency_ref = f"incentive:daily:{target.driver_id}:{target_date_str}"
-                ledger = DriverLedgerEntry(
-                    id=str(uuid.uuid4()),
-                    driver_id=target.driver_id,
-                    entry_type="CREDIT",
-                    category="INCENTIVE_BONUS",
-                    amount_cents=bonus_cents,
-                    balance_after_cents=new_balance,
-                    reference_id=idempotency_ref,
-                    description=f"Achieved Daily Target ({completed_trips}/{target.target_trips} trips) on {target_date_str}"
-                )
-                self.db.add(ledger)
-                settled_count += 1
-                total_credited_cents += bonus_cents
+                existing_bonus = (await self.db.execute(
+                    select(DriverLedgerEntry).where(
+                        DriverLedgerEntry.driver_id == target.driver_id,
+                        DriverLedgerEntry.category == "INCENTIVE_BONUS",
+                        DriverLedgerEntry.reference_id == idempotency_ref,
+                    )
+                )).scalar_one_or_none()
+                target.is_achieved = True
+                if not existing_bonus:
+                    bonus_cents = target.bonus_incentive_cents
+
+                    # 2. Update DriverWallet atomically
+                    wallet_stmt = select(DriverWallet).where(DriverWallet.driver_id == target.driver_id).with_for_update()
+                    wallet = (await self.db.execute(wallet_stmt)).scalar_one_or_none()
+                    if not wallet:
+                        wallet = DriverWallet(driver_id=target.driver_id, balance_cents=0, currency="INR")
+                        self.db.add(wallet)
+                        await self.db.flush()
+
+                    new_balance = wallet.balance_cents + bonus_cents
+                    wallet.balance_cents = new_balance
+                    driver_prof = await self.db.get(DriverProfile, target.driver_id)
+                    if driver_prof:
+                        driver_prof.wallet_balance_cents = new_balance
+
+                    # 3. Create Immutable Ledger Entry with idempotency
+                    ledger = DriverLedgerEntry(
+                        id=str(uuid.uuid4()),
+                        driver_id=target.driver_id,
+                        entry_type="CREDIT",
+                        category="INCENTIVE_BONUS",
+                        amount_cents=bonus_cents,
+                        balance_after_cents=new_balance,
+                        reference_id=idempotency_ref,
+                        description=f"Achieved Daily Target ({completed_trips}/{target.target_trips} trips) on {target_date_str}"
+                    )
+                    self.db.add(ledger)
+                    settled_count += 1
+                    total_credited_cents += bonus_cents
 
             # 4. Ensure next day's target exists
             next_date_str = (datetime.strptime(target_date_str, "%Y-%m-%d") + timedelta(days=1)).strftime("%Y-%m-%d")

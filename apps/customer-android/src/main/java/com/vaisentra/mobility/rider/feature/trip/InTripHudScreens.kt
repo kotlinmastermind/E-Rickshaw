@@ -316,11 +316,8 @@ fun PilotAssignedScreen(onNavigate: (String) -> Unit) {
             )
             if (isDriverAssigned) {
                 NeoButton(
-                    text = "Pilot Arrived →",
-                    onClick = {
-                        RiderRepository.updateActiveRideStatus("ARRIVED")
-                        onNavigate("pilot_arrived")
-                    },
+                    text = "Track Arrival →",
+                    onClick = { onNavigate("pilot_arrived") },
                     modifier = Modifier.weight(1f),
                     backgroundColor = SapphirePrimary
                 )
@@ -890,6 +887,25 @@ fun InTripChatScreen(onNavigate: (String) -> Unit) {
         mutableStateListOf<Pair<String, String>>()
     }
 
+    val rideId = activeRide?.id
+    LaunchedEffect(rideId) {
+        if (!rideId.isNullOrBlank()) {
+            val res = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                RiderRepository.getInTripChatMessages(rideId)
+            }
+            res.getOrNull()?.let { rows ->
+                chatHistory.clear()
+                rows.forEach { msg ->
+                    val sender = msg["sender_role"]?.toString()?.let {
+                        if (it.equals("DRIVER", ignoreCase = true)) (activeRide?.driverName ?: "Pilot") else "You"
+                    } ?: "Message"
+                    val body = msg["message_text"]?.toString() ?: msg["message"]?.toString() ?: ""
+                    if (body.isNotBlank()) chatHistory.add(sender to body)
+                }
+            }
+        }
+    }
+
     val driverLabel = activeRide?.driverName ?: "Pilot"
 
     Column(
@@ -958,12 +974,16 @@ fun InTripChatScreen(onNavigate: (String) -> Unit) {
                     .background(SapphirePrimary)
                     .clickable {
                         if (chatInput.isNotBlank()) {
-                            val msgToSend = chatInput
-                            chatHistory.add(Pair("You", msgToSend))
-                            chatInput = ""
-                            val rideId = RiderRepository.activeRide.value?.id ?: "ride-latest"
-                            kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
-                                RiderRepository.sendInTripChatMessage(rideId, msgToSend)
+                            val currentRideId = RiderRepository.activeRide.value?.id
+                            if (currentRideId.isNullOrBlank()) {
+                                DialogController.showToast("No active trip available for chat.")
+                            } else {
+                                val msgToSend = chatInput
+                                chatHistory.add(Pair("You", msgToSend))
+                                chatInput = ""
+                                kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
+                                    RiderRepository.sendInTripChatMessage(currentRideId, msgToSend)
+                                }
                             }
                         }
                     },

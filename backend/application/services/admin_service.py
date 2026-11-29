@@ -356,24 +356,27 @@ class AdminService:
     async def create_or_update_fare_rule(
         self, admin_id: str, category_id: str, base_fare_cents: int,
         per_km_cents: int, per_minute_cents: int, minimum_fare_cents: int,
-        surge_multiplier: float = 1.0
+        surge_multiplier: float = 1.0, city_code: Optional[str] = None
     ) -> Dict[str, Any]:
-        # Deactivate existing rule
+        # Deactivate existing rule within the same city scope
+        norm_city = city_code.strip().upper() if city_code and city_code.strip() else None
+        city_filter = FareRule.city_code.is_(None) if norm_city is None else (FareRule.city_code == norm_city)
         deact_stmt = (
             update(FareRule)
-            .where(FareRule.category_id == category_id, FareRule.is_active == True)
+            .where(FareRule.category_id == category_id, city_filter, FareRule.is_active == True)
             .values(is_active=False)
         )
         await self.db.execute(deact_stmt)
 
         # Get latest version number
-        stmt = select(func.max(FareRule.version)).where(FareRule.category_id == category_id)
+        stmt = select(func.max(FareRule.version)).where(FareRule.category_id == category_id, city_filter)
         res = await self.db.execute(stmt)
         latest_ver = res.scalar_one() or 0
         new_ver = latest_ver + 1
 
         new_rule = FareRule(
             category_id=category_id,
+            city_code=norm_city,
             version=new_ver,
             base_fare_cents=base_fare_cents,
             per_km_cents=per_km_cents,
@@ -459,7 +462,7 @@ class AdminService:
 
         # Collected payments via Payment records
         collected_res = await self.db.execute(
-            select(func.sum(Payment.amount_cents)).where(Payment.status == "SUCCESS")
+            select(func.sum(Payment.amount_cents)).where(Payment.status.in_(["CAPTURED", "PAID", "SETTLED", "SUCCESS"]))
         )
         collected_cents = collected_res.scalar_one() or 0
 

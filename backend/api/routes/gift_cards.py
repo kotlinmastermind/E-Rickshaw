@@ -10,7 +10,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.infrastructure.database.session import get_db
-from backend.api.deps import get_current_user, require_role
+from backend.api.deps import get_current_user, get_current_admin
 from backend.domain.models import User
 from backend.application.services.gift_card_service import GiftCardService
 
@@ -112,7 +112,7 @@ async def redeem_gift_card(
 
 @router.get("/my")
 async def get_my_gift_cards(
-    filter_type: str = Query("ALL", regex="^(ALL|ACTIVE|REDEEMED|PURCHASED|RECEIVED)$"),
+    filter_type: str = Query("ALL", pattern="^(ALL|ACTIVE|REDEEMED|PURCHASED|RECEIVED)$"),
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db)
 ):
@@ -137,11 +137,11 @@ async def get_gift_card_details(
 
 @router.get("/admin/overview")
 async def admin_get_gift_cards(
-    status_filter: Optional[str] = Query(None, regex="^(ACTIVE|REDEEMED|EXPIRED|CANCELLED)$"),
+    status_filter: Optional[str] = Query(None, pattern="^(ACTIVE|REDEEMED|EXPIRED|CANCELLED)$"),
     search: Optional[str] = None,
     limit: int = Query(50, ge=1, le=200),
     offset: int = Query(0, ge=0),
-    current_user: User = Depends(require_role(["admin", "superadmin"])),
+    current_user: User = Depends(get_current_admin),
     db: AsyncSession = Depends(get_db)
 ):
     """Admin dashboard: summary liabilities, card inventory, and audit search."""
@@ -158,7 +158,7 @@ async def admin_get_gift_cards(
 async def admin_cancel_gift_card(
     gift_card_id: str,
     payload: AdminCancelPayload,
-    current_user: User = Depends(require_role(["admin", "superadmin"])),
+    current_user: User = Depends(get_current_admin),
     db: AsyncSession = Depends(get_db)
 ):
     """Admin action: Cancels an unredeemed gift card with audit logging."""

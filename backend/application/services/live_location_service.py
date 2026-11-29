@@ -116,7 +116,7 @@ class LiveLocationService:
                     ex=LOCATION_TTL_SECONDS,
                 )
 
-                if h3_cell and is_online and not is_busy:
+                if h3_cell and is_online and not is_busy and not is_mock_location:
                     await self._update_h3_cell_membership(driver_id, h3_cell)
                 else:
                     await self._remove_driver_from_h3_index_locked(driver_id)

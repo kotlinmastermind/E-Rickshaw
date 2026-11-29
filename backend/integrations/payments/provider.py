@@ -1,3 +1,4 @@
+import asyncio
 import os
 from abc import ABC, abstractmethod
 from typing import Dict, Any, Optional
@@ -123,7 +124,7 @@ class RazorpayPaymentProvider(PaymentProvider):
         # 1. Try Razorpay official SDK client
         if self._client:
             try:
-                order = self._client.order.create(data=order_payload)
+                order = await asyncio.to_thread(self._client.order.create, data=order_payload)
                 logger.info(f"Razorpay live order created via SDK: {order.get('id')}")
                 return order
             except Exception as e:
@@ -272,7 +273,7 @@ class RazorpayPaymentProvider(PaymentProvider):
 
         if self._client:
             try:
-                return self._client.payment.fetch(payment_id)
+                return await asyncio.to_thread(self._client.payment.fetch, payment_id)
             except Exception as e:
                 logger.warning(f"Razorpay SDK fetch failed, falling back to HTTPX: {e}")
 

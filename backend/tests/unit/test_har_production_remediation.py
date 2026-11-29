@@ -16,14 +16,46 @@ from sqlalchemy import select
 from backend.main import app
 from backend.domain.models import (
     User, DriverProfile, DriverAvailability, DriverLocation, Ride,
-    CustomerProfile, VehicleCategory, FareRule, Payment
+    CustomerProfile, VehicleCategory, FareRule, Payment,
+    Session as UserSession, AdminRole, AdminUserRole,
 )
 from backend.domain.state_machine.ride_state_machine import RideStatus
-from backend.infrastructure.security.crypto import create_jwt_token
+from backend.infrastructure.security.crypto import create_jwt_token, hash_secret
 from backend.application.services.admin_service import AdminService
 from backend.application.services.admin_governance_service import AdminGovernanceService
 from backend.application.services.driver_service import DriverService
 from fastapi import HTTPException
+
+
+async def _create_admin_headers(db_session) -> dict[str, str]:
+    uid = uuid.uuid4().hex[:8]
+    admin_user = User(
+        phone_number=f"+9199{uid}",
+        email=f"fleet_admin_{uid}@erickshaw.in",
+        full_name="Fleet Admin",
+        role="admin",
+        is_active=True,
+        mfa_enabled=True,
+    )
+    db_session.add(admin_user)
+    await db_session.flush()
+
+    sid = str(uuid.uuid4())
+    db_session.add(
+        UserSession(
+            id=sid,
+            user_id=admin_user.id,
+            token_hash=hash_secret(sid),
+            is_revoked=False,
+            mfa_verified=True,
+            expires_at=datetime.now(timezone.utc) + timedelta(hours=1),
+        )
+    )
+    role = AdminRole(name=f"fleet_super_{uid}", is_superuser=True)
+    db_session.add(role)
+    await db_session.flush()
+    db_session.add(AdminUserRole(user_id=admin_user.id, role_id=role.id))
+    return {"Authorization": f"Bearer {create_jwt_token(user_id=admin_user.id, role='admin', session_id=sid)}"}
 
 
 @pytest.mark.asyncio
@@ -68,10 +100,13 @@ async def test_fleet_map_returns_real_database_records_when_present(db_session):
         recorded_at=now
     )
     db_session.add(loc)
+    admin_headers = await _create_admin_headers(db_session)
     await db_session.commit()
 
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
-        resp = await client.get("/api/v1/location/admin/fleet-map")
+        unauth_resp = await client.get("/api/v1/location/admin/fleet-map")
+        assert unauth_resp.status_code == 401
+        resp = await client.get("/api/v1/location/admin/fleet-map", headers=admin_headers)
         assert resp.status_code == 200
         data = resp.json()
         assert data["is_live"] is True
@@ -83,7 +118,7 @@ async def test_fleet_map_returns_real_database_records_when_present(db_session):
 
         driver_record = next(p for p in data["fleet"] if p["id"] == prof.id)
         assert driver_record["driver"] == "Chander Prakash"
-        assert driver_record["plate"] == f"DL-REAL-{uid}"
+        assert driver_record["plate"] is None
         assert driver_record["lat"] == 28.6250
         assert driver_record["lng"] == 77.2180
         assert driver_record["is_synthetic"] is False
@@ -131,10 +166,13 @@ async def test_fleet_map_marks_stale_locations_correctly(db_session):
         recorded_at=old_time
     )
     db_session.add(loc)
+    admin_headers = await _create_admin_headers(db_session)
     await db_session.commit()
 
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
-        resp = await client.get("/api/v1/location/admin/fleet-map")
+        unauth_resp = await client.get("/api/v1/location/admin/fleet-map")
+        assert unauth_resp.status_code == 401
+        resp = await client.get("/api/v1/location/admin/fleet-map", headers=admin_headers)
         assert resp.status_code == 200
         data = resp.json()
         driver_record = next(p for p in data["fleet"] if p["id"] == prof.id)

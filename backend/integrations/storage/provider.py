@@ -366,6 +366,17 @@ class SupabaseCloudStorageProvider(StorageProvider):
         self.inspection_bucket = "driver-vehicle-inspections"
         self.audio_bucket = "ride-audio-recordings"
 
+    def _auth_headers(self, content_type: Optional[str] = None, extra: Optional[Dict[str, str]] = None) -> Dict[str, str]:
+        headers: Dict[str, str] = {"apikey": str(self.supabase_key)}
+        # Supabase sb_secret_* keys are API keys, not JWTs. Sending them as Bearer raises Invalid JWT.
+        if not str(self.supabase_key).startswith("sb_secret_"):
+            headers["Authorization"] = f"Bearer {self.supabase_key}"
+        if content_type:
+            headers["Content-Type"] = content_type
+        if extra:
+            headers.update(extra)
+        return headers
+
     async def save_driver_document(self, driver_id: str, document_type: str, file: UploadFile) -> Tuple[str, str, int, str]:
         # Perform local validation & save first
         local_path, detected_mime, file_size, sha256_hash = await self.fallback.save_driver_document(driver_id, document_type, file)
@@ -381,12 +392,7 @@ class SupabaseCloudStorageProvider(StorageProvider):
                 with open(local_path, "rb") as f:
                     file_bytes = f.read()
                     
-                headers = {
-                    "apikey": self.supabase_key,
-                    "Authorization": f"Bearer {self.supabase_key}",
-                    "Content-Type": detected_mime,
-                    "x-upsert": "true"
-                }
+                headers = self._auth_headers(content_type=detected_mime, extra={"x-upsert": "true"})
                 async with httpx.AsyncClient() as client:
                     resp = await client.post(upload_url, content=file_bytes, headers=headers, timeout=12.0)
                     if resp.status_code in [200, 201]:
@@ -406,11 +412,7 @@ class SupabaseCloudStorageProvider(StorageProvider):
                 try:
                     import httpx
                     sign_url = f"{self.supabase_url.rstrip('/')}/storage/v1/object/sign/{self.bucket}/{clean_path}"
-                    headers = {
-                        "apikey": self.supabase_key,
-                        "Authorization": f"Bearer {self.supabase_key}",
-                        "Content-Type": "application/json"
-                    }
+                    headers = self._auth_headers(content_type="application/json")
                     async with httpx.AsyncClient() as client:
                         resp = await client.post(sign_url, json={"expiresIn": expires_in_seconds}, headers=headers, timeout=10.0)
                         if resp.status_code == 200:
@@ -429,10 +431,7 @@ class SupabaseCloudStorageProvider(StorageProvider):
                 try:
                     import httpx
                     download_url = f"{self.supabase_url.rstrip('/')}/storage/v1/object/authenticated/{self.bucket}/{clean_path}"
-                    headers = {
-                        "apikey": self.supabase_key,
-                        "Authorization": f"Bearer {self.supabase_key}"
-                    }
+                    headers = self._auth_headers()
                     async with httpx.AsyncClient() as client:
                         resp = await client.get(download_url, headers=headers, timeout=12.0)
                         if resp.status_code == 200 and resp.content:
@@ -456,12 +455,7 @@ class SupabaseCloudStorageProvider(StorageProvider):
                 with open(local_path, "rb") as f:
                     file_bytes = f.read()
 
-                headers = {
-                    "apikey": self.supabase_key,
-                    "Authorization": f"Bearer {self.supabase_key}",
-                    "Content-Type": detected_mime,
-                    "x-upsert": "true"
-                }
+                headers = self._auth_headers(content_type=detected_mime, extra={"x-upsert": "true"})
                 async with httpx.AsyncClient() as client:
                     resp = await client.post(upload_url, content=file_bytes, headers=headers, timeout=15.0)
                     if resp.status_code in [200, 201]:
@@ -479,11 +473,7 @@ class SupabaseCloudStorageProvider(StorageProvider):
                 try:
                     import httpx
                     sign_url = f"{self.supabase_url.rstrip('/')}/storage/v1/object/sign/{self.inspection_bucket}/{clean_path}"
-                    headers = {
-                        "apikey": self.supabase_key,
-                        "Authorization": f"Bearer {self.supabase_key}",
-                        "Content-Type": "application/json"
-                    }
+                    headers = self._auth_headers(content_type="application/json")
                     async with httpx.AsyncClient() as client:
                         resp = await client.post(sign_url, json={"expiresIn": expires_in_seconds}, headers=headers, timeout=10.0)
                         if resp.status_code == 200:
@@ -502,10 +492,7 @@ class SupabaseCloudStorageProvider(StorageProvider):
                 try:
                     import httpx
                     download_url = f"{self.supabase_url.rstrip('/')}/storage/v1/object/authenticated/{self.inspection_bucket}/{clean_path}"
-                    headers = {
-                        "apikey": self.supabase_key,
-                        "Authorization": f"Bearer {self.supabase_key}"
-                    }
+                    headers = self._auth_headers()
                     async with httpx.AsyncClient() as client:
                         resp = await client.get(download_url, headers=headers, timeout=15.0)
                         if resp.status_code == 200 and resp.content:
@@ -521,12 +508,7 @@ class SupabaseCloudStorageProvider(StorageProvider):
                 import httpx
                 remote_object_name = f"{ride_id}/{session_id}/segment_{segment_sequence:04d}.enc"
                 upload_url = f"{self.supabase_url.rstrip('/')}/storage/v1/object/{self.audio_bucket}/{remote_object_name}"
-                headers = {
-                    "apikey": self.supabase_key,
-                    "Authorization": f"Bearer {self.supabase_key}",
-                    "Content-Type": "application/octet-stream",
-                    "x-upsert": "true"
-                }
+                headers = self._auth_headers(content_type="application/octet-stream", extra={"x-upsert": "true"})
                 async with httpx.AsyncClient() as client:
                     resp = await client.post(upload_url, content=encrypted_bytes, headers=headers, timeout=15.0)
                     if resp.status_code in [200, 201]:
@@ -543,11 +525,7 @@ class SupabaseCloudStorageProvider(StorageProvider):
                 try:
                     import httpx
                     sign_url = f"{self.supabase_url.rstrip('/')}/storage/v1/object/sign/{self.audio_bucket}/{clean_path}"
-                    headers = {
-                        "apikey": self.supabase_key,
-                        "Authorization": f"Bearer {self.supabase_key}",
-                        "Content-Type": "application/json"
-                    }
+                    headers = self._auth_headers(content_type="application/json")
                     async with httpx.AsyncClient() as client:
                         resp = await client.post(sign_url, json={"expiresIn": expires_in_seconds}, headers=headers, timeout=10.0)
                         if resp.status_code == 200:
@@ -566,10 +544,7 @@ class SupabaseCloudStorageProvider(StorageProvider):
                 try:
                     import httpx
                     download_url = f"{self.supabase_url.rstrip('/')}/storage/v1/object/authenticated/{self.audio_bucket}/{clean_path}"
-                    headers = {
-                        "apikey": self.supabase_key,
-                        "Authorization": f"Bearer {self.supabase_key}"
-                    }
+                    headers = self._auth_headers()
                     async with httpx.AsyncClient() as client:
                         resp = await client.get(download_url, headers=headers, timeout=15.0)
                         if resp.status_code == 200 and resp.content:
@@ -585,10 +560,7 @@ class SupabaseCloudStorageProvider(StorageProvider):
                 try:
                     import httpx
                     delete_url = f"{self.supabase_url.rstrip('/')}/storage/v1/object/{self.audio_bucket}/{clean_path}"
-                    headers = {
-                        "apikey": self.supabase_key,
-                        "Authorization": f"Bearer {self.supabase_key}"
-                    }
+                    headers = self._auth_headers()
                     async with httpx.AsyncClient() as client:
                         resp = await client.delete(delete_url, headers=headers, timeout=10.0)
                         if resp.status_code in [200, 204]:

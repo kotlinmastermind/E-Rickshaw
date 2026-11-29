@@ -10,10 +10,35 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from fastapi import HTTPException, status
 
 from backend.domain.models import (
-    SupportTicket, SupportMessage, RideChat, RideChatMessage, Ride, User
+    SupportTicket, SupportMessage, RideChat, RideChatMessage, Ride, User,
+    CustomerProfile, DriverProfile
 )
 
 class SupportChatService:
+    @staticmethod
+    async def _ensure_ride_participant(session: AsyncSession, ride: Ride, user_id: str) -> None:
+        user = await session.get(User, user_id)
+        if user and (user.role or "").strip().lower() in ("admin", "superadmin", "super administrator"):
+            return
+        allowed_user_ids = set()
+        if ride.customer_id:
+            cust = await session.get(CustomerProfile, ride.customer_id)
+            if cust and cust.user_id:
+                allowed_user_ids.add(cust.user_id)
+            else:
+                allowed_user_ids.add(ride.customer_id)
+        if ride.assigned_driver_id:
+            drv = await session.get(DriverProfile, ride.assigned_driver_id)
+            if drv and drv.user_id:
+                allowed_user_ids.add(drv.user_id)
+            else:
+                allowed_user_ids.add(ride.assigned_driver_id)
+        if user_id not in allowed_user_ids:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Access denied: You are not a participant in this ride.",
+            )
+
     # ---------------- SUPPORT TICKETS ----------------
     @staticmethod
     async def create_ticket(
@@ -29,6 +54,7 @@ class SupportChatService:
             ride = await session.get(Ride, ride_id)
             if not ride:
                 raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Associated ride not found")
+            await SupportChatService._ensure_ride_participant(session, ride, user_id)
 
         ticket_number = f"TCK-{datetime.now(timezone.utc).strftime('%Y%m%d')}-{uuid.uuid4().hex[:6].upper()}"
 
@@ -193,6 +219,7 @@ class SupportChatService:
         ride = await session.get(Ride, ride_id)
         if not ride:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Ride not found")
+        await SupportChatService._ensure_ride_participant(session, ride, sender_user_id)
 
         chat = await SupportChatService.get_or_create_ride_chat(session, ride_id)
         msg = RideChatMessage(
@@ -216,6 +243,7 @@ class SupportChatService:
         ride = await session.get(Ride, ride_id)
         if not ride:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Ride not found")
+        await SupportChatService._ensure_ride_participant(session, ride, current_user_id)
 
         chat = await SupportChatService.get_or_create_ride_chat(session, ride_id)
         stmt = (

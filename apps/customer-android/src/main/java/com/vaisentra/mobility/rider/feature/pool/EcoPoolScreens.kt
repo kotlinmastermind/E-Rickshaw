@@ -61,11 +61,11 @@ fun EcoPoolBookingScreen(onNavigate: (String) -> Unit) {
     }
 
     val estimate = poolEstimate
-    val soloFare = estimate?.soloFareRupees ?: 90.0
-    val totalSharedFare = estimate?.sharedFareRupees ?: (soloFare * 0.70 * seats)
-    val totalSavings = estimate?.savingsRupees ?: ((soloFare * seats) - totalSharedFare)
-    val detourKm = estimate?.distanceKm ?: 2.5
-    val durationMin = estimate?.estimatedDurationMinutes?.toInt() ?: 12
+    val soloFare = estimate?.soloFareRupees ?: 0.0
+    val totalSharedFare = estimate?.sharedFareRupees ?: 0.0
+    val totalSavings = estimate?.savingsRupees ?: 0.0
+    val detourKm = estimate?.distanceKm ?: 0.0
+    val durationMin = estimate?.estimatedDurationMinutes?.toInt() ?: 0
 
     Column(
         modifier = Modifier
@@ -197,10 +197,16 @@ fun EcoPoolBookingScreen(onNavigate: (String) -> Unit) {
             onClick = {
                 val pAddr = bookingDraft.pickupAddress.ifBlank { "Pickup Point" }
                 val dAddr = bookingDraft.destinationAddress.ifBlank { "Destination Point" }
+                val currentEstimateId = estimate?.estimateId
+                if (currentEstimateId.isNullOrBlank()) {
+                    DialogController.showToast("Loading pool fare estimate. Please wait.")
+                    return@NeoButton
+                }
                 scope.launch {
                     val res = RiderRepository.bookSharedPool(
                         PoolBookingRequest(
                             categoryId = categoryId,
+                            estimateId = currentEstimateId,
                             pickupAddress = pAddr,
                             destinationAddress = dAddr,
                             pickupLatitude = bookingDraft.pickupLat,
@@ -299,11 +305,16 @@ fun EcoPoolChatScreen(onNavigate: (String) -> Unit) {
                     .background(SapphirePrimary)
                     .clickable {
                         if (inputMessage.isNotBlank()) {
-                            val text = inputMessage
-                            messages.add(Triple("You", text, "Just now"))
-                            inputMessage = ""
-                            kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
-                                RiderRepository.sendPoolChatMessage("trip-eco-1", text)
+                            val activePoolTripId = RiderRepository.activePoolTripId.value
+                            if (activePoolTripId.isNullOrBlank()) {
+                                DialogController.showToast("Book or join an active pool trip before sending messages.")
+                            } else {
+                                val text = inputMessage
+                                messages.add(Triple("You", text, "Just now"))
+                                inputMessage = ""
+                                kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
+                                    RiderRepository.sendPoolChatMessage(activePoolTripId, text)
+                                }
                             }
                         }
                     },

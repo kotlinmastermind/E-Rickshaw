@@ -279,8 +279,13 @@ async def test_end_to_end_ride_lifecycle_and_trip_breadcrumbs(db_session, monkey
         )
         assert finish_resp.status_code == 200
 
-        # 7. Verify Historical Trip Breadcrumb endpoint returns real persisted breadcrumbs
-        history_resp = await client.get(f"/api/v1/location/trip-history/{ride_id}")
+        # 7. Verify Historical Trip Breadcrumb endpoint requires auth and returns real persisted breadcrumbs
+        unauth_history_resp = await client.get(f"/api/v1/location/trip-history/{ride_id}")
+        assert unauth_history_resp.status_code == 401
+        history_resp = await client.get(
+            f"/api/v1/location/trip-history/{ride_id}",
+            headers={"Authorization": f"Bearer {cust_token}"},
+        )
         assert history_resp.status_code == 200
         hist_data = history_resp.json()
         assert hist_data["ride_id"] == ride_id

@@ -21,6 +21,29 @@ object DriverWebSocketClient {
     private var dispatchWebSocket: WebSocket? = null
     private var rideTrackingWebSocket: WebSocket? = null
     private var activeTrackingRideId: String? = null
+    private var dispatchReconnectAttempt: Int = 0
+    @Volatile
+    private var isManualShutdown: Boolean = false
+    private val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
+
+    private fun handleSessionRevoked() {
+        isManualShutdown = true
+        mainHandler.removeCallbacksAndMessages(null)
+        disconnectAll()
+        DriverNetworkClient.clearAuthToken()
+        mainHandler.post { DriverNetworkClient.onAuthExpired?.invoke() }
+    }
+
+    private fun scheduleDispatchReconnect() {
+        if (isManualShutdown || DriverNetworkClient.authToken.isNullOrBlank()) return
+        val delayMs = (1500L shl dispatchReconnectAttempt.coerceAtMost(4)).coerceAtMost(24_000L)
+        dispatchReconnectAttempt++
+        mainHandler.postDelayed({
+            if (!isManualShutdown && dispatchWebSocket == null && !DriverNetworkClient.authToken.isNullOrBlank()) {
+                connectDispatchChannel()
+            }
+        }, delayMs)
+    }
 
     private val client: OkHttpClient by lazy {
         OkHttpClient.Builder()
@@ -45,6 +68,7 @@ object DriverWebSocketClient {
             return
         }
         if (dispatchWebSocket != null) return
+        isManualShutdown = false
 
         val targetUrl = "${buildWsBaseUrl()}/api/v1/ws/driver/dispatch"
         val request = Request.Builder()
@@ -55,6 +79,7 @@ object DriverWebSocketClient {
         Log.i(TAG, "Connecting Driver Dispatch WebSocket: $targetUrl")
         dispatchWebSocket = client.newWebSocket(request, object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
+                dispatchReconnectAttempt = 0
                 Log.i(TAG, "Driver Dispatch WebSocket connected.")
             }
 
@@ -68,7 +93,7 @@ object DriverWebSocketClient {
                     when {
                         eventType == "SESSION_REVOKED" -> {
                             Log.w(TAG, "Dispatch WebSocket session revoked by backend.")
-                            disconnectAll()
+                            handleSessionRevoked()
                         }
                         eventType == "DISPATCH_OFFER" -> {
                             val rideId = json.optString("ride_id", "")
@@ -140,6 +165,7 @@ object DriverWebSocketClient {
                 Log.i(TAG, "Driver Dispatch WebSocket closed: $code $reason")
                 if (this@DriverWebSocketClient.dispatchWebSocket === webSocket) {
                     this@DriverWebSocketClient.dispatchWebSocket = null
+                    if (code != 1000 && code != 1008) scheduleDispatchReconnect()
                 }
             }
 
@@ -147,6 +173,7 @@ object DriverWebSocketClient {
                 Log.w(TAG, "Driver Dispatch WebSocket failure (${response?.code}): ${t.message}")
                 if (this@DriverWebSocketClient.dispatchWebSocket === webSocket) {
                     this@DriverWebSocketClient.dispatchWebSocket = null
+                    if (response?.code != 401 && response?.code != 403) scheduleDispatchReconnect()
                 }
             }
         })
@@ -192,7 +219,7 @@ object DriverWebSocketClient {
                         .uppercase()
                     if (event == "SESSION_REVOKED") {
                         Log.w(TAG, "Ride tracking session revoked by backend.")
-                        disconnectAll()
+                        handleSessionRevoked()
                         return
                     }
 

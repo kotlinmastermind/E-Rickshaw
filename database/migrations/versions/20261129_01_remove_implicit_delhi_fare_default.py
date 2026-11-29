@@ -15,6 +15,8 @@ depends_on = None
 
 def upgrade() -> None:
     bind = op.get_bind()
+    if bind.dialect.name == "sqlite":
+        return
     if "fare_rules" not in sa.inspect(bind).get_table_names():
         return
 

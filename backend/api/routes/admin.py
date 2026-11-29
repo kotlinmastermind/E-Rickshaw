@@ -31,68 +31,6 @@ async def get_admin_actor(
     return user
 
 
-
-# REPLACE lines 31-79 in backend/api/routes/admin.py with the following secure handler:
-
-class AdminLoginRequest(BaseModel):
-    email: str
-    password: str
-
-@router.post("/session/login")
-async def admin_secure_login(
-    payload: AdminLoginRequest,
-    db: AsyncSession = Depends(get_db)
-):
-    """
-    Secure Administrator Authentication. Requires valid bcrypt password verification.
-    Anonymous token minting is strictly removed.
-    """
-    from backend.infrastructure.security.crypto import verify_password
-    
-    stmt = select(User).where(
-        User.email == payload.email.strip().lower(),
-        User.role.in_(["admin", "superadmin", "super administrator"]),
-        User.is_active == True
-    )
-    res = await db.execute(stmt)
-    admin_user = res.scalar_one_or_none()
-    
-    if not admin_user or not verify_password(payload.password, admin_user.hashed_password or ""):
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Invalid administrative credentials."
-        )
-
-    session_id = str(uuid.uuid4())
-    active_sess = Session(
-        id=session_id,
-        user_id=admin_user.id,
-        token_hash=hash_secret(session_id),
-        is_revoked=False,
-        expires_at=datetime.now(timezone.utc) + timedelta(hours=12),
-        created_at=datetime.now(timezone.utc)
-    )
-    db.add(active_sess)
-    await db.commit()
-
-    token = create_jwt_token(
-        user_id=admin_user.id,
-        role=admin_user.role,
-        session_id=session_id,
-        token_type="access",
-        expires_delta=timedelta(hours=12)
-    )
-
-    return {
-        "access_token": token,
-        "token_type": "bearer",
-        "expires_in_hours": 12,
-        "admin": {
-            "id": admin_user.id,
-            "email": admin_user.email,
-            "role": admin_user.role
-        }
-    }
 @router.get("/live-feed")
 async def get_live_mobility_feed(
     admin: User = Depends(get_admin_actor),
@@ -707,9 +645,16 @@ async def download_driver_document(
     admin: User = Depends(get_current_admin),
     db: AsyncSession = Depends(get_db)
 ):
-    from fastapi.responses import FileResponse
-    path, mime_type, filename = await AdminGovernanceService(db).driver_document_path(document_id)
-    return FileResponse(path=path, media_type=mime_type, filename=filename)
+    from fastapi.responses import Response
+    content, mime_type, filename = await AdminGovernanceService(db).driver_document_content(document_id)
+    return Response(
+        content=content,
+        media_type=mime_type,
+        headers={
+            "Content-Disposition": f'attachment; filename="{filename}"',
+            "X-Content-Type-Options": "nosniff",
+        },
+    )
 
 @router.put("/driver-documents/{document_id}/review")
 async def review_driver_document_legacy(

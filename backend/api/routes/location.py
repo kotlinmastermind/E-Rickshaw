@@ -9,8 +9,8 @@ from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.integrations.maps.provider import get_maps_provider
-from backend.api.deps import get_current_user
-from backend.domain.models import User
+from backend.api.deps import get_current_user, get_current_driver, get_current_admin
+from backend.domain.models import User, Ride, CustomerProfile, DriverProfile
 from backend.application.services.location_ops_service import LocationOpsService
 from backend.infrastructure.database.session import get_db
 
@@ -254,9 +254,27 @@ class RoadRestrictionCreatePayload(BaseModel):
     radius_meters: float = Field(500.0, ge=10, le=50000)
 
 
+async def _ensure_ride_telemetry_access(db: AsyncSession, ride_id: str, current_user: User) -> Ride:
+    from sqlalchemy import select
+    ride = await db.get(Ride, ride_id)
+    if not ride:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Ride not found.")
+    role = (current_user.role or "").strip().lower()
+    if role in ("admin", "superadmin", "super administrator"):
+        return ride
+    cust = (await db.execute(select(CustomerProfile).where(CustomerProfile.user_id == current_user.id))).scalar_one_or_none()
+    if cust and ride.customer_id == cust.id:
+        return ride
+    drv = (await db.execute(select(DriverProfile).where(DriverProfile.user_id == current_user.id))).scalar_one_or_none()
+    if drv and ride.assigned_driver_id == drv.id:
+        return ride
+    raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied to this ride's telemetry.")
+
+
 @router.post("/road-restrictions")
 async def create_road_restriction(
     payload: RoadRestrictionCreatePayload,
+    admin: User = Depends(get_current_admin),
     db: AsyncSession = Depends(get_db)
 ):
     from backend.domain.models import RoadRestriction
@@ -283,6 +301,7 @@ async def create_road_restriction(
 @router.delete("/road-restrictions/{restriction_id}")
 async def delete_road_restriction(
     restriction_id: str,
+    admin: User = Depends(get_current_admin),
     db: AsyncSession = Depends(get_db)
 ):
     from sqlalchemy import select
@@ -598,7 +617,7 @@ class DriverTelemetryPayload(BaseModel):
 @router.post("/driver-telemetry")
 async def ingest_driver_telemetry(
     payload: DriverTelemetryPayload,
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_current_driver),
     db: AsyncSession = Depends(get_db)
 ):
     """
@@ -606,7 +625,6 @@ async def ingest_driver_telemetry(
     evaluates geofences, and appends to ride_location_history if in active ride.
     """
     from sqlalchemy import select
-    from backend.domain.models import DriverProfile
     from backend.application.services.mapbox_modular_services import (
         DriverLocationService, LiveRideTrackingService, GeofenceService, RouteDeviationService
     )
@@ -615,10 +633,18 @@ async def ingest_driver_telemetry(
     res = await db.execute(stmt)
     driver = res.scalar_one_or_none()
     if not driver:
-        # Fallback to driver profile ID if user is already pilot profile
-        driver_id = current_user.id
-    else:
-        driver_id = driver.id
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Driver profile not found.")
+    driver_id = driver.id
+
+    if payload.ride_id:
+        ride = await db.get(Ride, payload.ride_id)
+        if not ride:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Ride not found.")
+        if ride.assigned_driver_id != driver_id:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Access denied: You are not the assigned driver for this ride.",
+            )
 
     loc = await DriverLocationService.record_driver_location(
         db=db,
@@ -708,6 +734,7 @@ async def get_live_ride_map(
     Authoritative live ride tracking endpoint returning driver position,
     remaining distance, ETA, route polyline, and stale location detector.
     """
+    await _ensure_ride_telemetry_access(db, ride_id, current_user)
     from backend.application.services.mapbox_modular_services import LiveRideTrackingService
     telemetry = await LiveRideTrackingService.get_latest_ride_telemetry(db, ride_id)
     if not telemetry:
@@ -718,25 +745,18 @@ async def get_live_ride_map(
 @router.get("/trip-history/{ride_id}")
 async def get_trip_history_breadcrumbs(
     ride_id: str,
+    current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db)
 ):
     """Returns historical breadcrumb sequence for completed trip playback."""
+    ride = await _ensure_ride_telemetry_access(db, ride_id, current_user)
     from backend.application.services.mapbox_modular_services import TripHistoryService
-    from backend.domain.models import Ride
-    from sqlalchemy import select
     import logging
     _log = logging.getLogger("backend.routes.location")
     try:
         crumbs = await TripHistoryService.get_trip_breadcrumbs(db, ride_id)
     except Exception:
         crumbs = []
-
-    ride = None
-    try:
-        ride_res = await db.execute(select(Ride).where(Ride.id == ride_id))
-        ride = ride_res.scalar_one_or_none()
-    except Exception as e:
-        _log.warning(f"Error fetching ride in get_trip_history_breadcrumbs: {e}", exc_info=True)
 
     if crumbs:
         last_distance = crumbs[-1].get("distance_km", 0.0)
@@ -769,26 +789,35 @@ async def get_trip_history_breadcrumbs(
 
 @router.get("/admin/fleet-map")
 async def get_admin_fleet_map(
+    admin: User = Depends(get_current_admin),
     db: AsyncSession = Depends(get_db)
 ):
     """Admin live fleet radar returning real-time pilot locations and status."""
-    from sqlalchemy import select, desc
-    from backend.domain.models import DriverProfile, DriverAvailability, DriverLocation, User
+    from sqlalchemy import select, desc, and_
+    from backend.domain.models import DriverProfile, DriverAvailability, DriverLocation, User, DriverVehicleAssignment, Vehicle
 
     fleet = {}
     now = datetime.now(timezone.utc)
     try:
         stmt = (
-            select(DriverProfile, DriverAvailability, DriverLocation, User)
+            select(DriverProfile, DriverAvailability, DriverLocation, User, Vehicle)
             .outerjoin(User, User.id == DriverProfile.user_id)
             .outerjoin(DriverAvailability, DriverAvailability.driver_id == DriverProfile.id)
             .outerjoin(DriverLocation, DriverLocation.driver_id == DriverProfile.id)
+            .outerjoin(
+                DriverVehicleAssignment,
+                and_(
+                    DriverVehicleAssignment.driver_id == DriverProfile.id,
+                    DriverVehicleAssignment.is_active.is_(True),
+                ),
+            )
+            .outerjoin(Vehicle, Vehicle.id == DriverVehicleAssignment.vehicle_id)
             .order_by(desc(DriverLocation.recorded_at))
         )
         res = await db.execute(stmt)
         rows = res.all()
 
-        for prof, avail, loc, user in rows:
+        for prof, avail, loc, user, vehicle in rows:
             if prof.id not in fleet and loc:
                 is_online = bool(avail.is_online) if avail else False
                 is_busy = bool(avail.is_busy) if avail else False
@@ -806,16 +835,17 @@ async def get_admin_fleet_map(
                     mapped_status = "available"
 
                 driver_name = (user.full_name if user and user.full_name else None) or prof.security_badge_id or "Pilot"
+                vehicle_model = " ".join(part for part in (vehicle.make, vehicle.model) if part) if vehicle else None
                 fleet[prof.id] = {
                     "id": prof.id,
                     "driver": driver_name,
-                    "plate": prof.license_number or "DL-9988",
-                    "model": "RideGo E-Rickshaw EV",
+                    "plate": vehicle.license_plate if vehicle else None,
+                    "model": vehicle_model,
                     "lat": loc.latitude,
                     "lng": loc.longitude,
                     "speed": loc.speed if loc.speed is not None else None,
                     "heading": loc.heading if loc.heading is not None else 0.0,
-                    "battery": 88,
+                    "battery": None,
                     "status": mapped_status,
                     "is_online": is_online,
                     "is_stale": is_stale,
@@ -849,6 +879,7 @@ async def get_admin_fleet_map(
 class GeofencePolygonPayload(BaseModel):
     name: str = Field(..., min_length=2, max_length=128)
     zone_type: str = Field("Operational Zone")
+    city_code: Optional[str] = Field(None, min_length=2, max_length=16)
     color: Optional[str] = "#d4af37"
     surge_multiplier: Optional[float] = 1.0
     coordinates: List[List[float]]
@@ -856,69 +887,74 @@ class GeofencePolygonPayload(BaseModel):
 
 @router.get("/geofences")
 async def list_geofences_location(db: AsyncSession = Depends(get_db)):
-    """Returns all operational, surge, and restricted geofences."""
-    default_geofences = [
-        {
-            "id": "zone_cp_surge",
-            "name": "Connaught Place Commercial Core (High Surge)",
-            "zone_type": "Surge Zone (+1.5x)",
-            "color": "#d4af37",
-            "surge_multiplier": 1.5,
-            "coordinates": [
-                [77.2150, 28.6360],
-                [77.2240, 28.6360],
-                [77.2240, 28.6280],
-                [77.2150, 28.6280],
-                [77.2150, 28.6360]
-            ]
-        },
-        {
-            "id": "zone_ndls_transit",
-            "name": "NDLS Railway Station Transit Hub",
-            "zone_type": "High Demand (+2.0x)",
-            "color": "#3b82f6",
-            "surge_multiplier": 2.0,
-            "coordinates": [
-                [77.2170, 28.6450],
-                [77.2260, 28.6450],
-                [77.2260, 28.6390],
-                [77.2170, 28.6390],
-                [77.2170, 28.6450]
-            ]
-        },
-        {
-            "id": "zone_old_delhi_heritage",
-            "name": "Old Delhi Heritage Zone (Geo-Restricted)",
-            "zone_type": "Restricted Slow Speed",
-            "color": "#ef4444",
-            "surge_multiplier": 1.0,
-            "coordinates": [
-                [77.2250, 28.6560],
-                [77.2380, 28.6560],
-                [77.2380, 28.6460],
-                [77.2250, 28.6460],
-                [77.2250, 28.6560]
-            ]
-        }
-    ]
-    return {"geofences": default_geofences, "count": len(default_geofences)}
+    """Returns persisted active operational, surge, and restricted geofences from the database."""
+    from sqlalchemy import select
+    from backend.domain.models import GeofenceZone
+    import json
+
+    rows = (
+        await db.execute(
+            select(GeofenceZone).where(GeofenceZone.is_active.is_(True)).order_by(GeofenceZone.created_at.desc())
+        )
+    ).scalars().all()
+    geofences = []
+    for z in rows:
+        try:
+            coords_raw = json.loads(z.coordinates_json or "[]")
+        except (TypeError, ValueError):
+            coords_raw = []
+        geofences.append({
+            "id": z.id,
+            "name": z.name,
+            "zone_type": z.zone_type,
+            "city_code": z.city_code,
+            "surge_multiplier": z.surge_multiplier,
+            "is_active": z.is_active,
+            "coordinates": coords_raw,
+            "created_at": z.created_at.isoformat() if z.created_at else None,
+        })
+    return {"geofences": geofences, "count": len(geofences)}
 
 
 @router.post("/geofences")
 async def create_geofence_location(
     payload: GeofencePolygonPayload,
+    admin: User = Depends(get_current_admin),
     db: AsyncSession = Depends(get_db)
 ):
-    """Creates a new polygon geofence zone for surge or operational tracking."""
+    """Creates and persists a new polygon geofence zone for surge or operational tracking."""
+    from backend.application.services.admin_advanced_service import AdminAdvancedService
+
+    if len(payload.coordinates) < 3:
+        raise HTTPException(status_code=400, detail="Geofence must contain at least 3 coordinates.")
+    formatted_coords = [
+        {"lat": float(pt[1]), "lng": float(pt[0])} if isinstance(pt, (list, tuple)) and len(pt) >= 2 else pt
+        for pt in payload.coordinates
+    ]
+    city_code = (payload.city_code or "").strip().upper()
+    if not city_code:
+        raise HTTPException(status_code=400, detail="city_code is required for geofence creation.")
+
+    zone = await AdminAdvancedService.create_geofence(
+        session=db,
+        name=payload.name.strip(),
+        zone_type=payload.zone_type.strip(),
+        coordinates=formatted_coords,
+        surge_multiplier=float(payload.surge_multiplier or 1.0),
+        city_code=city_code,
+    )
+    await db.commit()
+    await db.refresh(zone)
     return {
         "status": "CREATED",
-        "id": f"zone_{int(datetime.now(timezone.utc).timestamp())}",
-        "name": payload.name,
-        "zone_type": payload.zone_type,
+        "id": zone.id,
+        "name": zone.name,
+        "zone_type": zone.zone_type,
+        "city_code": zone.city_code,
         "color": payload.color,
-        "surge_multiplier": payload.surge_multiplier,
+        "surge_multiplier": zone.surge_multiplier,
         "coordinates": payload.coordinates,
-        "created_at": datetime.now(timezone.utc).isoformat()
+        "created_at": zone.created_at.isoformat() if zone.created_at else datetime.now(timezone.utc).isoformat()
     }
 
 

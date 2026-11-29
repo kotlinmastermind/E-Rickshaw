@@ -21,6 +21,7 @@ from backend.domain.models import (
 )
 from backend.application.services.wallet_service import WalletService
 from backend.application.services.payment_service import transition_payment_status
+from backend.infrastructure.security.crypto import verify_otp_constant_time
 from backend.integrations.payments.provider import get_payment_provider
 
 
@@ -437,7 +438,7 @@ class GiftCardService:
         if not card:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Invalid or non-existent Gift Card code.")
 
-        if pin and card.pin and pin.strip() != card.pin:
+        if card.pin and (not pin or not verify_otp_constant_time(pin.strip(), card.pin)):
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Incorrect 4-digit security PIN.")
 
         now = datetime.now(timezone.utc)
@@ -488,7 +489,7 @@ class GiftCardService:
         if not card:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Invalid or non-existent Gift Card code.")
 
-        if pin and card.pin and pin.strip() != card.pin:
+        if card.pin and (not pin or not verify_otp_constant_time(pin.strip(), card.pin)):
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Incorrect 4-digit security PIN.")
 
         if not card.is_active or card.status in ("REDEEMED", "CANCELLED"):

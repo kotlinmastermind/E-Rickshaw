@@ -57,6 +57,9 @@ object DriverVoiceNavigationEngine : TextToSpeech.OnInitListener {
 
     private var destinationLat: Double = 0.0
     private var destinationLng: Double = 0.0
+    private var prevUpdateLat: Double = Double.NaN
+    private var prevUpdateLng: Double = Double.NaN
+    private var stepDistanceTraveledMeters: Double = 0.0
 
     // Voice announcement threshold gates to avoid repeating prompts
     private var announced300m = false
@@ -176,8 +179,18 @@ object DriverVoiceNavigationEngine : TextToSpeech.OnInitListener {
         if (idx >= steps.size) return
         val currentStep = steps[idx]
 
-        // Proximity calculation for current maneuver
-        val remainingInStep = (currentStep.distanceMeters - 10).toInt().coerceAtLeast(15)
+        // Track actual distance traveled along current step using consecutive GPS pings
+        if (prevUpdateLat.isFinite() && prevUpdateLng.isFinite()) {
+            val delta = FloatArray(1)
+            Location.distanceBetween(prevUpdateLat, prevUpdateLng, currentLat, currentLng, delta)
+            if (delta[0].isFinite() && delta[0] in 0f..500f) {
+                stepDistanceTraveledMeters += delta[0]
+            }
+        }
+        prevUpdateLat = currentLat
+        prevUpdateLng = currentLng
+
+        val remainingInStep = (currentStep.distanceMeters - stepDistanceTraveledMeters).toInt().coerceAtLeast(0)
         _distanceToNextManeuverMeters.value = remainingInStep
 
         // 300 Meters Announcement Gate
@@ -200,6 +213,7 @@ object DriverVoiceNavigationEngine : TextToSpeech.OnInitListener {
             // Advance to next step
             val nextIdx = idx + 1
             if (nextIdx < steps.size) {
+                stepDistanceTraveledMeters = 0.0
                 _currentStepIndex.value = nextIdx
                 applyStep(nextIdx)
                 resetAnnouncementGates()
@@ -211,6 +225,7 @@ object DriverVoiceNavigationEngine : TextToSpeech.OnInitListener {
         val steps = _navSteps.value
         if (index in steps.indices) {
             val step = steps[index]
+            stepDistanceTraveledMeters = 0.0
             _currentInstruction.value = step.instruction
             _currentManeuver.value = step.maneuver.uppercase()
             _distanceToNextManeuverMeters.value = step.distanceMeters.toInt()
@@ -225,6 +240,9 @@ object DriverVoiceNavigationEngine : TextToSpeech.OnInitListener {
 
     fun stopNavigation() {
         _isNavigating.value = false
+        prevUpdateLat = Double.NaN
+        prevUpdateLng = Double.NaN
+        stepDistanceTraveledMeters = 0.0
         tts?.stop()
     }
 

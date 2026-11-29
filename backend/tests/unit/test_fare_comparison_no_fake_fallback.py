@@ -161,12 +161,36 @@ async def test_price_lock_rejects_missing_data_and_calculates_dynamically(db_ses
         effective_from=datetime.now(timezone.utc)
     )
     db_session.add(rule)
+    from datetime import timedelta
+    from backend.domain.models import User, Session as UserSession, CustomerProfile
+    from backend.infrastructure.security.crypto import create_jwt_token, hash_secret
+    user = User(
+        id=f"user_lock_{suffix}",
+        phone_number=f"+9199{suffix[:6]}0001" if suffix[:6].isdigit() else f"+919900{abs(hash(suffix)) % 1000000:06d}",
+        email=f"lock_{suffix}@example.com",
+        role="customer",
+        is_active=True,
+    )
+    db_session.add(user)
+    await db_session.flush()
+    db_session.add(CustomerProfile(id=f"cust_lock_{suffix}", user_id=user.id))
+    sess_id = f"sess_lock_{suffix}"
+    db_session.add(UserSession(
+        id=sess_id, user_id=user.id, token_hash=hash_secret(sess_id), is_revoked=False,
+        expires_at=datetime.now(timezone.utc) + timedelta(hours=1),
+    ))
     await db_session.commit()
+    token = create_jwt_token(user_id=user.id, role="customer", session_id=sess_id)
+    headers = {"Authorization": f"Bearer {token}"}
 
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as client:
+        # 0. Unauthenticated request must fail closed
+        res_unauth = await client.post("/api/v1/fares/price-lock", json={"category_id": cat.id})
+        assert res_unauth.status_code in (401, 403)
+
         # 1. Missing coordinates and ride_id must return 400 Bad Request (NOT fake ₹129.04)
-        res_bad = await client.post("/api/v1/fares/price-lock", json={"category_id": cat.id})
+        res_bad = await client.post("/api/v1/fares/price-lock", json={"category_id": cat.id}, headers=headers)
         assert res_bad.status_code == 400
         assert "Either ride_id or valid route coordinates" in res_bad.json()["detail"]
 
@@ -178,7 +202,7 @@ async def test_price_lock_rejects_missing_data_and_calculates_dynamically(db_ses
             "destination_latitude": 28.6129,
             "destination_longitude": 77.2295,
             "lock_duration_hours": 12
-        })
+        }, headers=headers)
         assert res_good.status_code == 200
         data = res_good.json()
         assert data["price_locked"] is True

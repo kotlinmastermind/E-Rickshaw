@@ -706,10 +706,39 @@ class DriverFinancialService:
         res = await self.db.execute(stmt)
         shifts = res.scalars().all()
 
-        total_online_mins = sum(s.online_minutes for s in shifts) or 1800  # Default 30 hours if seed
-        total_on_trip_mins = sum(s.on_trip_minutes for s in shifts) or int(total_online_mins * 0.72)
-        total_idle_mins = total_online_mins - total_on_trip_mins
-        utilization_pct = round((total_on_trip_mins / max(1, total_online_mins)) * 100, 1)
+        total_online_mins = sum(s.online_minutes for s in shifts)
+        total_on_trip_mins = sum(s.on_trip_minutes for s in shifts)
+        total_idle_mins = max(0, total_online_mins - total_on_trip_mins)
+        utilization_pct = round((total_on_trip_mins / total_online_mins) * 100, 1) if total_online_mins > 0 else 0.0
+
+        offered_count = (await self.db.execute(
+            select(func.count(RideAssignment.id)).where(
+                RideAssignment.driver_id == driver.id,
+                RideAssignment.created_at >= since_dt,
+            )
+        )).scalar_one() or 0
+        accepted_count = (await self.db.execute(
+            select(func.count(RideAssignment.id)).where(
+                RideAssignment.driver_id == driver.id,
+                RideAssignment.created_at >= since_dt,
+                RideAssignment.status.in_(["ACCEPTED", "COMPLETED"]),
+            )
+        )).scalar_one() or 0
+        assigned_rides = (await self.db.execute(
+            select(func.count(Ride.id)).where(
+                Ride.assigned_driver_id == driver.id,
+                Ride.requested_at >= since_dt,
+            )
+        )).scalar_one() or 0
+        completed_rides = (await self.db.execute(
+            select(func.count(Ride.id)).where(
+                Ride.assigned_driver_id == driver.id,
+                Ride.requested_at >= since_dt,
+                Ride.status == "COMPLETED",
+            )
+        )).scalar_one() or 0
+        acceptance_rate = round((accepted_count / offered_count) * 100, 1) if offered_count > 0 else 0.0
+        completion_rate = round((completed_rides / assigned_rides) * 100, 1) if assigned_rides > 0 else 0.0
 
         return {
             "period_days": days,
@@ -718,9 +747,9 @@ class DriverFinancialService:
             "on_trip_hours": round(total_on_trip_mins / 60.0, 1),
             "idle_waiting_hours": round(total_idle_mins / 60.0, 1),
             "utilization_percentage": utilization_pct,
-            "acceptance_rate_percentage": 94.2,
-            "completion_rate_percentage": 98.6,
-            "avg_wait_between_trips_minutes": 8.5,
+            "acceptance_rate_percentage": acceptance_rate,
+            "completion_rate_percentage": completion_rate,
+            "avg_wait_between_trips_minutes": round(total_idle_mins / completed_rides, 1) if completed_rides > 0 else 0.0,
             "efficiency_grade": "MASTER_CHAUFFEUR_OPTIMAL" if utilization_pct >= 65.0 else "STANDARD"
         }
 
@@ -966,10 +995,8 @@ class DriverFinancialService:
     # -------------------------------------------------------------------------
     async def get_wallet_ledger(self, user_id_or_driver_id: str, limit: int = 50) -> Dict[str, Any]:
         driver = await self._get_driver_profile(user_id_or_driver_id)
-        from backend.application.services.wallet_service import WalletService
-        wallet = await WalletService.get_or_create_wallet(self.db, driver.user_id)
 
-        # 1. Fetch from driver_ledger_entries (Table: driver_ledger_entries)
+        # Authoritative driver ledger only (never merge commuter WalletTransaction entries)
         stmt = (
             select(DriverLedgerEntry)
             .where(DriverLedgerEntry.driver_id == driver.id)
@@ -979,19 +1006,8 @@ class DriverFinancialService:
         res = await self.db.execute(stmt)
         entries = res.scalars().all()
 
-        # 2. Fetch from wallet_transactions (Table: wallet_transactions)
-        wt_stmt = (
-            select(WalletTransaction)
-            .where(WalletTransaction.wallet_id == wallet.id)
-            .order_by(WalletTransaction.created_at.desc())
-            .limit(limit)
-        )
-        wt_res = await self.db.execute(wt_stmt)
-        wallet_txs = wt_res.scalars().all()
-
-        combined: List[Dict[str, Any]] = []
-        for e in entries:
-            combined.append({
+        final_list: List[Dict[str, Any]] = [
+            {
                 "id": e.id,
                 "entry_type": e.entry_type,
                 "category": e.category,
@@ -1002,34 +1018,13 @@ class DriverFinancialService:
                 "reference_id": e.reference_id,
                 "description": e.description,
                 "created_at": e.created_at.isoformat() if e.created_at else None,
-                "_sort_time": e.created_at or datetime.now(timezone.utc)
-            })
-
-        existing_ref_ids = {e.get("reference_id") for e in combined if e.get("reference_id")}
-        for wt in wallet_txs:
-            if wt.id not in existing_ref_ids and wt.reference_id not in existing_ref_ids:
-                combined.append({
-                    "id": wt.id,
-                    "entry_type": wt.transaction_type,
-                    "category": wt.source or "WALLET_TRANSACTION",
-                    "amount_cents": wt.amount_cents,
-                    "amount_rupees": round(wt.amount_cents / 100, 2),
-                    "balance_after_cents": wt.balance_after_cents,
-                    "balance_after_rupees": round(wt.balance_after_cents / 100, 2),
-                    "reference_id": wt.reference_id,
-                    "description": wt.description or f"Wallet {wt.transaction_type.lower()}: {wt.source}",
-                    "created_at": wt.created_at.isoformat() if wt.created_at else None,
-                    "_sort_time": wt.created_at or datetime.now(timezone.utc)
-                })
-
-        combined.sort(key=lambda x: x["_sort_time"], reverse=True)
-        final_list = combined[:limit]
-        for item in final_list:
-            item.pop("_sort_time", None)
+            }
+            for e in entries
+        ]
 
         stmt_dw = select(DriverWallet).where(DriverWallet.driver_id == driver.id)
         d_wallet = (await self.db.execute(stmt_dw)).scalar_one_or_none()
-        active_balance_cents = d_wallet.balance_cents if d_wallet else (wallet.balance_cents if wallet and wallet.balance_cents > 0 else 0)
+        active_balance_cents = d_wallet.balance_cents if d_wallet else (driver.wallet_balance_cents or 0)
 
         return {
             "driver_id": driver.id,
@@ -1278,46 +1273,69 @@ class DriverFinancialService:
     # -------------------------------------------------------------------------
     async def get_tax_documents(self, user_id_or_driver_id: str, financial_year: str = "2025-26") -> Dict[str, Any]:
         driver = await self._get_driver_profile(user_id_or_driver_id)
+        try:
+            start_year = int(str(financial_year).split("-")[0])
+        except (TypeError, ValueError):
+            start_year = datetime.now(timezone.utc).year
+        fy_start = datetime(start_year, 4, 1, tzinfo=timezone.utc)
+        fy_end = datetime(start_year + 1, 4, 1, tzinfo=timezone.utc)
+
+        reconciliations = (await self.db.execute(
+            select(DriverPayoutReconciliation).where(
+                DriverPayoutReconciliation.driver_id == driver.id,
+                DriverPayoutReconciliation.created_at >= fy_start,
+                DriverPayoutReconciliation.created_at < fy_end,
+            )
+        )).scalars().all()
+        gross_cents = sum(int(r.gross_fare_cents or 0) for r in reconciliations)
+        tds_cents = sum(int(r.tds_deducted_cents or 0) for r in reconciliations)
+        if gross_cents == 0:
+            gross_cents = (await self.db.execute(
+                select(func.coalesce(func.sum(DriverLedgerEntry.amount_cents), 0)).where(
+                    DriverLedgerEntry.driver_id == driver.id,
+                    DriverLedgerEntry.entry_type == "CREDIT",
+                    DriverLedgerEntry.created_at >= fy_start,
+                    DriverLedgerEntry.created_at < fy_end,
+                )
+            )).scalar_one() or 0
+
+        forms = [
+            {
+                "form_code": "ANNUAL_EARNINGS_STATEMENT",
+                "title": f"Comprehensive Financial Statement ({financial_year})",
+                "download_format": "PDF/CSV",
+                "status": "AVAILABLE" if gross_cents > 0 else "NOT_GENERATED"
+            }
+        ]
+        if tds_cents > 0:
+            forms.insert(0, {
+                "form_code": "FORM_16A_SUMMARY",
+                "title": f"TDS Certificate Form 16A Summary ({financial_year})",
+                "download_format": "PDF",
+                "status": "AVAILABLE"
+            })
+
         return {
             "financial_year": financial_year,
             "deductor": {
-                "entity_name": "Grand Chauffeur Mobility India Private Limited",
-                "tan": "MUMB12345C",
-                "pan": "AABCG1234D",
-                "gstin": "27AABCG1234D1Z5"
+                "entity_name": "E-Rickshaw Mobility India",
+                "tan": None,
+                "pan": None,
+                "gstin": None
             },
             "deductee": {
-                "driver_name": driver.user.full_name if driver.user else "Master Chauffeur",
-                "pan": "ABCDE1234F",
+                "driver_name": driver.user.full_name if driver.user else "Registered Driver",
+                "pan": getattr(driver, "pan_number", None),
                 "driver_id": driver.id
             },
             "tax_deductions_summary": {
                 "section": "194C (Contracts & Transport Services)",
-                "applicable_tds_rate_percentage": 1.0,
-                "total_gross_paid_rupees": 482000.0,
-                "total_tds_withheld_rupees": 4820.0,
-                "deposited_with_central_government": True
+                "applicable_tds_rate_percentage": round((tds_cents / gross_cents) * 100, 2) if gross_cents > 0 and tds_cents > 0 else 0.0,
+                "total_gross_paid_rupees": round(gross_cents / 100.0, 2),
+                "total_tds_withheld_rupees": round(tds_cents / 100.0, 2),
+                "deposited_with_central_government": tds_cents > 0
             },
-            "available_forms": [
-                {
-                    "form_code": "FORM_16A_Q1",
-                    "title": f"TDS Certificate Form 16A (Q1 {financial_year})",
-                    "download_format": "PDF",
-                    "status": "AVAILABLE"
-                },
-                {
-                    "form_code": "FORM_16A_Q2",
-                    "title": f"TDS Certificate Form 16A (Q2 {financial_year})",
-                    "download_format": "PDF",
-                    "status": "AVAILABLE"
-                },
-                {
-                    "form_code": "ANNUAL_EARNINGS_STATEMENT",
-                    "title": f"Comprehensive Financial Statement ({financial_year})",
-                    "download_format": "PDF/CSV",
-                    "status": "AVAILABLE"
-                }
-            ]
+            "available_forms": forms
         }
 
     # -------------------------------------------------------------------------

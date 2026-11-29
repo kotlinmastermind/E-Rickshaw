@@ -461,10 +461,24 @@ class BookingAdvancedService:
             "delay_mitigated": True
         }
 
+    async def _ensure_ride_owner(self, ride: Ride, user_id: str) -> None:
+        user_obj = await self.db.get(User, user_id)
+        if user_obj and (user_obj.role or "").strip().lower() in ("admin", "superadmin", "super administrator"):
+            return
+        if ride.customer_id == user_id:
+            return
+        customer_prof = (
+            await self.db.execute(select(CustomerProfile).where(CustomerProfile.user_id == user_id))
+        ).scalar_one_or_none()
+        if not customer_prof or ride.customer_id != customer_prof.id:
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="You do not have permission to access or modify this ride.")
+
     async def sync_flight_delay_to_ride(self, ride_id: str, flight_number: str, user_id: Optional[str] = None) -> Dict[str, Any]:
         ride = await self.db.get(Ride, ride_id)
         if not ride:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Ride not found.")
+        if user_id is not None:
+            await self._ensure_ride_owner(ride, user_id)
 
         flight_data = await self.get_flight_status_data(flight_number)
         ride.flight_number = flight_data["flight_number"]
@@ -585,6 +599,7 @@ class BookingAdvancedService:
         ride = await self.db.get(Ride, ride_id)
         if not ride:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Ride not found.")
+        await self._ensure_ride_owner(ride, customer_id)
 
         # Allow adding stop in REQUESTED, ASSIGNED, ARRIVED, or IN_PROGRESS
         if ride.status in ["COMPLETED", "CANCELLED", "EXPIRED"]:
@@ -659,6 +674,10 @@ class BookingAdvancedService:
         stop = await self.db.get(RideStop, stop_id)
         if not stop or stop.ride_id != ride_id:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Stop not found.")
+        ride = await self.db.get(Ride, ride_id)
+        if not ride:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Ride not found.")
+        await self._ensure_ride_owner(ride, customer_id)
 
         if address is not None:
             stop.address = address
@@ -688,6 +707,10 @@ class BookingAdvancedService:
         stop = await self.db.get(RideStop, stop_id)
         if not stop or stop.ride_id != ride_id:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Stop not found.")
+        ride = await self.db.get(Ride, ride_id)
+        if not ride:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Ride not found.")
+        await self._ensure_ride_owner(ride, customer_id)
 
         await self.db.delete(stop)
         await self.db.commit()
@@ -696,10 +719,18 @@ class BookingAdvancedService:
     # ---------------------------------------------------------
     # 5. CALENDAR INVITE (.ICS) GENERATOR (Features 30, 50)
     # ---------------------------------------------------------
-    async def generate_calendar_invite_ics(self, ride_id: str) -> str:
+    async def generate_calendar_invite_ics(self, ride_id: str, user: Optional[User] = None) -> str:
         ride = await self.db.get(Ride, ride_id)
         if not ride:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Ride not found.")
+        if user is not None:
+            role = (user.role or "").strip().lower()
+            if role not in ("admin", "superadmin", "super administrator"):
+                drv = (
+                    await self.db.execute(select(DriverProfile).where(DriverProfile.user_id == user.id))
+                ).scalar_one_or_none()
+                if not (drv and ride.assigned_driver_id == drv.id):
+                    await self._ensure_ride_owner(ride, user.id)
 
         start_time = ride.scheduled_pickup_time or ride.requested_at
         if start_time.tzinfo is None:

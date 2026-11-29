@@ -6,7 +6,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, and_, or_
 
 from backend.infrastructure.database.session import get_db
-from backend.api.deps import get_current_admin
+from backend.api.deps import get_current_admin, get_current_user
 from backend.domain.models import (
     DriverProfile, DriverAvailability, DriverLocation, DriverVehicleAssignment,
     User, Vehicle, VehicleCategory, DriverServiceAreaAssignment,
@@ -449,6 +449,7 @@ async def get_nearby_vehicles(
     longitude: float = Query(..., ge=-180, le=180, description="Customer longitude"),
     radius_km: float = Query(5.0, ge=0.5, le=50.0),
     category: Optional[str] = Query(None),
+    current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db)
 ):
     from datetime import datetime, timezone
@@ -559,7 +560,7 @@ async def get_nearby_vehicles(
                     and user.full_name.strip().casefold() != "distinguished guest"
                     else None
                 ),
-                "driver_phone": user.phone_number,
+                "driver_phone": None,  # Masked prior to ride assignment to prevent driver PII harvesting
                 "rating": (
                     round(float(prof.rating_average), 2)
                     if int(prof.rating_count or 0) > 0 and prof.rating_average is not None

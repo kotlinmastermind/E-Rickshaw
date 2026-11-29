@@ -39,6 +39,11 @@ class RideRequestPayload(BaseModel):
     is_scheduled: bool = False
     scheduled_pickup_time: Optional[datetime] = None
     promo_code: Optional[str] = None
+    booking_for_self: bool = True
+    passenger_name: Optional[str] = None
+    passenger_phone: Optional[str] = None
+    booking_mode: str = "STANDARD"
+    business_cost_center: Optional[str] = None
     stops: Optional[List[IntermediateStopInput]] = None
 
 class AdvancedRideRequestPayload(BaseModel):
@@ -298,6 +303,11 @@ async def create_ride_request(
             is_scheduled=payload.is_scheduled,
             scheduled_pickup_time=payload.scheduled_pickup_time,
             promo_code=payload.promo_code,
+            booking_for_self=getattr(payload, "booking_for_self", True),
+            passenger_name=getattr(payload, "passenger_name", None),
+            passenger_phone=getattr(payload, "passenger_phone", None),
+            booking_mode=getattr(payload, "booking_mode", "STANDARD"),
+            business_cost_center=getattr(payload, "business_cost_center", None),
             stops=stops_data,
             booking_idempotency_key=clean_key,
             booking_request_hash=request_hash if clean_key else None
@@ -386,6 +396,11 @@ async def schedule_ride(
             is_scheduled=True,
             scheduled_pickup_time=payload.scheduled_pickup_time,
             promo_code=payload.promo_code,
+            booking_for_self=getattr(payload, "booking_for_self", True),
+            passenger_name=getattr(payload, "passenger_name", None),
+            passenger_phone=getattr(payload, "passenger_phone", None),
+            booking_mode=getattr(payload, "booking_mode", "STANDARD"),
+            business_cost_center=getattr(payload, "business_cost_center", None),
             stops=stops_data,
             booking_idempotency_key=clean_key,
             booking_request_hash=request_hash if clean_key else None
@@ -516,10 +531,11 @@ async def reschedule_ride(
 @router.get("/{ride_id}/calendar-invite")
 async def download_calendar_invite(
     ride_id: str,
+    user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db)
 ):
     service = BookingAdvancedService(db)
-    ics_str = await service.generate_calendar_invite_ics(ride_id)
+    ics_str = await service.generate_calendar_invite_ics(ride_id, user=user)
     return Response(
         content=ics_str,
         media_type="text/calendar",
@@ -1458,12 +1474,12 @@ async def resolve_shared_trip_link(
 async def upload_chauffeur_arrival_photo(
     ride_id: str,
     payload: ArrivalPhotoPayload,
-    user: User = Depends(get_current_user),
+    user: User = Depends(get_current_driver),
     db: AsyncSession = Depends(get_db)
 ):
     from backend.application.services.tracking_advanced_service import TrackingAdvancedService
     service = TrackingAdvancedService(db)
-    return await service.update_driver_arrival_photo(ride_id, payload.photo_url)
+    return await service.update_driver_arrival_photo(ride_id, payload.photo_url, current_user=user)
 
 @router.get("/{ride_id}/route-preview")
 async def get_ride_route_preview(
@@ -1473,7 +1489,7 @@ async def get_ride_route_preview(
 ):
     from backend.application.services.tracking_advanced_service import TrackingAdvancedService
     service = TrackingAdvancedService(db)
-    return await service.get_route_preview(ride_id)
+    return await service.get_route_preview(ride_id, current_user=user)
 
 @router.post("/{ride_id}/route-preference")
 async def set_ride_route_preference(
@@ -1484,7 +1500,7 @@ async def set_ride_route_preference(
 ):
     from backend.application.services.tracking_advanced_service import TrackingAdvancedService
     service = TrackingAdvancedService(db)
-    return await service.update_route_preference(ride_id, payload.route_preference)
+    return await service.update_route_preference(ride_id, payload.route_preference, current_user=user)
 
 @router.get("/{ride_id}/receipt")
 async def get_ride_completion_receipt(
@@ -1494,7 +1510,7 @@ async def get_ride_completion_receipt(
 ):
     from backend.application.services.tracking_advanced_service import TrackingAdvancedService
     service = TrackingAdvancedService(db)
-    return await service.get_completion_receipt(ride_id)
+    return await service.get_completion_receipt(ride_id, current_user=user)
 
 @router.post("/{ride_id}/lost-item")
 @router.post("/{ride_id}/lost-property")

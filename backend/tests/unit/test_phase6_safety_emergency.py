@@ -177,6 +177,14 @@ async def test_part6_driver_and_vehicle_verification(db_session):
     db_session.add_all([drv_profile, vehicle])
     await db_session.flush()
 
+    from backend.domain.models import CustomerProfile
+    cust_user = User(phone_number=f"+91982{u_suffix}0", full_name="Lord Verif Customer", role="customer", is_active=True, is_verified=True)
+    db_session.add(cust_user)
+    await db_session.flush()
+    cust_prof = CustomerProfile(id="cust-test-verif", user_id=cust_user.id)
+    db_session.add(cust_prof)
+    await db_session.flush()
+
     ride = Ride(
         customer_id="cust-test-verif",
         assigned_driver_id=drv_profile.id,
@@ -200,8 +208,12 @@ async def test_part6_driver_and_vehicle_verification(db_session):
 
     service = SafetyAdvancedService(db_session)
 
-    # Feature 130: Pickup verification code
-    code_res = await service.get_pickup_verification_code(ride.id, driver_user)
+    # Feature 130: Pickup verification code is customer-only (driver cannot read OTP)
+    with pytest.raises(HTTPException) as exc_info:
+        await service.get_pickup_verification_code(ride.id, driver_user)
+    assert exc_info.value.status_code == 403
+
+    code_res = await service.get_pickup_verification_code(ride.id, cust_user)
     assert code_res["verification_code"] == "4198"
     assert code_res["status"] == "AWAITING_CHAUFFEUR"
 

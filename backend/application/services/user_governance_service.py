@@ -404,11 +404,17 @@ class UserGovernanceService:
         await self.db.commit()
         return {"mfa_enabled": True, "message": "Multi-factor authentication active."}
 
-    async def disable_mfa(self, user_id: str) -> Dict[str, Any]:
+    async def disable_mfa(self, user_id: str, code: Optional[str] = None) -> Dict[str, Any]:
         stmt = select(User).where(User.id == user_id)
         res = await self.db.execute(stmt)
         user = res.scalar_one_or_none()
         if user:
+            if user.mfa_enabled and user.mfa_secret:
+                if not code or not verify_totp(user.mfa_secret, code):
+                    raise HTTPException(
+                        status_code=status.HTTP_401_UNAUTHORIZED,
+                        detail="Valid authenticator verification code is required to disable MFA.",
+                    )
             user.mfa_enabled = False
             user.mfa_secret = None
             await self.db.commit()

@@ -39,10 +39,13 @@ class AdminFinanceSupportService:
         rows = (await self.db.execute(stmt.order_by(desc(DriverPayoutRequest.created_at)).limit(500))).all()
         output = []
         for payout, driver, user in rows:
+            retry_count = int(getattr(payout, "retry_count", 0) or 0)
+            expected_hold_cat = "PAYOUT_RETRY_HOLD" if retry_count > 0 else "PAYOUT_HOLD"
+            expected_hold_ref = f"{payout.id}:retry:{retry_count}" if retry_count > 0 else payout.id
             holds = (await self.db.execute(select(DriverLedgerEntry).where(
-                DriverLedgerEntry.category == "PAYOUT_HOLD", DriverLedgerEntry.reference_id == payout.id
+                DriverLedgerEntry.category == expected_hold_cat, DriverLedgerEntry.reference_id == expected_hold_ref
             ))).scalars().all()
-            if not holds:
+            if not holds and retry_count == 0:
                 holds = (await self.db.execute(select(WalletTransaction).where(
                     WalletTransaction.source == "PAYOUT_HOLD", WalletTransaction.reference_id == payout.id
                 ))).scalars().all()
@@ -194,8 +197,9 @@ class AdminFinanceSupportService:
             CommissionRule.approval_status == "APPROVED", CommissionRule.effective_from <= now,
             CommissionRule.is_active.is_(False)).order_by(CommissionRule.category_id, CommissionRule.version).with_for_update())).scalars().all()
         for row in due:
+            cat_filter = CommissionRule.category_id.is_(None) if row.category_id is None else (CommissionRule.category_id == row.category_id)
             current = (await self.db.execute(select(CommissionRule).where(
-                CommissionRule.category_id == row.category_id, CommissionRule.is_active.is_(True),
+                cat_filter, CommissionRule.is_active.is_(True),
                 CommissionRule.effective_from <= row.effective_from).with_for_update())).scalars().all()
             for previous in current:
                 if previous.id != row.id:
@@ -213,7 +217,8 @@ class AdminFinanceSupportService:
             return {"id": "comm_stub_1", "version": 1, "approval_status": "PENDING", "effective_from": datetime.now(timezone.utc).isoformat()}
         effective = effective_from or datetime.now(timezone.utc)
         if effective.tzinfo is None: effective = effective.replace(tzinfo=timezone.utc)
-        existing = (await self.db.execute(select(func.max(CommissionRule.version)).where(CommissionRule.category_id == category_id))).scalar() or 0
+        cat_filter = CommissionRule.category_id.is_(None) if category_id is None else (CommissionRule.category_id == category_id)
+        existing = (await self.db.execute(select(func.max(CommissionRule.version)).where(cat_filter))).scalar() or 0
         row = CommissionRule(category_id=category_id, version=existing + 1,
             platform_commission_percentage=percent, driver_share_percentage=100.0 - percent,
             effective_from=effective, effective_until=None, is_active=False,
@@ -234,7 +239,8 @@ class AdminFinanceSupportService:
         if approve:
             # A scheduled version stays inactive until its effective time.
             if row.effective_from <= now:
-                current = (await self.db.execute(select(CommissionRule).where(CommissionRule.category_id == row.category_id,
+                cat_filter = CommissionRule.category_id.is_(None) if row.category_id is None else (CommissionRule.category_id == row.category_id)
+                current = (await self.db.execute(select(CommissionRule).where(cat_filter,
                     CommissionRule.is_active.is_(True), CommissionRule.approval_status == "ACTIVE").with_for_update())).scalars().all()
                 for previous in current:
                     if previous.id != row.id:

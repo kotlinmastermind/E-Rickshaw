@@ -1,6 +1,6 @@
 import pytest
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from httpx import AsyncClient, ASGITransport
 
 from backend.main import app
@@ -42,7 +42,7 @@ async def test_driver_profile_returns_canonical_and_aliased_ids(db_session):
         user_id=driver_user.id,
         token_hash=hash_secret(raw_token),
         is_revoked=False,
-        expires_at=datetime.now(timezone.utc)
+        expires_at=datetime.now(timezone.utc) + timedelta(hours=1),
     )
     db_session.add(token_obj)
     await db_session.commit()

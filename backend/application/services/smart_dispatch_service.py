@@ -186,52 +186,65 @@ class SmartDispatchService:
             eta_matrix=eta_matrix
         )
 
-        # 8. Create RideAssignment for optimal matched candidate
+        # 8. Create RideAssignment for optimal matched candidate (falling back across ranked candidates on lock contention)
         selected_assignment: Optional[RideAssignment] = None
-        for match in optimized_matches:
-            if not match.lock_acquired:
-                continue
-
-            # Find matching scored candidate
-            matching_scored = next(
-                (s for s in ranked if s.candidate.driver_id == match.driver_id),
-                ranked[0]
+        locked_matches = [m for m in optimized_matches if m.lock_acquired]
+        matched_candidate = None
+        matched_eta = 5.0
+        matched_score = 0.0
+        if locked_matches:
+            top_m = locked_matches[0]
+            matched_candidate = next(
+                (s for s in ranked if s.candidate.driver_id == top_m.driver_id),
+                None,
             )
-            candidate = matching_scored.candidate
+            matched_eta = top_m.road_eta_minutes
+            matched_score = top_m.match_score
+        if matched_candidate is None:
+            for s in ranked:
+                if await batch_optimizer.acquire_atomic_driver_lock(s.candidate.driver_id, ride.id):
+                    matched_candidate = s
+                    matched_eta = getattr(s.candidate, "road_eta_minutes", 5.0)
+                    matched_score = s.total_score
+                    break
 
+        if matched_candidate is not None:
+            candidate = matched_candidate.candidate
             expires_at = now + timedelta(seconds=offer_timeout_sec)
             assignment = RideAssignment(
                 ride_id=ride.id,
-                driver_id=match.driver_id,
+                driver_id=candidate.driver_id,
                 status="OFFERED",
                 offered_at=now,
                 expires_at=expires_at,
                 escalation_level=len(prior_driver_ids),
                 is_accepted=None,
                 metadata_json=json.dumps({
-                    "road_eta_minutes": match.road_eta_minutes,
+                    "road_eta_minutes": matched_eta,
                     "road_distance_km": getattr(candidate, "road_distance_km", 1.5),
-                    "match_score": match.match_score,
-                    "explanation": matching_scored.explanation,
+                    "match_score": matched_score,
+                    "explanation": matched_candidate.explanation,
                     "h3_cell": candidate.h3_cell,
                     "ring_index": candidate.ring_index,
                     "optimization_algorithm": "HUNGARIAN_KUHN_MUNKRES"
                 })
             )
             self.db.add(assignment)
-
-            safety_ttl = offer_timeout_sec + SAFETY_WATCHDOG_OFFSET_SECONDS
-            await redis_client.set(f"dispatch:offer:{ride.id}:{candidate.driver_id}", "ACTIVE", ex=safety_ttl)
-            if candidate.user_id:
-                await redis_client.set(f"driver:active_offer:{candidate.user_id}", ride.id, ex=safety_ttl)
-            await redis_client.set(f"driver:active_offer:{candidate.driver_id}", ride.id, ex=safety_ttl)
-
             await self.db.commit()
             await self.db.refresh(assignment)
             selected_assignment = assignment
 
+            safety_ttl = offer_timeout_sec + SAFETY_WATCHDOG_OFFSET_SECONDS
+            try:
+                await redis_client.set(f"dispatch:offer:{ride.id}:{candidate.driver_id}", "ACTIVE", ex=safety_ttl)
+                if candidate.user_id:
+                    await redis_client.set(f"driver:active_offer:{candidate.user_id}", ride.id, ex=safety_ttl)
+                await redis_client.set(f"driver:active_offer:{candidate.driver_id}", ride.id, ex=safety_ttl)
+            except Exception as redis_err:
+                logger.warning(f"Failed to set active_offer Redis keys for ride {ride.id}: {redis_err}")
+
             # Broadcast WebSocket offer events
-            await self._broadcast_offer(ride, candidate, matching_scored, assignment, offer_timeout_sec)
+            await self._broadcast_offer(ride, candidate, matched_candidate, assignment, offer_timeout_sec)
 
             # Schedule background watchdog for automated timeout cascade
             try:
@@ -243,9 +256,8 @@ class SmartDispatchService:
 
             logger.info(
                 f"Dispatched ride {ride.id} to driver {candidate.driver_id} "
-                f"(ETA: {match.road_eta_minutes:.1f}m, Score: {match.match_score:.3f}, Algo: Hungarian)"
+                f"(ETA: {matched_eta:.1f}m, Score: {matched_score:.3f}, Algo: Hungarian)"
             )
-            break
 
         if not selected_assignment:
             # All candidates in this batch were locked by concurrent rides
@@ -756,7 +768,12 @@ async def run_dispatch_expiry_reaper_loop(poll_interval_seconds: int = 5, batch_
             # _handle_timeout takes the exact assignment row lock and rechecks
             # expiry and ride state, so workers cannot cascade the same offer twice.
             for assignment_id, ride_id, driver_id in expired_offers:
-                await SmartDispatchService._handle_timeout(ride_id, driver_id, assignment_id)
+                try:
+                    await SmartDispatchService._handle_timeout(ride_id, driver_id, assignment_id)
+                except asyncio.CancelledError:
+                    raise
+                except Exception:
+                    logger.exception("Dispatch timeout handler failed for assignment %s", assignment_id)
 
             # Recover the cascade if a process stopped after persisting a driver
             # rejection/expiry but before its in-memory background task ran.
@@ -786,8 +803,13 @@ async def run_dispatch_expiry_reaper_loop(poll_interval_seconds: int = 5, batch_
                 pending_ride_ids = list(pending_result.scalars().all())
 
             for pending_ride_id in pending_ride_ids:
-                async with async_session_maker() as session:
-                    await SmartDispatchService(session).search_and_dispatch(pending_ride_id)
+                try:
+                    async with async_session_maker() as session:
+                        await SmartDispatchService(session).search_and_dispatch(pending_ride_id)
+                except asyncio.CancelledError:
+                    raise
+                except Exception:
+                    logger.exception("Dispatch recovery cascade failed for ride %s", pending_ride_id)
         except asyncio.CancelledError:
             raise
         except Exception:

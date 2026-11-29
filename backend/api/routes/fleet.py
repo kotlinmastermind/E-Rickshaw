@@ -1,3 +1,4 @@
+import json
 import uuid
 from datetime import datetime, timezone, timedelta
 from typing import Optional, List
@@ -210,9 +211,9 @@ async def create_vehicle(
         id=str(uuid.uuid4()),
         admin_user_id=admin.id,
         action="FLEET_VEHICLE_CREATE",
-        target_entity="Vehicle",
-        target_entity_id=vehicle.id,
-        details_json=f'{{"license_plate":"{vehicle.license_plate}"}}'
+        target_resource="Vehicle",
+        target_id=vehicle.id,
+        changes_json=json.dumps({"license_plate": vehicle.license_plate}),
     ))
     await db.commit()
     await db.refresh(vehicle)
@@ -228,15 +229,16 @@ async def update_vehicle(
     vehicle = await db.get(Vehicle, vehicle_id)
     if not vehicle:
         raise HTTPException(status_code=404, detail="Vehicle not found.")
-    for field, value in body.model_dump(exclude_none=True).items():
+    updates = body.model_dump(exclude_none=True)
+    for field, value in updates.items():
         setattr(vehicle, field, value)
     db.add(AdministrativeAuditLog(
         id=str(uuid.uuid4()),
         admin_user_id=admin.id,
         action="FLEET_VEHICLE_UPDATE",
-        target_entity="Vehicle",
-        target_entity_id=vehicle_id,
-        details_json=str(body.model_dump(exclude_none=True))
+        target_resource="Vehicle",
+        target_id=vehicle_id,
+        changes_json=json.dumps(updates, default=str),
     ))
     await db.commit()
     await db.refresh(vehicle)
@@ -262,9 +264,9 @@ async def deactivate_vehicle(
         id=str(uuid.uuid4()),
         admin_user_id=admin.id,
         action="FLEET_VEHICLE_DEACTIVATE",
-        target_entity="Vehicle",
-        target_entity_id=vehicle_id,
-        details_json='{}'
+        target_resource="Vehicle",
+        target_id=vehicle_id,
+        changes_json='{}',
     ))
     await db.commit()
 
@@ -309,9 +311,9 @@ async def assign_driver(
         id=str(uuid.uuid4()),
         admin_user_id=admin.id,
         action="FLEET_DRIVER_ASSIGN",
-        target_entity="Vehicle",
-        target_entity_id=vehicle_id,
-        details_json=f'{{"driver_id":"{body.driver_id}"}}'
+        target_resource="Vehicle",
+        target_id=vehicle_id,
+        changes_json=json.dumps({"driver_id": body.driver_id}),
     ))
     await db.commit()
     return {"message": "Driver assigned successfully.", "assignment_id": new_assignment.id}
@@ -334,9 +336,9 @@ async def unassign_driver(
         id=str(uuid.uuid4()),
         admin_user_id=admin.id,
         action="FLEET_DRIVER_UNASSIGN",
-        target_entity="Vehicle",
-        target_entity_id=vehicle_id,
-        details_json='{}'
+        target_resource="Vehicle",
+        target_id=vehicle_id,
+        changes_json='{}',
     ))
     await db.commit()
     return {"message": "Driver unassigned successfully."}

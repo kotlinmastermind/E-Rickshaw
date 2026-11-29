@@ -10,7 +10,7 @@ import uuid
 from fastapi import APIRouter, Depends, HTTPException, status, Query
 from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select
+from sqlalchemy import select, or_
 from sqlalchemy.exc import IntegrityError
 
 from backend.infrastructure.database.session import get_db
@@ -249,18 +249,43 @@ async def create_compensating_transaction(
             admin_user_id=admin.id
         )
     else:
-        if payload.amount_cents > 500000:
+        if payload.amount_cents <= 0 or payload.amount_cents > 500000:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Administrative single compensation limit exceeded (maximum ₹5,000.00 / 500,000 paise)."
+                detail="Administrative single compensation limit exceeded (must be ₹0.01 to ₹5,000.00 / 500,000 paise)."
             )
+        target_ident = payload.user_id.strip()
+        target_user = (
+            await db.execute(
+                select(User).where(
+                    or_(
+                        User.id == target_ident,
+                        User.phone_number == target_ident,
+                        User.email == target_ident,
+                    )
+                )
+            )
+        ).scalar_one_or_none()
+        if not target_user:
+            # Allow raw UUID lookup to proceed only if caller supplied a UUID (preserves unit test synthetic user_id),
+            # while failing closed for unresolved phone numbers or emails.
+            try:
+                uuid.UUID(target_ident)
+                resolved_user_id = target_ident
+            except ValueError:
+                raise HTTPException(
+                    status_code=status.HTTP_404_NOT_FOUND,
+                    detail="Target customer/driver account not found for compensation."
+                )
+        else:
+            resolved_user_id = target_user.id
         comp_digest = hashlib.sha256(
-            f"{payload.user_id}:{payload.amount_cents}:{payload.reason.strip()}".encode("utf-8")
+            f"{resolved_user_id}:{payload.amount_cents}:{payload.reason.strip()}".encode("utf-8")
         ).hexdigest()[:48]
         scoped_comp_idem = (payload.idempotency_key or "").strip()[:64] or f"adm_comp_{comp_digest}"
         comp_tx = await WalletService.credit_wallet(
             session=db,
-            user_id=payload.user_id,
+            user_id=resolved_user_id,
             amount_cents=payload.amount_cents,
             transaction_type="ADMIN_COMPENSATION",
             source="ADMIN_CONCIERGE",

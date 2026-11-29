@@ -539,13 +539,15 @@ fun PilotPasswordRecoveryScreen(onNavigate: (String) -> Unit) {
                     onClick = {
                         isLoading = true
                         scope.launch {
-                            val res = DriverRepository.verifyOtp(DriverRepository.pendingAuthPhone, recoveryCode)
+                            val res = DriverRepository.resetPasswordWithOtp(DriverRepository.pendingAuthPhone, recoveryCode, newPin)
                             isLoading = false
                             if (res.isSuccess) {
                                 DriverDialogController.showToast("PIN reset successfully! Welcome back.")
                                 onNavigate("duty_dashboard")
                             } else {
-                                DriverDialogController.showToast("Invalid recovery code. Please check and try again.")
+                                DriverDialogController.showToast(
+                                    res.exceptionOrNull()?.message ?: "Unable to reset PIN. Check recovery code and retry."
+                                )
                             }
                         }
                     }

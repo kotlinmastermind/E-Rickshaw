@@ -107,7 +107,19 @@ async def validate_ws_credentials(token_str: str) -> Optional[Dict[str, Any]]:
         try:
             # Atomic Redis GET+DEL prevents simultaneous replay and never accepts
             # a process-local fallback ticket on a different worker.
-            return await redis_client.consume_json_strict(f"ws_ticket:{ticket_id}")
+            ticket_payload = await redis_client.consume_json_strict(f"ws_ticket:{ticket_id}")
+            if not isinstance(ticket_payload, dict):
+                return None
+            exp = ticket_payload.get("exp")
+            if exp and datetime.now(timezone.utc).timestamp() >= float(exp):
+                return None
+            uid = ticket_payload.get("user_id") or ticket_payload.get("sub")
+            sid = ticket_payload.get("session_id")
+            if uid and await redis_client.exists(f"revoked_user:{uid}"):
+                return None
+            if sid and await redis_client.exists(f"revoked_session:{sid}"):
+                return None
+            return ticket_payload
         except Exception:
             logger.exception("Unable to redeem WebSocket ticket from Redis.")
             return None
@@ -140,20 +152,69 @@ class ConnectionManager:
         # One Redis subscriber per worker while at least one Admin socket is connected.
         self._worker_id = str(uuid.uuid4())
         self._admin_pubsub_task: Optional[asyncio.Task] = None
+        self._ride_pubsub_tasks: Dict[str, asyncio.Task] = {}
 
     async def connect_ride(self, ride_id: str, websocket: WebSocket):
         await websocket.accept()
         if ride_id not in self.ride_channels:
             self.ride_channels[ride_id] = set()
         self.ride_channels[ride_id].add(websocket)
+        if ride_id not in self._ride_pubsub_tasks or self._ride_pubsub_tasks[ride_id].done():
+            try:
+                self._ride_pubsub_tasks[ride_id] = asyncio.create_task(self._ride_pubsub_listener(ride_id))
+            except RuntimeError:
+                pass
 
     def disconnect_ride(self, ride_id: str, websocket: WebSocket):
         if ride_id in self.ride_channels:
             self.ride_channels[ride_id].discard(websocket)
             if not self.ride_channels[ride_id]:
                 del self.ride_channels[ride_id]
+                task = self._ride_pubsub_tasks.pop(ride_id, None)
+                if task and not task.done():
+                    task.cancel()
 
-    async def broadcast_ride_update(self, ride_id: str, message: dict):
+    async def _ride_pubsub_listener(self, ride_id: str):
+        channel = f"ride:updates:{ride_id}"
+        backoff = 1.0
+        while ride_id in self.ride_channels:
+            pubsub = None
+            try:
+                pubsub = await redis_client.get_pubsub()
+                if pubsub is None:
+                    return
+                await pubsub.subscribe(channel)
+                backoff = 1.0
+                async for message in pubsub.listen():
+                    if ride_id not in self.ride_channels:
+                        return
+                    if message and message.get("type") == "message":
+                        raw = message.get("data")
+                        if not raw:
+                            continue
+                        try:
+                            data = json.loads(raw) if isinstance(raw, str) else raw
+                            if isinstance(data, dict) and data.get("_origin_worker") == self._worker_id:
+                                continue
+                            if isinstance(data, dict):
+                                outbound = {k: v for k, v in data.items() if k != "_origin_worker"}
+                                await self._deliver_ride_local(ride_id, outbound)
+                        except Exception:
+                            pass
+            except asyncio.CancelledError:
+                return
+            except Exception as err:
+                logger.debug(f"Ride pubsub error on {channel}: {err}")
+                await asyncio.sleep(backoff)
+                backoff = min(backoff * 2.0, 15.0)
+            finally:
+                if pubsub:
+                    try:
+                        await pubsub.close()
+                    except Exception:
+                        pass
+
+    async def _deliver_ride_local(self, ride_id: str, message: dict):
         if ride_id in self.ride_channels:
             dead_sockets = set()
             for ws in list(self.ride_channels[ride_id]):
@@ -164,6 +225,14 @@ class ConnectionManager:
             for ws in dead_sockets:
                 self.ride_channels[ride_id].discard(ws)
 
+    async def broadcast_ride_update(self, ride_id: str, message: dict):
+        await self._deliver_ride_local(ride_id, message)
+        try:
+            pubsub_msg = dict(message)
+            pubsub_msg["_origin_worker"] = self._worker_id
+            await redis_client.publish(f"ride:updates:{ride_id}", pubsub_msg)
+        except Exception as pub_err:
+            logger.debug(f"Redis publish failed for ride {ride_id}: {pub_err}")
         await self.broadcast_admin(message)
 
     async def broadcast_to_ride(self, ride_id: str, message: dict):
@@ -547,6 +616,11 @@ async def driver_dispatch_websocket(
 
     # Accept connection and register Redis Pub/Sub subscription
     await websocket.accept()
+    driver_conn_token = str(uuid.uuid4())
+    try:
+        await redis_client.set(f"active_driver:{driver_id}", driver_conn_token, ex=3600)
+    except Exception:
+        pass
     await ws_manager.connect_driver_with_pubsub(driver_id, user_id, websocket)
     logger.info(f"Driver {driver_id} (user {user_id}) connected to /ws/driver/dispatch with Pub/Sub.")
 
@@ -670,7 +744,7 @@ async def driver_dispatch_websocket(
         ws_manager.disconnect_driver_with_pubsub(driver_id, user_id)
         # Task 073: Clean up active state and notify admin on driver disconnection
         try:
-            await redis_client.delete(f"active_driver:{driver_id}")
+            await redis_client.release_lock(f"active_driver:{driver_id}", driver_conn_token)
             await redis_client.delete(f"driver_loc:{user_id}")
             await ws_manager.broadcast_admin({
                 "event_type": "DRIVER_OFFLINE",
@@ -1110,7 +1184,7 @@ async def admin_telemetry_websocket(
     role = str(payload.get("role") or "").lower()
     session_id = payload.get("session_id", "")
 
-    if role not in ("admin", "superadmin") or not user_id or not session_id:
+    if role not in ("admin", "superadmin", "super administrator") or not user_id or not session_id:
         logger.warning("Admin telemetry WebSocket rejected: reason=invalid_role_or_missing_identity_or_session")
         await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
         return
@@ -1120,64 +1194,81 @@ async def admin_telemetry_websocket(
         await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
         return
 
-    # A ticket is only a transport credential. Re-check the authoritative account,
-    # MFA-verified session, and admin.access assignment before accepting telemetry.
-    try:
-        async with async_session_maker() as db:
-            user = (await db.execute(
-                select(User).where(User.id == user_id, User.is_active.is_(True))
-            )).scalar_one_or_none()
-            session = (await db.execute(
-                select(Session).where(
-                    Session.id == session_id,
-                    Session.user_id == user_id,
-                    Session.is_revoked.is_(False),
-                    Session.mfa_verified.is_(True),
-                    Session.expires_at > datetime.now(timezone.utc)
-                )
-            )).scalar_one_or_none()
-            if not user or str(user.role or "").strip().lower() not in ("admin", "superadmin") or not user.mfa_enabled or not session:
-                logger.warning("Admin telemetry WebSocket rejected: reason=inactive_admin_or_mfa_or_session_validation_failed")
-                await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
-                return
-
-            assigned_role_ids = (await db.execute(
-                select(AdminUserRole.role_id).where(AdminUserRole.user_id == user_id)
-            )).scalars().all()
-            if not assigned_role_ids:
-                logger.warning("Admin telemetry WebSocket rejected: reason=no_admin_role_assignment")
-                await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
-                return
-
-            admin_roles = (await db.execute(
-                select(AdminRole).where(AdminRole.id.in_(assigned_role_ids))
-            )).scalars().all()
-            has_admin_access = any(role_row.is_superuser for role_row in admin_roles)
-            if not has_admin_access:
-                permission = (await db.execute(
-                    select(AdminPermission.id)
-                    .join(AdminRolePermission, AdminRolePermission.permission_id == AdminPermission.id)
-                    .where(
-                        AdminRolePermission.role_id.in_(assigned_role_ids),
-                        AdminPermission.permission_key == "admin.access"
+    async def _admin_session_valid() -> bool:
+        try:
+            async with async_session_maker() as db:
+                user_row = (await db.execute(
+                    select(User).where(User.id == user_id, User.is_active.is_(True))
+                )).scalar_one_or_none()
+                sess_row = (await db.execute(
+                    select(Session).where(
+                        Session.id == session_id,
+                        Session.user_id == user_id,
+                        Session.is_revoked.is_(False),
+                        Session.mfa_verified.is_(True),
+                        Session.expires_at > datetime.now(timezone.utc)
                     )
-                    .limit(1)
-                )).first()
-                has_admin_access = permission is not None
-            if not has_admin_access:
-                logger.warning("Admin telemetry WebSocket rejected: reason=admin_access_permission_missing")
-                await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
-                return
+                )).scalar_one_or_none()
+                if not user_row or str(user_row.role or "").strip().lower() not in ("admin", "superadmin", "super administrator") or not user_row.mfa_enabled or not sess_row:
+                    return False
+                assigned_role_ids = (await db.execute(
+                    select(AdminUserRole.role_id).where(AdminUserRole.user_id == user_id)
+                )).scalars().all()
+                if not assigned_role_ids:
+                    return False
+                admin_roles = (await db.execute(
+                    select(AdminRole).where(AdminRole.id.in_(assigned_role_ids))
+                )).scalars().all()
+                has_admin_access = any(role_row.is_superuser for role_row in admin_roles)
+                if not has_admin_access:
+                    permission = (await db.execute(
+                        select(AdminPermission.id)
+                        .join(AdminRolePermission, AdminRolePermission.permission_id == AdminPermission.id)
+                        .where(
+                            AdminRolePermission.role_id.in_(assigned_role_ids),
+                            AdminPermission.permission_key == "admin.access"
+                        )
+                        .limit(1)
+                    )).first()
+                    has_admin_access = permission is not None
+                return bool(has_admin_access)
+        except Exception:
+            logger.exception("Admin telemetry WebSocket authorization lookup failed.")
+            raise
+
+    try:
+        is_valid_admin = await _admin_session_valid()
     except Exception:
-        logger.exception("Admin telemetry WebSocket authorization lookup failed.")
         await websocket.close(code=status.WS_1011_INTERNAL_ERROR)
+        return
+    if not is_valid_admin:
+        logger.warning("Admin telemetry WebSocket rejected: reason=inactive_admin_or_mfa_or_session_validation_failed")
+        await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
         return
 
     await ws_manager.connect_admin(websocket)
     try:
         while True:
-            data = await websocket.receive_text()
+            try:
+                data = await asyncio.wait_for(websocket.receive_text(), timeout=30.0)
+            except asyncio.TimeoutError:
+                if (
+                    await redis_client.exists(f"revoked_session:{session_id}")
+                    or await redis_client.exists(f"revoked_user:{user_id}")
+                    or not await _admin_session_valid()
+                ):
+                    await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
+                    return
+                continue
+            if (
+                await redis_client.exists(f"revoked_session:{session_id}")
+                or await redis_client.exists(f"revoked_user:{user_id}")
+            ):
+                await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
+                return
             if data == "ping":
                 await websocket.send_text("pong")
     except WebSocketDisconnect:
+        pass
+    finally:
         ws_manager.disconnect_admin(websocket)

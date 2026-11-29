@@ -248,8 +248,11 @@ async def create_razorpay_order(
             detail="Order amount (amount_cents or amount_rupees) is required."
         )
 
-    if amount_paise <= 0:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Order amount must be positive.")
+    if amount_paise <= 0 or amount_paise > 50_000_000:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Order amount must be between ₹0.01 and ₹5,00,000.00.",
+        )
 
     actor_user_id = user.id
     clean_idem = (payload.idempotency_key or "").strip() or None
@@ -451,6 +454,14 @@ async def retry_upi_checkout(
     user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db)
 ):
+    ride = (await db.execute(select(Ride).where(Ride.id == payload.ride_id))).scalar_one_or_none()
+    if not ride:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Ride not found.")
+    cust = (await db.execute(select(CustomerProfile).where(CustomerProfile.user_id == user.id))).scalar_one_or_none()
+    drv = (await db.execute(select(DriverProfile).where(DriverProfile.user_id == user.id))).scalar_one_or_none()
+    is_admin = getattr(user, "role", None) in ("admin", "superadmin", "super administrator")
+    if not (is_admin or (cust and ride.customer_id == cust.id) or (drv and ride.assigned_driver_id == drv.id)):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Unauthorized to retry UPI checkout for this ride.")
     service = SettlementAdvancedService(db)
     return await service.handle_upi_intent_retry(
         ride_id=payload.ride_id,
@@ -483,16 +494,9 @@ async def process_partial_refund(
     if not payment:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Payment record not found.")
 
-    is_admin = getattr(user, "role", None) == "admin"
-    is_owner = (payment.user_id == user.id)
-    if not is_owner and not is_admin:
-        prof_stmt = select(CustomerProfile).where(CustomerProfile.user_id == user.id)
-        prof = (await db.execute(prof_stmt)).scalar_one_or_none()
-        if prof and payment.customer_id == prof.id:
-            is_owner = True
-
-    if not is_admin and not is_owner:
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Unauthorized: Only an administrator or the transaction owner can initiate refunds.")
+    is_admin = getattr(user, "role", None) in ("admin", "superadmin", "super administrator")
+    if not is_admin:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Unauthorized: Only an administrator can initiate gateway refunds.")
 
     service = SettlementAdvancedService(db)
     return await service.create_refund(
@@ -609,6 +613,22 @@ async def get_refund_status(
     user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db)
 ):
+    from backend.domain.models import PaymentRefund
+    refund = (await db.execute(select(PaymentRefund).where(PaymentRefund.id == refund_id))).scalar_one_or_none()
+    if not refund:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Refund not found.")
+    is_admin = getattr(user, "role", None) in ("admin", "superadmin", "super administrator")
+    is_owner = bool(refund.customer_id == user.id)
+    if not is_owner and not is_admin:
+        cust = (await db.execute(select(CustomerProfile).where(CustomerProfile.user_id == user.id))).scalar_one_or_none()
+        if cust and refund.customer_id == cust.id:
+            is_owner = True
+        elif refund.payment_id:
+            pay = (await db.execute(select(Payment).where(Payment.id == refund.payment_id))).scalar_one_or_none()
+            if pay and (pay.user_id == user.id or (cust and pay.customer_id == cust.id)):
+                is_owner = True
+    if not (is_admin or is_owner):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Unauthorized to view refund status.")
     service = SettlementAdvancedService(db)
     return await service.get_refund_status(refund_id)
 

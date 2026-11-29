@@ -13,10 +13,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from fastapi import HTTPException, status
 
 from backend.domain.models import (
-    User, CustomerProfile, DriverProfile, Vehicle, Ride,
+    User, CustomerProfile, DriverProfile, Vehicle, Ride, RideStatusEvent,
     EmergencyContact, IncidentReport, DriverBlock, EmergencyAlert,
     TripShareLink, AdministrativeAuditLog, Notification, RouteDeviationEvent
 )
+from backend.domain.state_machine.ride_state_machine import RideStateMachine, RideStatus, ActorRole
+from backend.infrastructure.security.crypto import verify_otp_constant_time
 
 # Curated Safe Luxury Pickup Zones in National Capital Region & Metro Corridors (Feature 147)
 CURATED_SAFE_ZONES = [
@@ -214,13 +216,14 @@ class SafetyAdvancedService:
         self.db = db
 
     async def _ensure_ride_participant(self, ride: Ride, user: User) -> None:
-        if user.role.lower() == "admin":
+        role = (user.role or "").strip().lower()
+        if role in ("admin", "superadmin", "super administrator"):
             return
-        if user.role.lower() == "driver":
+        if role == "driver":
             result = await self.db.execute(select(DriverProfile).where(DriverProfile.user_id == user.id))
             profile = result.scalar_one_or_none()
             allowed = bool((profile and ride.assigned_driver_id == profile.id) or ride.assigned_driver_id == user.id)
-        elif user.role.lower() == "customer":
+        elif role == "customer":
             result = await self.db.execute(select(CustomerProfile).where(CustomerProfile.user_id == user.id))
             profile = result.scalar_one_or_none()
             allowed = bool((profile and ride.customer_id == profile.id) or ride.customer_id == user.id)
@@ -412,10 +415,12 @@ class SafetyAdvancedService:
         await self.db.commit()
         return {"success": True, "message": "Emergency contact removed."}
 
-    async def notify_trusted_contacts_on_trip_start(self, ride_id: str) -> Dict[str, Any]:
+    async def notify_trusted_contacts_on_trip_start(self, ride_id: str, current_user: Optional[User] = None) -> Dict[str, Any]:
         ride = await self.db.get(Ride, ride_id)
         if not ride:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Ride not found.")
+        if current_user is not None:
+            await self._ensure_ride_participant(ride, current_user)
 
         # Find customer user
         cust_profile = await self.db.get(CustomerProfile, ride.customer_id)
@@ -453,10 +458,12 @@ class SafetyAdvancedService:
             "message": f"Trip start notifications dispatched to {len(contacts)} trusted contacts."
         }
 
-    async def notify_trusted_contacts_on_arrival(self, ride_id: str) -> Dict[str, Any]:
+    async def notify_trusted_contacts_on_arrival(self, ride_id: str, current_user: Optional[User] = None) -> Dict[str, Any]:
         ride = await self.db.get(Ride, ride_id)
         if not ride:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Ride not found.")
+        if current_user is not None:
+            await self._ensure_ride_participant(ride, current_user)
 
         cust_profile = await self.db.get(CustomerProfile, ride.customer_id)
         if not cust_profile:
@@ -548,25 +555,30 @@ class SafetyAdvancedService:
         ride = await self.db.get(Ride, ride_id)
         if not ride:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Ride not found.")
+        await self._ensure_ride_participant(ride, current_user)
+        if (current_user.role or "").strip().lower() == "driver":
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Pickup OTP is visible to the passenger only.")
 
-        code = ride.start_otp or "8492"
-        is_verified = ride.status in ["IN_PROGRESS", "COMPLETED"]
+        code = ride.start_otp
+        is_verified = ride.status in ["IN_PROGRESS", "PAUSED", "COMPLETED"]
         return {
             "ride_id": ride.id,
             "verification_code": code,
             "status": "VERIFIED" if is_verified else "AWAITING_CHAUFFEUR",
             "ride_status": ride.status,
-            "instructions": "Share this 4-digit code with your Chauffeur only after verifying the vehicle plate and chauffeur credentials.",
+            "instructions": "Share this code with your Chauffeur only after verifying the vehicle plate and chauffeur credentials.",
             "requires_pin_confirmation": ride.high_risk_pickup
         }
 
     # -------------------------------------------------------------------------
     # Feature 131: Driver Identity Verification Display
     # -------------------------------------------------------------------------
-    async def get_driver_credentials(self, ride_id: str) -> Dict[str, Any]:
+    async def get_driver_credentials(self, ride_id: str, current_user: Optional[User] = None) -> Dict[str, Any]:
         ride = await self.db.get(Ride, ride_id)
         if not ride:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Ride not found.")
+        if current_user is not None:
+            await self._ensure_ride_participant(ride, current_user)
 
         if not ride.assigned_driver_id:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="No chauffeur assigned to this ride yet.")
@@ -604,10 +616,12 @@ class SafetyAdvancedService:
     # -------------------------------------------------------------------------
     # Feature 132: Vehicle Registration Verification Display
     # -------------------------------------------------------------------------
-    async def get_vehicle_credentials(self, ride_id: str) -> Dict[str, Any]:
+    async def get_vehicle_credentials(self, ride_id: str, current_user: Optional[User] = None) -> Dict[str, Any]:
         ride = await self.db.get(Ride, ride_id)
         if not ride:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Ride not found.")
+        if current_user is not None:
+            await self._ensure_ride_participant(ride, current_user)
 
         vehicle = await self.db.get(Vehicle, ride.vehicle_id) if ride.vehicle_id else None
         now = datetime.now(timezone.utc)
@@ -768,11 +782,14 @@ class SafetyAdvancedService:
         ride_id: str,
         current_lat: float,
         current_lng: float,
-        stationary_duration_seconds: int
+        stationary_duration_seconds: int,
+        current_user: Optional[User] = None,
     ) -> Dict[str, Any]:
         ride = await self.db.get(Ride, ride_id)
         if not ride:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Ride not found.")
+        if current_user is not None:
+            await self._ensure_ride_participant(ride, current_user)
 
         # If vehicle is stationary for > 180 seconds (3 min) while trip is in progress
         # and vehicle is not within 100m of destination
@@ -1075,10 +1092,12 @@ class SafetyAdvancedService:
     # -------------------------------------------------------------------------
     # Feature 146: PIN Confirmation for High-Risk Pickups
     # -------------------------------------------------------------------------
-    async def check_and_flag_high_risk_pickup(self, ride_id: str) -> Dict[str, Any]:
+    async def check_and_flag_high_risk_pickup(self, ride_id: str, current_user: Optional[User] = None) -> Dict[str, Any]:
         ride = await self.db.get(Ride, ride_id)
         if not ride:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Ride not found.")
+        if current_user is not None:
+            await self._ensure_ride_participant(ride, current_user)
 
         # Pickups between 22:00 and 05:00 UTC or low visibility are flagged as high risk
         now_hour = datetime.now(timezone.utc).hour
@@ -1089,12 +1108,16 @@ class SafetyAdvancedService:
             ride.high_risk_reason = "LATE_NIGHT_DEPARTURE_PROTOCOL"
             await self.db.commit()
 
+        can_view_pin = bool(
+            current_user is not None
+            and (current_user.role or "").strip().lower() == "customer"
+        )
         return {
             "ride_id": ride.id,
             "high_risk_pickup": ride.high_risk_pickup,
             "reason": ride.high_risk_reason or "STANDARD_SECURITY",
             "mandatory_pin_required": ride.high_risk_pickup,
-            "verification_pin": ride.start_otp or "8492"
+            "verification_pin": ride.start_otp if can_view_pin else None,
         }
 
     async def verify_pickup_pin(self, ride_id: str, pin: str, driver_user: User) -> Dict[str, Any]:
@@ -1102,14 +1125,40 @@ class SafetyAdvancedService:
         if not ride:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Ride not found.")
 
-        expected_otp = ride.start_otp or "8492"
-        if pin.strip() != expected_otp:
+        driver_prof = (
+            await self.db.execute(select(DriverProfile).where(DriverProfile.user_id == driver_user.id))
+        ).scalar_one_or_none()
+        is_admin = (driver_user.role or "").strip().lower() in ("admin", "superadmin", "super administrator")
+        if not is_admin and (not driver_prof or ride.assigned_driver_id != driver_prof.id):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Only the assigned chauffeur for this ride can verify the pickup PIN.",
+            )
+
+        if not ride.start_otp:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Pickup verification PIN is not configured for this ride.",
+            )
+        if not verify_otp_constant_time(pin.strip(), ride.start_otp):
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail="Incorrect verification PIN. Please verify the code on the customer's device."
             )
 
-        ride.status = "IN_PROGRESS"
+        prev_status = ride.status
+        RideStateMachine.validate_transition(ride.status, RideStatus.IN_PROGRESS.value, ActorRole.DRIVER.value)
+        ride.status = RideStatus.IN_PROGRESS.value
+        if not ride.started_at:
+            ride.started_at = datetime.now(timezone.utc)
+        self.db.add(RideStatusEvent(
+            ride_id=ride.id,
+            previous_status=prev_status,
+            new_status=RideStatus.IN_PROGRESS.value,
+            triggered_by_user_id=driver_user.id,
+            trigger_actor="driver",
+            notes="Verified high-risk pickup PIN",
+        ))
         await self.db.commit()
 
         return {

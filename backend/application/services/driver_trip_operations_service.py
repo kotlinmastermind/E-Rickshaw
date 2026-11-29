@@ -294,8 +294,8 @@ class DriverTripOperationsService:
                 "previous_status": previous,
                 "payload": payload
             })
-        except Exception:
-            pass
+        except Exception as ws_err:
+            logger.warning(f"Failed to broadcast ride transition for ride {ride.id}: {ws_err}")
         return {"ride_id": ride.id, "status": target}
 
     async def report_no_show(self, ride_id: str, user_id: str, evidence_note: str) -> Dict[str, Any]:

@@ -14,7 +14,7 @@ from backend.domain.models import (
     User, CustomerProfile, Ride, RideStop, Payment, PaymentEvent,
     Wallet, WalletTransaction, FareRule, FareEstimate, PromoCode,
     CustomerRidePass, SavedPaymentMethod, RideFareSplit, GiftCard,
-    PaymentRefund, FareDispute
+    PaymentRefund, FareDispute, CorporateAccount, CorporateEmployee
 )
 from sqlalchemy import func
 from backend.application.services.wallet_service import WalletService
@@ -60,10 +60,10 @@ class SettlementAdvancedService:
         if rule:
             dist_charge = round(new_distance_km * rule.per_km_cents)
             time_charge = round(new_duration_minutes * rule.per_minute_cents)
-            amenities = getattr(rule, "amenities_fee_cents", 5000) or 5000
+            amenities = rule.amenities_fee_cents if rule.amenities_fee_cents is not None else 0
             subtotal = rule.base_fare_cents + dist_charge + time_charge + amenities
             calc_fare = max(subtotal, rule.minimum_fare_cents)
-            tax_pct = getattr(rule, "tax_percentage", 5.0) or 5.0
+            tax_pct = rule.tax_percentage if rule.tax_percentage is not None else 0.0
             tax_charge = round(calc_fare * (tax_pct / 100.0))
             new_fare = round(calc_fare * (rule.surge_multiplier or 1.0)) + tax_charge
         else:
@@ -169,17 +169,31 @@ class SettlementAdvancedService:
         if not normalized_splits:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Valid co-passenger contact details required.")
 
-        total_fare_cents = ride.final_fare_cents or ride.estimated_fare_cents or 12900
+        total_fare_cents = ride.final_fare_cents or ride.estimated_fare_cents
+        if not total_fare_cents or total_fare_cents <= 0:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Cannot split fare: ride does not have a valid fare amount.",
+            )
         total_participants = len(normalized_splits) + 1  # Including inviter
         equal_share_cents = max(100, round(total_fare_cents / total_participants))
 
+        explicit_shares: List[int] = []
+        for s in normalized_splits:
+            raw_share = s.get("amount_cents")
+            share = int(raw_share) if raw_share is not None else equal_share_cents
+            if share <= 0:
+                raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Split share amount must be positive.")
+            explicit_shares.append(share)
+        if sum(explicit_shares) > total_fare_cents:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Co-passenger split shares exceed the total ride fare.",
+            )
+
         ride.split_fare_enabled = True
         created_records = []
-        for s in normalized_splits:
-            share = s.get("amount_cents")
-            if share is None or share <= 0:
-                share = equal_share_cents
-
+        for s, share in zip(normalized_splits, explicit_shares):
             record = RideFareSplit(
                 ride_id=ride.id,
                 inviter_user_id=inviter_user_id,
@@ -216,7 +230,7 @@ class SettlementAdvancedService:
         split_res = await self.db.execute(split_stmt)
         splits = split_res.scalars().all()
 
-        total_fare = ride.final_fare_cents or ride.estimated_fare_cents or 12900
+        total_fare = ride.final_fare_cents or ride.estimated_fare_cents or 0
         return {
             "ride_id": ride.id,
             "split_fare_enabled": ride.split_fare_enabled,
@@ -241,16 +255,30 @@ class SettlementAdvancedService:
         action: str,  # ACCEPT or DECLINE
         payer_user_id: Optional[str] = None
     ) -> Dict[str, Any]:
-        stmt = select(RideFareSplit).where(RideFareSplit.id == split_id)
+        stmt = select(RideFareSplit).where(RideFareSplit.id == split_id).with_for_update()
         res = await self.db.execute(stmt)
         split = res.scalar_one_or_none()
         if not split:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Split record not found.")
 
+        if split.status != "PENDING":
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=f"Split invite already {split.status}.")
+
         if action.upper() == "ACCEPT":
+            if not payer_user_id:
+                raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Authenticated payer required to accept split fare.")
+            await WalletService.debit_wallet(
+                session=self.db,
+                user_id=payer_user_id,
+                amount_cents=split.share_amount_cents,
+                transaction_type="DEBIT",
+                source="SPLIT_FARE_SHARE",
+                reference_id=split.ride_id,
+                description=f"Split fare share for ride #{split.ride_id[:8]}",
+                idempotency_key=f"split_accept_{split.id}",
+            )
             split.status = "ACCEPTED"
-            if payer_user_id:
-                split.payer_user_id = payer_user_id
+            split.payer_user_id = payer_user_id
         else:
             split.status = "DECLINED"
 
@@ -492,20 +520,63 @@ class SettlementAdvancedService:
     # Feature 89: Cashless corporate billing
     # -------------------------------------------------------------------------
     async def process_corporate_billing(self, ride_id: str, user_id: str) -> Dict[str, Any]:
-        stmt = select(Ride).where(Ride.id == ride_id)
+        stmt = select(Ride).where(Ride.id == ride_id).with_for_update()
         res = await self.db.execute(stmt)
         ride = res.scalar_one_or_none()
         if not ride:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Ride not found.")
 
-        cost_center = ride.business_cost_center or "CC-CORP-EXEC"
-        project_code = ride.business_project_code or "PRJ-GLOBAL"
+        cust = (await self.db.execute(select(CustomerProfile).where(CustomerProfile.user_id == user_id))).scalar_one_or_none()
+        if not cust or ride.customer_id != cust.id:
+            if ride.customer_id != user_id:
+                raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="You are not authorized to settle this ride.")
+
+        corp = (
+            await self.db.execute(
+                select(CorporateAccount).where(
+                    CorporateAccount.admin_user_id == user_id,
+                    CorporateAccount.status.in_(["APPROVED", "ACTIVE"]),
+                )
+            )
+        ).scalar_one_or_none()
+        if not corp:
+            emp = (
+                await self.db.execute(
+                    select(CorporateEmployee).where(
+                        CorporateEmployee.user_id == user_id,
+                        CorporateEmployee.status == "ACTIVE",
+                    )
+                )
+            ).scalar_one_or_none()
+            if emp:
+                corp = (
+                    await self.db.execute(
+                        select(CorporateAccount).where(
+                            CorporateAccount.id == emp.corporate_id,
+                            CorporateAccount.status.in_(["APPROVED", "ACTIVE"]),
+                        )
+                    )
+                ).scalar_one_or_none()
+        if not corp:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="An approved active corporate account is required for corporate billing settlement.",
+            )
+
+        fare_cents = int(ride.final_fare_cents or ride.estimated_fare_cents or 0)
+        if fare_cents <= 0:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Cannot settle corporate billing for zero-fare ride.")
+        if getattr(corp, "credit_limit_cents", None) is not None and (corp.current_balance_cents or 0) + fare_cents > corp.credit_limit_cents:
+            raise HTTPException(status_code=status.HTTP_402_PAYMENT_REQUIRED, detail="Corporate credit limit exceeded.")
+
+        cost_center = ride.business_cost_center or corp.company_name
+        project_code = ride.business_project_code or corp.id
         corp_ref = f"CORP-INV-{uuid.uuid4().hex[:8].upper()}"
 
+        corp.current_balance_cents = (corp.current_balance_cents or 0) + fare_cents
         ride.corporate_billing_ref = corp_ref
         ride.payment_method = "CORPORATE_BILLING"
 
-        # Mark payment as authorized on corporate account
         pay_stmt = select(Payment).where(Payment.ride_id == ride.id)
         pay_res = await self.db.execute(pay_stmt)
         payment = pay_res.scalar_one_or_none()
@@ -515,17 +586,18 @@ class SettlementAdvancedService:
                 transition_payment_status(payment, "CAPTURED", context="corporate billing")
             except ValueError as err:
                 raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(err))
-            payment.corporate_account_id = cost_center
+            payment.corporate_account_id = corp.id
             payment.provider_name = "ENTERPRISE_DIRECT"
 
         await self.db.commit()
         return {
             "ride_id": ride.id,
             "status": "APPROVED",
+            "corporate_account_id": corp.id,
             "corporate_billing_ref": corp_ref,
             "cost_center": cost_center,
             "project_code": project_code,
-            "amount_settled_rupees": round((ride.final_fare_cents or ride.estimated_fare_cents) / 100, 2),
+            "amount_settled_rupees": round(fare_cents / 100, 2),
             "billing_cycle": "Monthly Consolidated Invoice"
         }
 

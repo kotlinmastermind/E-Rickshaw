@@ -1607,7 +1607,7 @@ fun VasantraBonusCard(
                             color = Color(0xFFFACC15)
                         )
                         Text(
-                            text = if (dailyTarget.targetRides > 0) "Complete ${dailyTarget.targetRides} rides for ₹${"%.0f".format(dailyTarget.rewardRupees)}" else stringResource(id = R.string.bonus_subtitle),
+                            text = if (dailyTarget.targetRides > 0) "Complete ${dailyTarget.targetRides} rides for ₹${"%.0f".format(dailyTarget.rewardRupees)}" else "No active daily bonus target",
                             fontSize = 13.sp,
                             fontWeight = FontWeight.Medium,
                             color = Color.White
@@ -1617,7 +1617,7 @@ fun VasantraBonusCard(
 
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
-                        text = if (dailyTarget.targetRides > 0) "${dailyTarget.completedRides}/${dailyTarget.targetRides}" else stringResource(id = R.string.bonus_progress),
+                        text = if (dailyTarget.targetRides > 0) "${dailyTarget.completedRides}/${dailyTarget.targetRides}" else "0/0",
                         fontSize = 14.sp,
                         fontWeight = FontWeight.Bold,
                         color = Color.White
@@ -1652,7 +1652,7 @@ fun VasantraBonusCard(
             ) {
                 Box(
                     modifier = Modifier
-                        .fillMaxWidth(if (dailyTarget.targetRides > 0) (dailyTarget.completedRides.toFloat() / dailyTarget.targetRides.toFloat()).coerceIn(0f, 1f) else 0.6f)
+                        .fillMaxWidth(if (dailyTarget.targetRides > 0) (dailyTarget.completedRides.toFloat() / dailyTarget.targetRides.toFloat()).coerceIn(0f, 1f) else 0f)
                         .fillMaxHeight()
                         .clip(CircleShape)
                         .background(Color(0xFFFACC15))
