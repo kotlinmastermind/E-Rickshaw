@@ -266,7 +266,12 @@ class FareService:
                     "icon_url": cat.icon_url,
                     "estimate": estimate
                 })
-            except Exception:
-                continue
+            except HTTPException as exc:
+                # A missing tariff makes only that category unavailable for comparison.
+                # Authorization, service-area, routing and infrastructure failures must
+                # remain visible instead of returning a silently incomplete fare list.
+                if exc.status_code == status.HTTP_404_NOT_FOUND:
+                    continue
+                raise
         return comparisons
 
