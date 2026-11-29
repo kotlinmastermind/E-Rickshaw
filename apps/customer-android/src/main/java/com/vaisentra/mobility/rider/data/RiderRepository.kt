@@ -535,7 +535,7 @@ object RiderRepository {
                 businessCostCenter = businessCostCenter
             )
             val bookingFingerprint = MessageDigest.getInstance("SHA-256")
-                .digest(request.toString().toByteArray(Charsets.UTF_8))
+                .digest(request.copy(estimateId = null).toString().toByteArray(Charsets.UTF_8))
                 .joinToString("") { "%02x".format(it.toInt() and 0xff) }
             val bookingIntentKey = "RIDE_BOOKING_${NetworkClient.currentUserId() ?: "unknown"}_$bookingFingerprint"
             val idempotencyKey = NetworkClient.checkoutSessionStore
@@ -1007,7 +1007,7 @@ object RiderRepository {
             )
             val bookingFingerprint = MessageDigest.getInstance("SHA-256")
                 .digest(
-                    bookingPayload.toSortedMap().entries
+                    bookingPayload.filterKeys { it != "estimate_id" }.toSortedMap().entries
                         .joinToString("\u001f") { "${it.key}=${it.value}" }
                         .toByteArray(Charsets.UTF_8)
                 )
