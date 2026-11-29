@@ -600,6 +600,28 @@ class PaymentService:
                             ).scalar_one()
                             captured_order_id = locked_cap.provider_order_id
                             cap_res = await self.finalize_payment_capture(payment=locked_cap, provider_payment_id=captured["id"])
+                            if cap_res.get("status") == "RECONCILIATION_REQUIRED":
+                                reason = (
+                                    f"Recovered Razorpay capture {captured['id']} for ride {cap_res.get('ride_id')} "
+                                    f"does not match final fare {cap_res.get('ride_final_fare_cents')} paise."
+                                )
+                                await self._record_reconciliation_anomaly(
+                                    anomaly_type="RIDE_FARE_MISMATCH",
+                                    payment=locked_cap,
+                                    inbox=None,
+                                    parsed={
+                                        "provider_payment_id": captured["id"],
+                                        "order_id": captured_order_id,
+                                        "amount": cap_res.get("amount_cents"),
+                                        "currency": clean_currency,
+                                    },
+                                    expected_amount_cents=cap_res.get("ride_final_fare_cents"),
+                                    raw_gateway_amount_cents=cap_res.get("amount_cents"),
+                                    applied_amount_cents=0,
+                                    excess_amount_cents=0,
+                                    reason=reason,
+                                )
+                                await self._commit_or_500("recovered ride fare mismatch anomaly")
                             return {
                                 "payment_id": target_payment_id,
                                 "order_id": captured_order_id,
