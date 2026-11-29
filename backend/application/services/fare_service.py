@@ -7,6 +7,10 @@ from fastapi import HTTPException, status
 from backend.domain.models import FareRule, FareEstimate, VehicleCategory, SurgeRule, GeofenceZone
 from backend.integrations.maps.provider import get_maps_provider
 
+class FareRuleNotFoundError(HTTPException):
+    """Raised only when a category has no applicable active tariff."""
+
+
 class FareService:
     def __init__(self, db: AsyncSession):
         self.db = db
@@ -35,61 +39,67 @@ class FareService:
             )
         return zone.city_code
 
+    async def resolve_active_category(self, category_id: str) -> VehicleCategory:
+        clean_category_id = str(category_id or "").strip()
+        if not clean_category_id:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Vehicle category_id is required.",
+            )
+        stmt = select(VehicleCategory).where(
+            or_(
+                VehicleCategory.id == clean_category_id,
+                VehicleCategory.code == clean_category_id.upper(),
+            )
+        )
+        category = (await self.db.execute(stmt)).scalars().first()
+        if not category:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"Vehicle category '{clean_category_id}' was not found.",
+            )
+        if not category.is_active:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"Vehicle category '{category.name}' is inactive.",
+            )
+        return category
+
     async def get_active_rule_for_category(self, category_id: str, city_code: Optional[str] = None) -> FareRule:
+        category = await self.resolve_active_category(category_id)
         now = datetime.now(timezone.utc)
         base_filters = [
-            FareRule.category_id == category_id,
-            FareRule.is_active == True,
+            FareRule.category_id == category.id,
+            FareRule.is_active.is_(True),
             FareRule.workflow_status.in_(["ACTIVE", "APPROVED"]),
             FareRule.effective_from <= now,
             (FareRule.effective_until.is_(None) | (FareRule.effective_until > now)),
         ]
+        ordering = (FareRule.effective_from.desc(), FareRule.version.desc())
         if city_code:
-            # 1. Exact city-scoped tariff rule has absolute priority
-            stmt_city = select(FareRule).where(*base_filters, FareRule.city_code == city_code).order_by(FareRule.effective_from.desc(), FareRule.version.desc())
-            rule = (await self.db.execute(stmt_city)).scalars().first()
-            if not rule:
-                # 2. Universal unpartitioned fallback rule (city_code IS NULL) if configured
-                stmt_univ = select(FareRule).where(*base_filters, FareRule.city_code.is_(None)).order_by(FareRule.effective_from.desc(), FareRule.version.desc())
-                rule = (await self.db.execute(stmt_univ)).scalars().first()
+            # City-specific rules win. A universal rule is used only when explicitly
+            # configured with city_code=NULL; no other city's tariff is eligible.
+            city_stmt = select(FareRule).where(
+                *base_filters, FareRule.city_code == city_code
+            ).order_by(*ordering)
+            rule = (await self.db.execute(city_stmt)).scalars().first()
+            if rule is None:
+                universal_stmt = select(FareRule).where(
+                    *base_filters, FareRule.city_code.is_(None)
+                ).order_by(*ordering)
+                rule = (await self.db.execute(universal_stmt)).scalars().first()
         else:
-            stmt = select(FareRule).where(*base_filters).order_by(FareRule.effective_from.desc(), FareRule.version.desc())
+            stmt = select(FareRule).where(*base_filters).order_by(*ordering)
             rule = (await self.db.execute(stmt)).scalars().first()
 
-        if not rule:
-            # Check if category_id was given by vehicle code or name
-            cat_stmt = select(VehicleCategory).where(
-                or_(
-                    VehicleCategory.id == category_id,
-                    VehicleCategory.code == category_id,
-                    VehicleCategory.code == category_id.upper()
-                )
-            )
-            cat_res = await self.db.execute(cat_stmt)
-            cat = cat_res.scalars().first()
-            if cat:
-                cat_base_filters = [
-                    FareRule.category_id == cat.id,
-                    FareRule.is_active == True,
-                    FareRule.workflow_status.in_(["ACTIVE", "APPROVED"]),
-                    FareRule.effective_from <= now,
-                    (FareRule.effective_until.is_(None) | (FareRule.effective_until > now)),
-                ]
-                if city_code:
-                    stmt_cat_city = select(FareRule).where(*cat_base_filters, FareRule.city_code == city_code).order_by(FareRule.effective_from.desc(), FareRule.version.desc())
-                    rule = (await self.db.execute(stmt_cat_city)).scalars().first()
-                    if not rule:
-                        stmt_cat_univ = select(FareRule).where(*cat_base_filters, FareRule.city_code.is_(None)).order_by(FareRule.effective_from.desc(), FareRule.version.desc())
-                        rule = (await self.db.execute(stmt_cat_univ)).scalars().first()
-                else:
-                    cat_rule_stmt = select(FareRule).where(*cat_base_filters).order_by(FareRule.effective_from.desc(), FareRule.version.desc())
-                    rule = (await self.db.execute(cat_rule_stmt)).scalars().first()
-
-        if not rule:
+        if rule is None:
             city_str = f" in city '{city_code}'" if city_code else ""
-            raise HTTPException(
+            raise FareRuleNotFoundError(
                 status_code=status.HTTP_404_NOT_FOUND,
-                detail=f"No active fare rule configured in database for vehicle category '{category_id}'{city_str}. Please configure via Admin Controls."
+                detail=(
+                    f"No active fare rule configured for vehicle category "
+                    f"'{category.code}'{city_str}. Configure an applicable tariff in Admin."
+                ),
             )
         return rule
 
@@ -124,7 +134,8 @@ class FareService:
         city_code: Optional[str] = None
     ) -> Dict[str, Any]:
         resolved_city = await self.resolve_operating_city(city_code, pickup_lat, pickup_lng, dest_lat, dest_lng)
-        rule = await self.get_active_rule_for_category(category_id, city_code=resolved_city)
+        category = await self.resolve_active_category(category_id)
+        rule = await self.get_active_rule_for_category(category.id, city_code=resolved_city)
         route = await self.maps_provider.get_route(pickup_lat, pickup_lng, dest_lat, dest_lng)
 
         # Distance & Time charges in minor currency units (paise/cents)
@@ -135,7 +146,7 @@ class FareService:
         
         # Minimum fare guard & surge multiplier
         calculated_fare = max(subtotal, rule.minimum_fare_cents)
-        surge_mult = max(rule.surge_multiplier or 1.0, await self.get_surge_multiplier(category_id, pickup_lat, pickup_lng))
+        surge_mult = max(rule.surge_multiplier or 1.0, await self.get_surge_multiplier(category.id, pickup_lat, pickup_lng))
         tax_pct = getattr(rule, "tax_percentage", 5.0) or 5.0
         tax_charge = round(calculated_fare * (tax_pct / 100.0))
         total_fare_cents = round(calculated_fare * surge_mult) + tax_charge
@@ -155,24 +166,8 @@ class FareService:
         fare_min_cents = max(rule.minimum_fare_cents, round(total_fare_cents * 0.94))
         fare_max_cents = round(total_fare_cents * 1.08)
 
-        # Resolve real category UUID to satisfy foreign key constraint on fare_estimates
-        real_category_id = getattr(rule, "category_id", None)
-        if not real_category_id or len(str(real_category_id)) != 36:
-            cat_stmt = select(VehicleCategory).where(
-                or_(
-                    VehicleCategory.id == category_id,
-                    VehicleCategory.code == category_id,
-                    VehicleCategory.code == category_id.upper()
-                )
-            )
-            cat_obj = (await self.db.execute(cat_stmt)).scalars().first()
-            if cat_obj:
-                real_category_id = cat_obj.id
-            else:
-                raise HTTPException(
-                    status_code=status.HTTP_404_NOT_FOUND,
-                    detail=f"Vehicle category '{category_id}' not found in database."
-                )
+        # Persist the canonical database category ID, never a client-supplied code/alias.
+        real_category_id = category.id
 
         # Persist estimate snapshot for auditable validation when booking
         expires_at = datetime.now(timezone.utc) + timedelta(minutes=15)
@@ -211,7 +206,7 @@ class FareService:
             "estimate_id": estimate.id,
             "fare_rule_id": rule.id,
             "fare_rule_version": rule.version,
-            "category_id": category_id,
+            "category_id": real_category_id,
             "city_code": resolved_city,
             "distance_km": round(route.distance_km, 2),
             "estimated_duration_minutes": round(route.duration_minutes, 1),
@@ -275,7 +270,9 @@ class FareService:
                     "icon_url": cat.icon_url,
                     "estimate": estimate
                 })
-            except Exception:
+            except FareRuleNotFoundError:
+                # Only an unconfigured category is omitted. Route/provider 404s and
+                # every other operational failure remain visible to the caller.
                 continue
         return comparisons
 

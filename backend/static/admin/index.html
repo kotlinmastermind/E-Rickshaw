@@ -2356,14 +2356,9 @@
                 <div class="col-span-2">
                     <label class="block text-[11px] text-cyan-glow font-semibold mb-1">Target Operating City (India-Wide
                         Multi-City)</label>
-                    <select id="tariff-input-city"
+                    <input id="tariff-input-city" type="text" required minlength="2" maxlength="32"
+                        autocomplete="off" placeholder="Enter operating city code (e.g. PATNA)"
                         class="w-full bg-card border border-border rounded-xl px-3 py-2 text-xs text-white focus:outline-none focus:border-cyan-glow font-bold">
-                        <option value="DELHI_NCR">Delhi NCR (DELHI_NCR)</option>
-                        <option value="PATNA">Patna (PATNA)</option>
-                        <option value="MUMBAI">Mumbai (MUMBAI)</option>
-                        <option value="LUCKNOW">Lucknow (LUCKNOW)</option>
-                        <option value="BENGALURU">Bengaluru (BENGALURU)</option>
-                    </select>
                 </div>
                 <div>
                     <label class="block text-[11px] text-slate-300 font-semibold mb-1">Base Fare (₹)</label>
@@ -3740,6 +3735,7 @@
             document.getElementById('tariff-input-min-fare').value = cat.minimumFareRupees ?? parseNum(cat.minFare, 20);
             document.getElementById('tariff-input-surge').value = cat.surgeMultiplier ?? 1.0;
             document.getElementById('tariff-input-cancellation').value = 10;
+            document.getElementById('tariff-input-city').value = '';
             document.getElementById('tariff-input-reason').value = '';
 
             document.getElementById('modal-tariff-edit').classList.remove('hidden');
@@ -3762,7 +3758,11 @@
             const minFare = parseFloat(document.getElementById('tariff-input-min-fare').value) || 0;
             const surge = parseFloat(document.getElementById('tariff-input-surge').value) || 1.0;
             const cancellation = parseFloat(document.getElementById('tariff-input-cancellation').value) || 10;
-            const cityCode = document.getElementById('tariff-input-city')?.value || 'DELHI_NCR';
+            const cityCode = (document.getElementById('tariff-input-city')?.value || '').trim().toUpperCase();
+            if (cityCode.length < 2 || cityCode.length > 32) {
+                showToast('Enter a valid operating city code before updating the tariff.');
+                return;
+            }
             const reason = document.getElementById('tariff-input-reason').value.trim() || 'Admin runtime tariff adjustment via Controls Center';
 
             showToast(`Applying runtime tariff update for ${cat.name} (${cityCode})...`);

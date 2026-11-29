@@ -39,6 +39,7 @@ async def test_admin_runtime_fare_update_reflects_immediately_in_estimates(db_se
     initial_rule = FareRule(
         id=f"rule_init_{suffix}",
         category_id=cat.id,
+        city_code="DELHI_NCR",
         version=1,
         base_fare_cents=3000,
         per_km_cents=1000,
@@ -103,6 +104,7 @@ async def test_admin_runtime_fare_update_reflects_immediately_in_estimates(db_se
             update_resp = await client.put(
                 f"/api/v1/admin/fares/category/{cat.id}",
                 json={
+                    "city_code": "DELHI_NCR",
                     "base_fare_rupees": 50.0,
                     "per_km_rupees": 15.0,
                     "per_minute_rupees": 2.0,
