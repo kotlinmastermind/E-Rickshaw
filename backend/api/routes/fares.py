@@ -29,7 +29,7 @@ class FareCompareRequest(BaseModel):
 class PriceLockRequest(BaseModel):
     ride_id: Optional[str] = None
     lock_duration_hours: int = 24
-    category_id: Optional[str] = "E_AUTO"
+    category_id: Optional[str] = None
     city_code: Optional[str] = None
     pickup_latitude: Optional[float] = None
     pickup_longitude: Optional[float] = None
@@ -105,7 +105,7 @@ async def lock_fare_price(payload: PriceLockRequest, db: AsyncSession = Depends(
             id=str(uuid.uuid4()),
             customer_id=None,
             category_id=real_category_id,
-            city_code=estimate.get("city_code", "DELHI_NCR"),
+            city_code=estimate.get("city_code"),
             fare_rule_id=estimate["fare_rule_id"],
             fare_rule_version=estimate.get("fare_rule_version", 1),
             pickup_latitude=payload.pickup_latitude,
