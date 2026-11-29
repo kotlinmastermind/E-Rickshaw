@@ -498,7 +498,12 @@ class AdminGovernanceService:
         if not category:
             raise HTTPException(404, f"Vehicle category '{category_identifier}' not found.")
 
-        city_code = (values.get("city_code") or "DELHI_NCR").strip().upper()
+        city_code = (values.get("city_code") or "").strip().upper()
+        if not city_code:
+            raise HTTPException(
+                status_code=422,
+                detail="city_code is required for a runtime tariff update. Select the operating city explicitly.",
+            )
 
         # Find existing active rule for this specific city & category
         current_stmt = select(FareRule).where(
