@@ -96,3 +96,45 @@ async def test_uncertain_order_attempt_blocks_new_order_when_receipt_lookup_fail
 
     assert exc.value.status_code == 503
     assert "no replacement order was created" in exc.value.detail
+
+@pytest.mark.asyncio
+async def test_uncertain_order_attempt_blocks_replacement_during_eventual_consistency_window(monkeypatch):
+    class _Scalars:
+        def all(self):
+            from datetime import datetime, timezone
+            return [SimpleNamespace(
+                id="attempt-2",
+                status="UNCERTAIN",
+                amount_cents=15000,
+                receipt="receipt-456",
+                created_at=datetime.now(timezone.utc),
+            )]
+
+    class _Result:
+        def scalars(self):
+            return _Scalars()
+
+    class _DB:
+        async def execute(self, statement):
+            return _Result()
+
+    class _Provider:
+        async def fetch_orders_by_receipt(self, receipt):
+            return {"items": []}
+
+    monkeypatch.setattr(
+        "backend.application.services.payment_service.get_payment_provider",
+        lambda: _Provider(),
+    )
+    service = PaymentService(_DB())
+
+    with pytest.raises(HTTPException) as exc:
+        await service._reconcile_uncertain_attempts(
+            payment=SimpleNamespace(id="payment-2"),
+            amount_cents=15000,
+            currency="INR",
+            fallback_receipt="receipt-456",
+        )
+
+    assert exc.value.status_code == 503
+    assert "no replacement order was created" in exc.value.detail
