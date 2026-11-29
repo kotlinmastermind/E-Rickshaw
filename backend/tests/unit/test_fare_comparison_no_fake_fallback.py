@@ -1460,8 +1460,8 @@ async def test_fare_comparison_does_not_hide_unexpected_service_failures(db_sess
 
     async def fail_estimate(*args, **kwargs):
         raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="Routing provider temporarily unavailable",
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Routing provider found no route for these coordinates",
         )
 
     monkeypatch.setattr(service, "resolve_operating_city", resolve_city)
@@ -1474,4 +1474,5 @@ async def test_fare_comparison_does_not_hide_unexpected_service_failures(db_sess
             dest_lat=28.6129,
             dest_lng=77.2295,
         )
-    assert exc_info.value.status_code == status.HTTP_503_SERVICE_UNAVAILABLE
+    assert exc_info.value.status_code == status.HTTP_404_NOT_FOUND
+    assert "Routing provider" in exc_info.value.detail
