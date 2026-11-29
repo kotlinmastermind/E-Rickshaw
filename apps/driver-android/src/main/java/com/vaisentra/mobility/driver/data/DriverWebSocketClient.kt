@@ -196,8 +196,10 @@ object DriverWebSocketClient {
                         return
                     }
 
-                    val rideId = eventPayload.optString("ride_id")
+                    val eventRideId = eventPayload.optString("ride_id")
                         .ifBlank { json.optString("ride_id") }
+                    if (eventRideId != rideId) return
+
                     val status = eventPayload.optString("status")
                         .ifBlank { json.optString("status") }
                         .ifBlank {
@@ -214,8 +216,8 @@ object DriverWebSocketClient {
                         }
                         .uppercase()
 
-                    if (rideId.isNotBlank() && status.isNotBlank()) {
-                        DriverRepository.updateActiveRideStatus(rideId, status)
+                    if (eventRideId.isNotBlank() && status.isNotBlank()) {
+                        DriverRepository.updateActiveRideStatus(eventRideId, status)
                         if (status == "CANCELLED" || event == "RIDE_CANCELLED") {
                             DriverRepository.handleRideCancelledByPassenger()
                         }

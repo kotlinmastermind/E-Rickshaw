@@ -76,6 +76,10 @@ object RiderWebSocketClient {
                         "RIDE_ACCEPTED", "DRIVER_ARRIVED", "TRIP_STARTED",
                         "TRIP_PAUSED", "TRIP_RESUMED", "TRIP_COMPLETED",
                         "RIDE_CANCELLED", "RIDE_EXPIRED" -> {
+                            val eventRideId = payload.optString("ride_id")
+                                .ifBlank { json.optString("ride_id") }
+                            if (eventRideId != rideId) return
+
                             val status = payload.optString("status").ifBlank {
                                 json.optString("status")
                             }.ifBlank {

@@ -597,8 +597,8 @@ class RideService:
             if not all(checks.get(key) is True for key in ("passenger_belongings_returned", "vehicle_cabin_checked", "dropoff_safe", "fare_explained")):
                 raise HTTPException(status_code=409, detail="Complete and save all trip completion checks before finishing.")
 
-        if ride.status != RideStatus.IN_PROGRESS.value:
-            raise HTTPException(status_code=409, detail="Only an active, unpaused trip can be completed.")
+        if ride.status not in (RideStatus.IN_PROGRESS.value, RideStatus.PAUSED.value):
+            raise HTTPException(status_code=409, detail="Only an active trip can be completed.")
 
         RideStateMachine.validate_transition(ride.status, RideStatus.COMPLETED.value, ActorRole.DRIVER.value)
 

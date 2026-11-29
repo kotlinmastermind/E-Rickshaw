@@ -17,6 +17,7 @@ from backend.infrastructure.security.crypto import (
 )
 from backend.application.services.auth_service import AuthService
 from backend.application.services.ride_service import RideService
+from backend.application.services.driver_trip_operations_service import DriverTripOperationsService
 from backend.application.services.driver_onboarding_service import DriverOnboardingService
 from backend.application.services.live_location_service import LiveLocationService
 
@@ -171,6 +172,7 @@ async def test_ride_state_machine_strict_transitions():
     assert RideStateMachine.can_transition("ASSIGNED", "ARRIVED", "DRIVER") is True
     assert RideStateMachine.can_transition("ARRIVED", "IN_PROGRESS", "DRIVER") is True
     assert RideStateMachine.can_transition("IN_PROGRESS", "COMPLETED", "DRIVER") is True
+    assert RideStateMachine.can_transition("PAUSED", "COMPLETED", "DRIVER") is True
     assert RideStateMachine.can_transition("REQUESTED", "CANCELLED", "CUSTOMER") is True
 
     # 2. Illegal transitions must be strictly forbidden
@@ -418,7 +420,8 @@ async def test_ride_cancellation_grace_window_and_fee_calculation(db_session):
 
 
 @pytest.mark.asyncio
-async def test_ride_start_otp_verification_and_completion(db_session):
+@pytest.mark.parametrize("pause_before_finish", [False, True])
+async def test_ride_start_otp_verification_and_completion(db_session, pause_before_finish):
     """
     Task 063, 064, 065: Verify that ride commencement requires correct OTP,
     and completion finalizes fare, distance, duration, and driver availability.
@@ -472,6 +475,30 @@ async def test_ride_start_otp_verification_and_completion(db_session):
     # 2. Correct OTP accepted -> transitions to IN_PROGRESS
     start_res = await service.start_trip_with_otp(driver_user_id=d_user.id, ride_id=ride.id, otp_code=correct_otp)
     assert start_res["status"] == "IN_PROGRESS"
+
+    # A paused ride remains active and may complete without a synthetic resume.
+    if pause_before_finish:
+        pause_service = DriverTripOperationsService(db_session)
+        pause_res = await pause_service.pause_or_resume(
+            ride_id=ride.id,
+            user_id=d_user.id,
+            pause=True,
+            reason="Passenger requested a short stop"
+        )
+        assert pause_res["status"] == "PAUSED"
+
+    completion_checks = {
+        "passenger_belongings_returned": True,
+        "vehicle_cabin_checked": True,
+        "dropoff_safe": True,
+        "fare_explained": True,
+    }
+    checklist_res = await DriverTripOperationsService(db_session).submit_completion_checklist(
+        ride_id=ride.id,
+        user_id=d_user.id,
+        checklist=completion_checks
+    )
+    assert checklist_res["status"] == "READY_TO_COMPLETE"
 
     # 3. Finish trip -> COMPLETED, distance and duration finalized
     finish_res = await service.finish_trip(
