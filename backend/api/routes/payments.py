@@ -363,6 +363,21 @@ async def verify_razorpay_payment(
             "status": "AUTHORIZED",
         }
 
+    if verify_res.get("status") == "RECONCILIATION_REQUIRED":
+        # Razorpay has captured the funds, but the ride fare/ledger does not reconcile.
+        # Keep this distinct from both a failed charge and a completed ride payment.
+        return {
+            "success": True,
+            "message": "Payment was captured by Razorpay, but ride settlement requires reconciliation. Do not retry the payment.",
+            "payment_id": verify_res.get("payment_id"),
+            "order_id": verify_res.get("order_id"),
+            "ride_id": verify_res.get("ride_id"),
+            "status": "RECONCILIATION_REQUIRED",
+            "gateway_captured": True,
+            "settlement_confirmed": False,
+            "reconciliation_anomaly_id": verify_res.get("reconciliation_anomaly_id"),
+        }
+
     return {
         "success": True,
         "message": "Payment verified and recorded successfully.",
