@@ -184,7 +184,16 @@ async def test_ride_request_idempotency_key_replay():
         assert data2["ride_id"] == ride_id_1
         assert data2.get("idempotent_replay") is True
 
-        # Reusing a key for a different payload must never silently replay a different booking.
+        # A refreshed fare estimate is not a new booking intent; the persisted key still replays.
+        refreshed_estimate_retry = dict(payload, estimate_id=f"est-refresh-{uuid.uuid4()}")
+        refreshed_replay = await client.post(
+            "/api/v1/rides/request", json=refreshed_estimate_retry, headers=headers
+        )
+        assert refreshed_replay.status_code == 200, refreshed_replay.text
+        assert refreshed_replay.json()["ride_id"] == ride_id_1
+        assert refreshed_replay.json()["id"] == ride_id_1
+
+        # Reusing a key for a materially different route must never silently replay a different booking.
         changed_payload = dict(payload, destination_address="Railway Station Gate 2")
         conflict = await client.post("/api/v1/rides/request", json=changed_payload, headers=headers)
         assert conflict.status_code == 409
@@ -254,8 +263,13 @@ async def test_ride_request_idempotency_key_replay():
         assert scheduled_data["ride_id"]
         assert scheduled_data["ride_id"] != ride_id_1
 
+        refreshed_scheduled_payload = dict(
+            scheduled_payload, estimate_id=f"estimate-refresh-{uuid.uuid4()}"
+        )
         scheduled_replay = await client.post(
-            "/api/v1/rides/schedule", json=scheduled_payload, headers=scheduled_headers
+            "/api/v1/rides/schedule",
+            json=refreshed_scheduled_payload,
+            headers=scheduled_headers,
         )
         assert scheduled_replay.status_code == 200, scheduled_replay.text
         assert scheduled_replay.json()["ride_id"] == scheduled_data["ride_id"]
