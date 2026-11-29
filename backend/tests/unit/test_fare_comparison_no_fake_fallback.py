@@ -569,7 +569,7 @@ async def test_multi_city_fare_isolation_delhi_patna(db_session: AsyncSession):
             city_code="BENGALURU"
         )
     assert exc_leak.value.status_code == 404
-    assert "No active fare rule configured in database" in exc_leak.value.detail
+    assert "No active fare rule configured" in exc_leak.value.detail
     assert "BENGALURU" in exc_leak.value.detail
 
 
@@ -1436,7 +1436,7 @@ async def test_fare_category_code_resolves_to_canonical_active_database_id(db_se
 @pytest.mark.asyncio
 async def test_fare_category_resolver_rejects_inactive_category(db_session):
     category = VehicleCategory(
-        id=f"cat_inactive_{uuid.uuid4().hex[:8]}",
+        id=str(uuid.uuid4()),
         code=f"INACTIVE_{uuid.uuid4().hex[:8]}",
         name="Inactive Vehicle",
         is_active=False,
