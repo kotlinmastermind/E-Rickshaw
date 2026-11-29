@@ -343,16 +343,7 @@ class ConnectionManager:
                     raw_data = item.get("data")
                     if not raw_data:
                         continue
-                    try:
-                        envelope = json.loads(raw_data) if isinstance(raw_data, str) else raw_data
-                    except (json.JSONDecodeError, TypeError, ValueError):
-                        logger.warning("Discarding malformed Admin operational event from Redis Pub/Sub.")
-                        continue
-                    if not isinstance(envelope, dict) or envelope.get("origin") == self._worker_id:
-                        continue
-                    event = envelope.get("event")
-                    if isinstance(event, dict):
-                        await self._broadcast_admin_local(event)
+                    await self._handle_admin_pubsub_message(raw_data)
             except asyncio.CancelledError:
                 break
             except Exception:
@@ -371,6 +362,19 @@ class ConnectionManager:
                         await pubsub.close()
                     except Exception:
                         pass
+
+    async def _handle_admin_pubsub_message(self, raw_data: Any):
+        """Validate and forward one cross-worker event, ignoring this worker's echo."""
+        try:
+            envelope = json.loads(raw_data) if isinstance(raw_data, str) else raw_data
+        except (json.JSONDecodeError, TypeError, ValueError):
+            logger.warning("Discarding malformed Admin operational event from Redis Pub/Sub.")
+            return
+        if not isinstance(envelope, dict) or envelope.get("origin") == self._worker_id:
+            return
+        event = envelope.get("event")
+        if isinstance(event, dict):
+            await self._broadcast_admin_local(event)
 
     async def broadcast_admin(self, message: dict):
         """Broadcast locally and publish once for Admin sockets on other workers."""
