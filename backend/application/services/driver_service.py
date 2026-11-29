@@ -580,7 +580,7 @@ class DriverService:
             select(Ride)
             .where(
                 Ride.assigned_driver_id == driver.id,
-                Ride.status.in_(["ASSIGNED", "ARRIVED", "IN_PROGRESS"])
+                Ride.status.in_(["ASSIGNED", "ARRIVED", "IN_PROGRESS", "PAUSED"])
             )
             .order_by(desc(Ride.requested_at))
             .limit(1)
@@ -641,7 +641,7 @@ class DriverService:
             select(Ride)
             .where(
                 Ride.assigned_driver_id == driver.id,
-                Ride.status.in_(["ASSIGNED", "ARRIVED", "IN_PROGRESS"])
+                Ride.status.in_(["ASSIGNED", "ARRIVED", "IN_PROGRESS", "PAUSED"])
             )
             .order_by(desc(Ride.requested_at))
             .limit(1)

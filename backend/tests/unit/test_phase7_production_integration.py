@@ -94,7 +94,15 @@ async def test_production_ride_booking_with_coordinates(db_session):
         assert abs(ride.destination_longitude - 77.2295) < 1e-4
 
 @pytest.mark.asyncio
-async def test_end_to_end_ride_lifecycle_and_trip_breadcrumbs(db_session):
+async def test_end_to_end_ride_lifecycle_and_trip_breadcrumbs(db_session, monkeypatch):
+    from backend.api.routes.ws import ws_manager
+
+    broadcasts = []
+
+    async def capture_ride_broadcast(ride_id, payload):
+        broadcasts.append((ride_id, payload))
+
+    monkeypatch.setattr(ws_manager, "broadcast_ride_update", capture_ride_broadcast)
     # Setup test customer
     cust_user = User(
         email="cust.lifecycle@ridego.com",
@@ -244,6 +252,24 @@ async def test_end_to_end_ride_lifecycle_and_trip_breadcrumbs(db_session):
             headers={"Authorization": f"Bearer {driver_token}"}
         )
         assert telem_resp.status_code == 200
+
+        # Driver telemetry must use the same canonical WebSocket envelope as GPS pings.
+        driver_location_events = [
+            (broadcast_ride_id, event)
+            for broadcast_ride_id, event in broadcasts
+            if event.get("event_type") == "DRIVER_LOCATION_UPDATE"
+        ]
+        assert len(driver_location_events) == 1
+        broadcast_ride_id, location_event = driver_location_events[0]
+        assert broadcast_ride_id == ride_id
+        assert location_event["ride_id"] == ride_id
+        assert location_event["driver_id"] == driver_prof.id
+        assert location_event["timestamp"]
+        assert location_event["payload"]["latitude"] == 28.6180
+        assert location_event["payload"]["longitude"] == 77.2210
+        assert location_event["payload"]["speed_mps"] == pytest.approx(21.5 / 3.6)
+        assert location_event["payload"]["accuracy_m"] == 4.0
+        assert location_event["payload"]["timestamp"] == location_event["timestamp"]
 
         # 6. Driver completes trip
         finish_resp = await client.post(

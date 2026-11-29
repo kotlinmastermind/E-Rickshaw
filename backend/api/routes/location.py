@@ -668,20 +668,23 @@ async def ingest_driver_telemetry(
         try:
             from datetime import datetime, timezone
             from backend.api.routes.ws import ws_manager
+            recorded_at = datetime.now(timezone.utc).isoformat()
             event_payload = {
-                "event": "driver.location.updated",
+                "event_type": "DRIVER_LOCATION_UPDATE",
                 "ride_id": payload.ride_id,
                 "driver_id": driver_id,
-                "latitude": payload.latitude,
-                "longitude": payload.longitude,
-                "heading": payload.heading or 0.0,
-                "speed_kmh": payload.speed_kmh or 0.0,
-                "accuracy_meters": payload.accuracy_meters or 10.0,
-                "recorded_at": datetime.now(timezone.utc).isoformat(),
-                "sequence_number": int(datetime.now(timezone.utc).timestamp() * 1000)
+                "timestamp": recorded_at,
+                "payload": {
+                    "latitude": payload.latitude,
+                    "longitude": payload.longitude,
+                    "heading": payload.heading,
+                    "speed_mps": payload.speed_kmh / 3.6 if payload.speed_kmh is not None else None,
+                    "accuracy_m": payload.accuracy_meters,
+                    "timestamp": recorded_at,
+                },
             }
             if deviation_alert:
-                event_payload["deviation_alert"] = deviation_alert
+                event_payload["payload"]["deviation_alert"] = deviation_alert
             await ws_manager.broadcast_ride_update(payload.ride_id, event_payload)
         except Exception:
             pass

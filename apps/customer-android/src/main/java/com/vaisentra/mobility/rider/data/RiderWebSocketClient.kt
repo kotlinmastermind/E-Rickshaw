@@ -92,16 +92,27 @@ object RiderWebSocketClient {
                             }
                             if (status.isNotBlank()) RiderRepository.updateActiveRideStatus(status)
                         }
-                        "DRIVER_LOCATION_UPDATE", "DRIVER_LOCATION", "LOCATION_UPDATE" -> {
-                            val lat = payload.optDouble("driver_latitude", payload.optDouble("latitude", payload.optDouble("lat", Double.NaN)))
-                            val lng = payload.optDouble("driver_longitude", payload.optDouble("longitude", payload.optDouble("lng", Double.NaN)))
-                            val speedMps = if (payload.has("speed_mps") && !payload.isNull("speed_mps")) payload.optDouble("speed_mps", Double.NaN) else Double.NaN
-                            val speedKmh = if (payload.has("speed_kmh") && !payload.isNull("speed_kmh")) {
-                                payload.optDouble("speed_kmh", Double.NaN)
-                            } else if (speedMps.isFinite() && speedMps >= 0.0) {
-                                speedMps * 3.6
+                        "DRIVER_LOCATION_UPDATE" -> {
+                            // A ride channel may carry many event types; accept location only
+                            // when its envelope matches this socket's authorized ride.
+                            if (json.optString("ride_id") != rideId ||
+                                json.optString("driver_id").isBlank()
+                            ) return
+
+                            val timestamp = payload.optString("timestamp")
+                                .ifBlank { json.optString("timestamp") }
+                            if (timestamp.isBlank()) return
+
+                            val lat = payload.optDouble("latitude", Double.NaN)
+                            val lng = payload.optDouble("longitude", Double.NaN)
+                            val speedMps = if (payload.has("speed_mps") && !payload.isNull("speed_mps")) {
+                                payload.optDouble("speed_mps", Double.NaN)
                             } else null
-                            if (lat.isFinite() && lng.isFinite() && lat in -90.0..90.0 && lng in -180.0..180.0) {
+                            val speedKmh = speedMps?.takeIf { it.isFinite() && it >= 0.0 }?.times(3.6)
+
+                            if (lat.isFinite() && lng.isFinite() &&
+                                lat in -90.0..90.0 && lng in -180.0..180.0
+                            ) {
                                 RiderRepository.updateDriverLiveLocation(lat, lng, speedKmh)
                             }
                         }

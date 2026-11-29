@@ -72,10 +72,21 @@ async def test_ride_location_broadcast_matches_rider_websocket_contract(monkeypa
     assert len(broadcasts) == 1
     ride_id, payload = broadcasts[0]
     assert ride_id == "ride_ws_contract"
-    assert payload["event_type"] == "DRIVER_LOCATION_UPDATE"
-    assert payload["payload"]["latitude"] == 25.5941
-    assert payload["payload"]["longitude"] == 85.1376
-    assert payload["payload"]["speed_mps"] == 4.5
+    assert payload == {
+        "event_type": "DRIVER_LOCATION_UPDATE",
+        "ride_id": "ride_ws_contract",
+        "driver_id": "driver_ws_contract",
+        "timestamp": payload["timestamp"],
+        "payload": {
+            "latitude": 25.5941,
+            "longitude": 85.1376,
+            "heading": None,
+            "speed_mps": 4.5,
+            "accuracy_m": None,
+            "timestamp": payload["timestamp"],
+        },
+    }
+    assert payload["timestamp"]
 
 
 @pytest.mark.asyncio
