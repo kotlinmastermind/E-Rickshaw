@@ -5,7 +5,7 @@ from httpx import AsyncClient, ASGITransport
 from sqlalchemy import select
 
 from backend.main import app
-from backend.domain.models import User, DriverProfile, DriverAvailability, Ride, VehicleCategory, Session
+from backend.domain.models import User, DriverProfile, DriverAvailability, Ride, VehicleCategory, Session, DriverShift
 from backend.infrastructure.security.crypto import create_jwt_token, hash_secret
 from backend.application.services.driver_service import DriverService
 
@@ -279,3 +279,77 @@ async def test_admin_set_driver_duty_endpoint(db_session):
             assert res_offline.json()["is_online"] is False
     finally:
         app.dependency_overrides.pop(get_current_admin, None)
+
+
+@pytest.mark.asyncio
+async def test_driver_shift_status_contract_is_authoritative(db_session):
+    """Shift status returns a stable contract without synthetic odometer or earnings values."""
+    suffix = uuid.uuid4().hex[:8]
+    driver_user = User(
+        phone_number=f"+9198765{suffix[:5]}",
+        email=f"shift_status_{suffix}@vaisentra.com",
+        full_name=f"Shift Status Driver {suffix}",
+        role="driver",
+        is_active=True,
+        is_verified=True,
+    )
+    db_session.add(driver_user)
+    await db_session.flush()
+    driver_profile = DriverProfile(
+        user_id=driver_user.id,
+        license_number=f"DL-SHIFT-{suffix.upper()}",
+        approval_status="APPROVED",
+    )
+    db_session.add(driver_profile)
+    session_id = str(uuid.uuid4())
+    db_session.add(Session(
+        id=session_id,
+        user_id=driver_user.id,
+        token_hash=hash_secret(str(uuid.uuid4())),
+        is_revoked=False,
+        expires_at=datetime.now(timezone.utc) + __import__("datetime").timedelta(days=1),
+    ))
+    await db_session.commit()
+
+    token = create_jwt_token(user_id=driver_user.id, role="driver", session_id=session_id)
+    headers = {"Authorization": f"Bearer {token}"}
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as client:
+        off_duty = await client.get(
+            "/api/v1/drivers/financials/shifts/current", headers=headers
+        )
+        assert off_duty.status_code == 200, off_duty.text
+        off_data = off_duty.json()
+        assert off_data["has_active_shift"] is False
+        assert off_data["status"] == "OFF_DUTY"
+        assert off_data["active_shift"] is None
+        assert off_data["start_odometer_km"] is None
+        assert off_data["last_closing_odometer_km"] is None
+        assert off_data["forecast"] is None
+        assert off_data["compliance_reminders"] is None
+
+        started_at = datetime.now(timezone.utc) - __import__("datetime").timedelta(minutes=35)
+        shift = DriverShift(
+            driver_id=driver_profile.id,
+            started_at=started_at,
+            status="ACTIVE",
+            start_odometer_km=None,
+            shift_net_earnings_cents=0,
+        )
+        db_session.add(shift)
+        await db_session.commit()
+
+        active = await client.get(
+            "/api/v1/drivers/financials/shifts/current", headers=headers
+        )
+        assert active.status_code == 200, active.text
+        active_data = active.json()
+        assert active_data["has_active_shift"] is True
+        assert active_data["status"] == "ACTIVE"
+        assert active_data["shift_id"] == shift.id
+        assert active_data["started_at"] is not None
+        assert active_data["shift_start_time"] == active_data["started_at"]
+        assert active_data["start_odometer_km"] is None
+        assert active_data["active_shift"]["shift_id"] == shift.id
+        assert active_data["forecast"] is None
+        assert active_data["compliance_reminders"]["continuous_driving_warning"] is False
