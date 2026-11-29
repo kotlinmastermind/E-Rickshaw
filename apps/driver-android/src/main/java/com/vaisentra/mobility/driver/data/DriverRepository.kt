@@ -646,6 +646,7 @@ object DriverRepository {
                 StartShiftRequest(vehicleId = targetVehicleId, startOdometerKm = km)
             )
             if (res.isSuccessful) {
+                _isShiftActive.value = true
                 setDutyStatus(true)
                 Result.success(true)
             } else {
@@ -661,6 +662,7 @@ object DriverRepository {
         return try {
             val res = DriverNetworkClient.apiService.endShift(EndShiftRequest(endOdometerKm = km))
             if (res.isSuccessful) {
+                _isShiftActive.value = false
                 setDutyStatus(false)
                 Result.success(true)
             } else {
@@ -672,11 +674,12 @@ object DriverRepository {
         }
     }
 
-    suspend fun fetchShiftStatus(): Result<Map<String, Any>> {
+    suspend fun fetchShiftStatus(): Result<DriverShiftStatusDto> {
         return try {
             val res = DriverNetworkClient.apiService.getShiftStatus()
             val body = res.body()
             if (res.isSuccessful && body != null) {
+                body.hasActiveShift?.let { _isShiftActive.value = it }
                 Result.success(body)
             } else {
                 Result.failure(IllegalStateException("getShiftStatus HTTP ${res.code()}"))

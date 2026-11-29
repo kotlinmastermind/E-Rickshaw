@@ -110,7 +110,7 @@ interface DriverApiService {
     suspend fun endShift(@Body request: EndShiftRequest): Response<Map<String, Any>>
 
     @GET("api/v1/drivers/financials/shifts/current")
-    suspend fun getShiftStatus(): Response<Map<String, Any>>
+    suspend fun getShiftStatus(): Response<DriverShiftStatusDto>
 
     @POST("api/v1/drivers/duty/vehicle-inspection")
     suspend fun submitPreShiftInspection(@Body body: PreShiftInspectionRequest): Response<Map<String, Any>>

@@ -713,24 +713,29 @@ fun ShiftStartScreen(onNavigate: (String) -> Unit) {
     var batterySoc by remember { mutableStateOf("") }
     var isSubmitting by remember { mutableStateOf(false) }
     var lastClosingInfo by remember { mutableStateOf<String?>(null) }
+    var isShiftActive by remember { mutableStateOf(false) }
+    var isStatusLoading by remember { mutableStateOf(true) }
+    var statusError by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
 
     LaunchedEffect(Unit) {
         DriverRepository.fetchDriverVehicles()
-        scope.launch {
-            val statusRes = DriverRepository.fetchShiftStatus()
-            statusRes.getOrNull()?.let { data ->
-                val lastClosing = (data["last_closing_odometer_km"] as? Number)?.toDouble()
-                    ?: (data["start_odometer_km"] as? Number)?.toDouble()
+        val statusRes = DriverRepository.fetchShiftStatus()
+        statusRes.onSuccess { data ->
+            if (data.hasActiveShift == null) {
+                statusError = "Shift status response is incomplete. Please retry."
+            } else {
+                isShiftActive = data.hasActiveShift
+                val lastClosing = data.lastClosingOdometerKm ?: data.startOdometerKm
                 if (lastClosing != null && lastClosing > 0) {
                     odoReading = lastClosing.toInt().toString()
                     lastClosingInfo = "Previous closing meter: ${lastClosing.toInt()} km"
                 }
             }
-            if (odoReading.isBlank()) {
-                odoReading = ""
-            }
+        }.onFailure { error ->
+            statusError = error.message ?: "Shift status could not be loaded."
         }
+        isStatusLoading = false
     }
 
     Column(
@@ -743,7 +748,19 @@ fun ShiftStartScreen(onNavigate: (String) -> Unit) {
         CockpitHeader(title = "Start Duty Shift", subtitle = "Opening meter declaration", onBack = { onNavigate("duty_dashboard") })
         Spacer(modifier = Modifier.height(16.dp))
 
-        if (lastClosingInfo != null) {
+        if (statusError != null) {
+            CockpitCard(borderColor = PilotCrimson) {
+                Text(text = statusError ?: "Shift status could not be loaded.", color = PilotCrimson, fontSize = 12.sp)
+            }
+            Spacer(modifier = Modifier.height(12.dp))
+        }
+        if (isShiftActive) {
+            CockpitCard(borderColor = PilotAmber) {
+                Text(text = "An active shift already exists. End the current shift before starting another.", color = PilotAmber, fontSize = 12.sp)
+            }
+            Spacer(modifier = Modifier.height(12.dp))
+        }
+        if (lastClosingInfo != null && !isShiftActive) {
             CockpitCard(borderColor = PilotElectricCyan) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -758,23 +775,22 @@ fun ShiftStartScreen(onNavigate: (String) -> Unit) {
         }
 
         CockpitCard {
-            CockpitTextField(value = odoReading, onValueChange = { odoReading = it }, placeholder = "e.g. 48210", label = "Opening Odometer (km)")
+            CockpitTextField(value = odoReading, onValueChange = { odoReading = it }, placeholder = "Enter current meter reading", label = "Opening Odometer (km)")
             Spacer(modifier = Modifier.height(12.dp))
             CockpitTextField(value = batterySoc, onValueChange = { batterySoc = it }, placeholder = "e.g. 95", label = "Battery SoC Percentage (%)", trailingText = "BATTERY OK ✓")
             Spacer(modifier = Modifier.height(20.dp))
             CockpitButton(
                 text = if (isSubmitting) "Starting Shift in Backend..." else "Unlock Shift & Go Online",
-                enabled = !isSubmitting && odoReading.isNotBlank(),
+                enabled = !isSubmitting && !isStatusLoading && statusError == null && !isShiftActive && (odoReading.toDoubleOrNull()?.let { it >= 0 } == true),
                 onClick = {
-                    val odo = odoReading.toDoubleOrNull() ?: 0.0
+                    val odo = odoReading.toDoubleOrNull() ?: return@CockpitButton
                     val soc = batterySoc.toIntOrNull() ?: 95
                     isSubmitting = true
                     scope.launch {
                         val res = DriverRepository.startShiftOdometer(odo, soc)
                         isSubmitting = false
                         if (res.isSuccess) {
-                            DriverRepository.setDutyStatus(true)
-                            DriverDialogController.showToast("Shift started! Odometer $odo km saved to Supabase.")
+                            DriverDialogController.showToast("Shift started! Opening odometer $odo km saved.")
                             onNavigate("duty_dashboard")
                         } else {
                             DriverDialogController.showToast("Start shift failed: ${res.exceptionOrNull()?.message}")
@@ -794,23 +810,25 @@ fun ShiftEndScreen(onNavigate: (String) -> Unit) {
     var startOdo by remember { mutableStateOf<Double?>(null) }
     var shiftStartedAt by remember { mutableStateOf<String?>(null) }
     var isSubmitting by remember { mutableStateOf(false) }
+    var isStatusLoading by remember { mutableStateOf(true) }
+    var hasActiveShift by remember { mutableStateOf(false) }
+    var statusError by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
 
     LaunchedEffect(Unit) {
-        scope.launch {
-            val statusRes = DriverRepository.fetchShiftStatus()
-            statusRes.getOrNull()?.let { data ->
-                val sOdo = (data["start_odometer_km"] as? Number)?.toDouble()
-                if (sOdo != null && sOdo > 0) {
-                    startOdo = sOdo
-                    closingOdo = (sOdo + 15.0).toInt().toString()
-                }
-                shiftStartedAt = data["shift_start_time"]?.toString() ?: data["started_at"]?.toString()
+        val statusRes = DriverRepository.fetchShiftStatus()
+        statusRes.onSuccess { data ->
+            if (data.hasActiveShift == null) {
+                statusError = "Shift status response is incomplete. Please retry."
+            } else {
+                hasActiveShift = data.hasActiveShift
+                startOdo = data.startOdometerKm
+                shiftStartedAt = data.startedAt ?: data.shiftStartTime
             }
-            if (closingOdo.isBlank()) {
-                closingOdo = ""
-            }
+        }.onFailure { error ->
+            statusError = error.message ?: "Shift status could not be loaded."
         }
+        isStatusLoading = false
     }
 
     Column(
@@ -823,13 +841,24 @@ fun ShiftEndScreen(onNavigate: (String) -> Unit) {
         CockpitHeader(title = "End Duty Shift", subtitle = "Closing meter & vehicle handover", onBack = { onNavigate("duty_dashboard") })
         Spacer(modifier = Modifier.height(16.dp))
 
-        if (startOdo != null) {
+        if (statusError != null) {
+            CockpitCard(borderColor = PilotCrimson) {
+                Text(text = statusError ?: "Shift status could not be loaded.", color = PilotCrimson, fontSize = 12.sp)
+            }
+            Spacer(modifier = Modifier.height(12.dp))
+        } else if (!isStatusLoading && !hasActiveShift) {
+            CockpitCard(borderColor = PilotAmber) {
+                Text(text = "There is no active shift to close.", color = PilotAmber, fontSize = 12.sp)
+            }
+            Spacer(modifier = Modifier.height(12.dp))
+        }
+        if (hasActiveShift) {
             CockpitCard(borderColor = PilotAmber) {
                 Text(text = "Active Shift in Progress", color = PilotAmber, fontSize = 13.sp, fontWeight = FontWeight.Bold)
                 Spacer(modifier = Modifier.height(4.dp))
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                     Text(text = "Shift Opening Meter:", color = PilotTextMuted, fontSize = 12.sp)
-                    Text(text = "${startOdo?.toInt()} km", color = PilotTextWhite, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                    Text(text = startOdo?.let { "${it.toInt()} km" } ?: "Not recorded", color = PilotTextWhite, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                 }
                 if (!shiftStartedAt.isNullOrBlank()) {
                     Spacer(modifier = Modifier.height(2.dp))
@@ -840,7 +869,7 @@ fun ShiftEndScreen(onNavigate: (String) -> Unit) {
         }
 
         CockpitCard {
-            CockpitTextField(value = closingOdo, onValueChange = { closingOdo = it }, placeholder = "e.g. 48292", label = "Closing Odometer Reading (km)")
+            CockpitTextField(value = closingOdo, onValueChange = { closingOdo = it }, placeholder = "Enter current meter reading", label = "Closing Odometer Reading (km)")
             val currentClosing = closingOdo.toDoubleOrNull()
             if (startOdo != null && currentClosing != null) {
                 val distance = currentClosing - (startOdo ?: 0.0)
@@ -854,10 +883,10 @@ fun ShiftEndScreen(onNavigate: (String) -> Unit) {
             }
             Spacer(modifier = Modifier.height(20.dp))
             CockpitButton(
-                text = if (isSubmitting) "Closing Shift in Supabase..." else "Close Shift & Submit Handover",
-                enabled = !isSubmitting && closingOdo.isNotBlank(),
+                text = if (isSubmitting) "Closing Shift..." else "Close Shift & Submit Handover",
+                enabled = !isSubmitting && !isStatusLoading && hasActiveShift && (closingOdo.toDoubleOrNull()?.let { it >= 0 } == true),
                 onClick = {
-                    val odo = closingOdo.toDoubleOrNull() ?: 0.0
+                    val odo = closingOdo.toDoubleOrNull() ?: return@CockpitButton
                     if (startOdo != null && odo < (startOdo ?: 0.0)) {
                         DriverDialogController.showToast("Closing odometer cannot be less than opening odometer (${startOdo?.toInt()} km)")
                         return@CockpitButton
@@ -867,8 +896,7 @@ fun ShiftEndScreen(onNavigate: (String) -> Unit) {
                         val res = DriverRepository.endShiftOdometer(odo)
                         isSubmitting = false
                         if (res.isSuccess) {
-                            DriverRepository.setDutyStatus(false)
-                            DriverDialogController.showToast("Shift ended! Odometer $odo km saved to database.")
+                            DriverDialogController.showToast("Shift ended! Closing odometer $odo km saved.")
                             onNavigate("shift_summary")
                         } else {
                             DriverDialogController.showToast("End shift failed: ${res.exceptionOrNull()?.message}")
