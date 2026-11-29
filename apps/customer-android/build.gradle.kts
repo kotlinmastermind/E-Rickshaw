@@ -76,16 +76,19 @@ android {
 }
 
 // Razorpay Checkout 1.6.40 publishes standard-core with the dynamic Maven version
-// "LATEST". Resolve that transitive request to a fixed, published version so CI and
-// production builds do not need mutable Maven metadata for every dependency resolution.
+// "LATEST"/"latest.integration". Resolve either spelling to a fixed version so CI
+// and production builds do not need mutable Maven metadata for every dependency resolution.
 configurations.configureEach {
     resolutionStrategy.eachDependency {
         if (requested.group == "com.razorpay" &&
             requested.name == "standard-core" &&
-            requested.version == "LATEST"
+            requested.version.equals("LATEST", ignoreCase = true) ||
+            (requested.group == "com.razorpay" &&
+                requested.name == "standard-core" &&
+                requested.version.equals("latest.integration", ignoreCase = true))
         ) {
             useVersion("1.7.22")
-            because("Pin Razorpay's dynamic LATEST transitive dependency for reproducible builds")
+            because("Pin Razorpay's dynamic transitive dependency for reproducible builds")
         }
     }
 }
@@ -132,4 +135,3 @@ if (file("google-services.json").exists()) {
 } else if (gradle.startParameter.taskNames.any { it.contains("Release", ignoreCase = true) }) {
     throw GradleException("Missing google-services.json for release build. Firebase FCM will not function.")
 }
-
