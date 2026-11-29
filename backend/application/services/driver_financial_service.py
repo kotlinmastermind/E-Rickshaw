@@ -503,8 +503,8 @@ class DriverFinancialService:
             vehicle_id=vehicle_id,
             started_at=now,
             status="ACTIVE",
-            start_odometer_km=start_odometer_km or 42150.0,
-            shift_forecast_cents=450000  # Default initial forecast ₹4,500
+            start_odometer_km=start_odometer_km,
+            shift_forecast_cents=0
         )
         self.db.add(shift)
         await self.db.commit()
@@ -516,8 +516,7 @@ class DriverFinancialService:
             "status": "ACTIVE",
             "started_at": shift.started_at.isoformat(),
             "start_odometer_km": shift.start_odometer_km,
-            "initial_forecast_rupees": 4500.0,
-            "message": "Executive Chauffeur Shift commenced. Telemetry active."
+            "message": "Driver shift started."
         }
 
     async def end_shift(self, user_id_or_driver_id: str, end_odometer_km: Optional[float] = None) -> Dict[str, Any]:
@@ -534,7 +533,9 @@ class DriverFinancialService:
         duration_minutes = int((now - start_dt).total_seconds() / 60)
         shift.ended_at = now
         shift.status = "COMPLETED"
-        shift.end_odometer_km = end_odometer_km or ((shift.start_odometer_km or 42150.0) + max(15.0, duration_minutes * 0.4))
+        if end_odometer_km is not None and shift.start_odometer_km is not None and end_odometer_km < shift.start_odometer_km:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Closing odometer cannot be less than the opening odometer.")
+        shift.end_odometer_km = end_odometer_km
         shift.online_minutes = duration_minutes
         shift.on_trip_minutes = int(duration_minutes * 0.65)
         shift.idle_minutes = duration_minutes - shift.on_trip_minutes - shift.break_minutes
@@ -552,7 +553,7 @@ class DriverFinancialService:
             "trips_completed": shift.trips_completed,
             "shift_gross_earnings_rupees": round(shift.shift_gross_earnings_cents / 100, 2),
             "shift_net_earnings_rupees": round(shift.shift_net_earnings_cents / 100, 2),
-            "distance_km": round((shift.end_odometer_km or 0) - (shift.start_odometer_km or 0), 1),
+            "distance_km": round(shift.end_odometer_km - shift.start_odometer_km, 1) if shift.end_odometer_km is not None and shift.start_odometer_km is not None else None,
             "message": "Shift concluded successfully. Final earnings synchronized to ledger."
         }
 
@@ -560,72 +561,121 @@ class DriverFinancialService:
         driver = await self._get_driver_profile(user_id_or_driver_id)
         now = datetime.now(timezone.utc)
 
-        stmt = select(DriverShift).where(DriverShift.driver_id == driver.id, DriverShift.status.in_(["ACTIVE", "PAUSED_BREAK"]))
+        stmt = (
+            select(DriverShift)
+            .where(
+                DriverShift.driver_id == driver.id,
+                DriverShift.status.in_(["ACTIVE", "PAUSED_BREAK"])
+            )
+            .order_by(DriverShift.started_at.desc())
+            .limit(1)
+        )
         res = await self.db.execute(stmt)
         shift = res.scalars().first()
 
         if not shift:
-            last_shift_stmt = select(DriverShift).where(DriverShift.driver_id == driver.id).order_by(DriverShift.created_at.desc()).limit(1)
+            last_shift_stmt = (
+                select(DriverShift)
+                .where(DriverShift.driver_id == driver.id)
+                .order_by(DriverShift.created_at.desc())
+                .limit(1)
+            )
             last_res = await self.db.execute(last_shift_stmt)
             last_shift = last_res.scalars().first()
-            last_odo = (last_shift.end_odometer_km or last_shift.start_odometer_km) if last_shift else 48210.0
+            last_odo = None
+            if last_shift is not None:
+                last_odo = (
+                    last_shift.end_odometer_km
+                    if last_shift.end_odometer_km is not None
+                    else last_shift.start_odometer_km
+                )
             return {
                 "has_active_shift": False,
                 "active_shift": None,
+                "shift_id": None,
                 "status": "OFF_DUTY",
-                "last_closing_odometer_km": float(last_odo or 48210.0),
+                "started_at": None,
+                "shift_start_time": None,
+                "start_odometer_km": None,
+                "last_closing_odometer_km": float(last_odo) if last_odo is not None else None,
+                "elapsed_minutes": None,
+                "elapsed_hours": None,
+                "continuous_driving_minutes": None,
+                "trips_completed": None,
+                "current_net_earnings_cents": None,
+                "current_net_earnings_rupees": None,
                 "forecast": None,
-                "work_hour_reminders": None
+                "compliance_reminders": None,
             }
 
-        start_dt = shift.started_at if shift.started_at.tzinfo else shift.started_at.replace(tzinfo=timezone.utc)
-        elapsed_mins = int((now - start_dt).total_seconds() / 60)
-        continuous_mins = max(0, elapsed_mins - shift.break_minutes)
-        shift.online_minutes = elapsed_mins
-        shift.continuous_driving_minutes = continuous_mins
+        start_dt = (
+            shift.started_at
+            if shift.started_at.tzinfo
+            else shift.started_at.replace(tzinfo=timezone.utc)
+        )
+        elapsed_mins = max(0, int((now - start_dt).total_seconds() / 60))
+        continuous_mins = max(0, elapsed_mins - (shift.break_minutes or 0))
 
-        # Forecast calculation (Feature 254):
-        # Current pace per hour + projected remaining hours up to an 8-hour shift
-        remaining_hours = max(1.0, 8.0 - (elapsed_mins / 60.0))
-        hourly_pace = (shift.shift_net_earnings_cents / max(1.0, elapsed_mins / 60.0)) if shift.shift_net_earnings_cents > 0 else 60000
-        forecast_cents = int(shift.shift_net_earnings_cents + (hourly_pace * remaining_hours))
-        shift.shift_forecast_cents = forecast_cents
+        # Forecast only from earnings actually recorded for this shift. Do not
+        # fabricate an hourly pace or a high-confidence projection before a ride
+        # has contributed real earnings.
+        forecast = None
+        if shift.shift_net_earnings_cents > 0:
+            elapsed_hours = elapsed_mins / 60.0
+            remaining_hours = max(0.0, 8.0 - elapsed_hours)
+            hourly_pace = shift.shift_net_earnings_cents / max(1.0, elapsed_hours)
+            forecast_cents = int(
+                shift.shift_net_earnings_cents + (hourly_pace * remaining_hours)
+            )
+            forecast = {
+                "projected_shift_total_cents": forecast_cents,
+                "projected_shift_total_rupees": round(forecast_cents / 100, 2),
+                "remaining_hours": round(remaining_hours, 1),
+                "confidence_level": "ESTIMATE",
+                "notes": "Projection uses only earnings recorded in this shift so far.",
+            }
 
-        # Compliance reminders (Feature 271 & 272)
-        needs_break = continuous_mins >= 240  # 4 hours continuous driving
-        over_limit = elapsed_mins >= 600       # 10 hours max shift limit
-
-        return {
-            "has_active_shift": True,
+        needs_break = continuous_mins >= 240
+        over_limit = elapsed_mins >= 600
+        compliance_reminders = {
+            "continuous_driving_warning": needs_break,
+            "max_shift_limit_reached": over_limit,
+            "break_recommended": needs_break or (
+                continuous_mins >= 120 and (shift.break_minutes or 0) == 0
+            ),
+            "advisory_message": (
+                "Mandatory 10-hour daily drive cap reached. Please conclude shift."
+                if over_limit
+                else "You have driven continuously for over 4 hours. A 15-minute wellness break is required."
+                if needs_break
+                else "Shift pacing is within the configured limits."
+            ),
+        }
+        current_net_cents = shift.shift_net_earnings_cents or 0
+        active_shift = {
             "shift_id": shift.id,
             "status": shift.status,
             "started_at": shift.started_at.isoformat(),
-            "start_odometer_km": float(shift.start_odometer_km or 48210.0),
+            "start_odometer_km": (
+                float(shift.start_odometer_km)
+                if shift.start_odometer_km is not None
+                else None
+            ),
             "elapsed_minutes": elapsed_mins,
             "elapsed_hours": round(elapsed_mins / 60.0, 2),
             "continuous_driving_minutes": continuous_mins,
             "trips_completed": shift.trips_completed,
-            "current_net_earnings_cents": shift.shift_net_earnings_cents,
-            "current_net_earnings_rupees": round(shift.shift_net_earnings_cents / 100, 2),
-            "forecast": {
-                "projected_shift_total_cents": forecast_cents,
-                "projected_shift_total_rupees": round(forecast_cents / 100, 2),
-                "remaining_hours": round(remaining_hours, 1),
-                "confidence_level": "HIGH",
-                "notes": "Calculated from current trip velocity and airport/BKC prime surge projections."
-            },
-            "compliance_reminders": {
-                "continuous_driving_warning": needs_break,
-                "max_shift_limit_reached": over_limit,
-                "break_recommended": needs_break or (continuous_mins >= 120 and shift.break_minutes == 0),
-                "advisory_message": (
-                    "Mandatory 10-hour daily drive cap reached. Please conclude shift."
-                    if over_limit
-                    else "You have driven continuously for over 4 hours. A 15-minute wellness break is required."
-                    if needs_break
-                    else "Shift pacing is optimal. Stay hydrated."
-                )
-            }
+            "current_net_earnings_cents": current_net_cents,
+            "current_net_earnings_rupees": round(current_net_cents / 100, 2),
+        }
+        return {
+            "has_active_shift": True,
+            "active_shift": active_shift,
+            **active_shift,
+            "shift_start_time": shift.started_at.isoformat(),
+            "last_closing_odometer_km": None,
+            "forecast": forecast,
+            "compliance_reminders": compliance_reminders,
         }
 
     async def record_shift_break(self, user_id_or_driver_id: str, duration_minutes: int = 15) -> Dict[str, Any]:
