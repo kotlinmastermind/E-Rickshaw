@@ -10,7 +10,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from backend.infrastructure.database.session import get_db
 from backend.api.deps import get_current_user, get_current_customer, get_current_driver
-from backend.domain.models import User, Payment, CustomerProfile, Ride, PaymentOrderAttempt, PaymentEvent, DriverProfile
+from backend.domain.models import User, Payment, CustomerProfile, Ride, PaymentOrderAttempt, PaymentEvent, DriverProfile, PaymentReconciliationAnomaly
 from backend.application.services.payment_service import PaymentService, transition_payment_status
 from backend.application.services.settlement_advanced_service import SettlementAdvancedService
 
@@ -561,7 +561,33 @@ async def get_ride_payment_status(
         if normalized_status == "PARTIALLY_REFUNDED" or refunded_amount > 0
         else "NONE"
     )
+    open_ride_anomaly = (
+        await db.execute(
+            select(PaymentReconciliationAnomaly).where(
+                PaymentReconciliationAnomaly.payment_id == payment.id,
+                PaymentReconciliationAnomaly.anomaly_type == "RIDE_FARE_MISMATCH",
+                PaymentReconciliationAnomaly.status == "OPEN",
+            ).order_by(PaymentReconciliationAnomaly.created_at.desc())
+        )
+    ).scalars().first()
     settled = is_ride_payment_settled(normalized_status, amount, refunded_amount)
+    if open_ride_anomaly:
+        return {
+            "ride_id": ride_id,
+            "payment_id": payment.id,
+            "status": "RECONCILIATION_REQUIRED",
+            "payment_status": normalized_status,
+            "payment_method": payment.payment_method,
+            "provider_name": payment.provider_name,
+            "amount_cents": amount,
+            "refunded_amount_cents": refunded_amount,
+            "refund_state": refund_state,
+            "provider_order_id": payment.provider_order_id,
+            "provider_payment_id": payment.provider_payment_id,
+            "gateway_verified": True,
+            "settlement_confirmed": False,
+            "reconciliation_anomaly_id": open_ride_anomaly.id,
+        }
     return {
         "ride_id": ride_id,
         "payment_id": payment.id,
