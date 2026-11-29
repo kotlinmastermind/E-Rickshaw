@@ -131,19 +131,20 @@ class LiveLocationService:
         # 3. Broadcast real-time location to WebSocket ride channel if on active ride
         if active_ride_id:
             try:
+                recorded_at = location_payload["recorded_at"]
                 ws_payload = {
-                    "event": "DRIVER_LOCATION_UPDATE",
                     "event_type": "DRIVER_LOCATION_UPDATE",
-                    "driver_id": driver_id,
                     "ride_id": active_ride_id,
-                    "driver_latitude": location_payload["latitude"],
-                    "driver_longitude": location_payload["longitude"],
-                    "latitude": location_payload["latitude"],
-                    "longitude": location_payload["longitude"],
-                    "heading": location_payload["heading"],
-                    "speed_mps": location_payload["speed_mps"],
-                    "timestamp": location_payload["recorded_at"],
-                    "payload": location_payload
+                    "driver_id": driver_id,
+                    "timestamp": recorded_at,
+                    "payload": {
+                        "latitude": location_payload["latitude"],
+                        "longitude": location_payload["longitude"],
+                        "heading": location_payload["heading"],
+                        "speed_mps": location_payload["speed_mps"],
+                        "accuracy_m": location_payload["accuracy_m"],
+                        "timestamp": recorded_at,
+                    },
                 }
                 await ws_manager.broadcast_to_ride(active_ride_id, ws_payload)
             except Exception as ws_err:
