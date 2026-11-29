@@ -5,7 +5,7 @@ import pytest
 from sqlalchemy import select
 
 from backend.api.routes.admin import get_live_mobility_feed
-from backend.api.routes.rides import get_current_active_ride, get_ride_history
+from backend.api.routes.rides import get_current_active_ride, get_ride_details, get_ride_history
 from backend.domain.models import (
     CustomerProfile, DriverAvailability, DriverLocation, DriverProfile,
     DriverVehicleAssignment, FareRule, Ride, User, Vehicle, VehicleCategory,
@@ -75,10 +75,12 @@ async def test_admin_live_feed_reports_only_persisted_location_and_vehicle(db_se
     assert customer_active["active_ride"]["start_otp"] == "1234"
     driver_active = await get_current_active_ride(user=user, db=db_session)
     assert driver_active["active_ride"]["status"] in {"IN_PROGRESS", "PAUSED"}
-    assert driver_active["active_ride"]["start_otp"] is None
+    assert "start_otp" not in driver_active["active_ride"]
+    driver_detail = await get_ride_details(ride_id=assigned.id, user=user, db=db_session)
+    assert "start_otp" not in driver_detail
     driver_history = await get_ride_history(limit=50, user=user, db=db_session)
     assert driver_history
-    assert all(item["otp_code"] is None for item in driver_history)
+    assert all("otp_code" not in item for item in driver_history)
 
 
 @pytest.mark.asyncio
