@@ -1437,7 +1437,7 @@ async def test_fare_category_code_resolves_to_canonical_active_database_id(db_se
 async def test_fare_category_resolver_rejects_inactive_category(db_session):
     category = VehicleCategory(
         id=str(uuid.uuid4()),
-        code=f"INACTIVE_{uuid.uuid4().hex[:8]}",
+        code=f"INACTIVE_{uuid.uuid4().hex[:8]}".upper(),
         name="Inactive Vehicle",
         is_active=False,
     )
