@@ -23,7 +23,9 @@ from backend.application.services.wallet_service import WalletService
 from backend.domain.models import (
     Base,
     CustomerProfile,
+    FareEstimate,
     FareRule,
+    GeofenceZone,
     Payment,
     PaymentOrderAttempt,
     PaymentRefund,
@@ -519,3 +521,190 @@ async def test_postgres_concurrent_driver_payout_and_commission_settlement_invar
         assert inv["status"] == "PAID"
 
     await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_postgres_concurrent_ride_booking_idempotency_returns_one_ride():
+    """Verify the ride API converges concurrent same-key requests using independent PostgreSQL sessions."""
+    from datetime import datetime, timedelta, timezone
+    from types import SimpleNamespace
+
+    from httpx import ASGITransport, AsyncClient
+
+    from backend.api.deps import get_current_customer
+    from backend.application.services.ride_service import RideService
+    from backend.infrastructure.database.session import get_db
+    from backend.main import app
+
+    engine = create_async_engine(
+        POSTGRES_TEST_URL,
+        echo=False,
+        pool_size=10,
+        max_overflow=10,
+    )
+    try:
+        async with engine.begin() as conn:
+            await conn.run_sync(Base.metadata.create_all)
+
+        session_factory = async_sessionmaker(engine, expire_on_commit=False)
+
+        customer_user_id = None
+        category_id = None
+        estimate_id = str(uuid.uuid4())
+        booking_key = f"pg-ride-idem-{uuid.uuid4().hex}"
+
+        # Use a small, isolated service polygon so this test does not depend on
+        # any globally seeded city or service-area configuration in the DB.
+        center_lat = -70.0 + (uuid.uuid4().int % 20000) / 1000.0
+        center_lng = -170.0 + (uuid.uuid4().int % 300000) / 1000.0
+        pickup_lat, pickup_lng = center_lat, center_lng
+        destination_lat, destination_lng = center_lat + 0.01, center_lng + 0.01
+
+        async with session_factory() as setup_db:
+            customer = User(
+                phone_number=f"+9196{uuid.uuid4().hex[:8]}",
+                full_name="PG Ride Idempotency Customer",
+                role="customer",
+                is_active=True,
+                is_verified=True,
+            )
+            category = VehicleCategory(
+                code=f"PG_IDEM_{uuid.uuid4().hex[:12].upper()}",
+                name="PostgreSQL Idempotency Auto",
+                is_active=True,
+            )
+            setup_db.add_all([customer, category])
+            await setup_db.flush()
+
+            customer_user_id = customer.id
+            category_id = category.id
+            setup_db.add(CustomerProfile(user_id=customer.id))
+
+            fare_rule = FareRule(
+                category_id=category.id,
+                city_code="PG_IDEM_TEST",
+                version=1,
+                base_fare_cents=2500,
+                per_km_cents=800,
+                per_minute_cents=100,
+                minimum_fare_cents=2500,
+                is_active=True,
+            )
+            setup_db.add(fare_rule)
+            await setup_db.flush()
+
+            setup_db.add_all([
+                FareEstimate(
+                    id=estimate_id,
+                    category_id=category.id,
+                    fare_rule_id=fare_rule.id,
+                    pickup_latitude=pickup_lat,
+                    pickup_longitude=pickup_lng,
+                    destination_latitude=destination_lat,
+                    destination_longitude=destination_lng,
+                    distance_km=2.0,
+                    estimated_duration_minutes=8.0,
+                    estimated_fare_cents=2500,
+                    expires_at=datetime.now(timezone.utc) + timedelta(minutes=10),
+                ),
+                GeofenceZone(
+                    name=f"PG ride idempotency area {booking_key[-12:]}",
+                    city_code="PG_IDEM_TEST",
+                    zone_type="SERVICE_AREA",
+                    coordinates_json=json.dumps([
+                        {"lat": center_lat - 0.1, "lng": center_lng - 0.1},
+                        {"lat": center_lat + 0.1, "lng": center_lng - 0.1},
+                        {"lat": center_lat + 0.1, "lng": center_lng + 0.1},
+                        {"lat": center_lat - 0.1, "lng": center_lng + 0.1},
+                    ]),
+                    is_active=True,
+                ),
+            ])
+            await setup_db.commit()
+
+        async def override_customer():
+            return SimpleNamespace(id=customer_user_id)
+
+        async def override_db():
+            async with session_factory() as request_db:
+                yield request_db
+
+        previous_overrides = app.dependency_overrides.copy()
+        app.dependency_overrides[get_current_customer] = override_customer
+        app.dependency_overrides[get_db] = override_db
+
+        # Force both requests past the route's initial idempotency lookup before
+        # either enters RideService. This exercises the unique-constraint race,
+        # rather than merely checking two sequential replay requests.
+        arrivals = 0
+        both_arrived = asyncio.Event()
+        arrivals_lock = asyncio.Lock()
+        original_create = RideService.create_ride_request
+
+        async def synchronize_service_entry(self, *args, **kwargs):
+            nonlocal arrivals
+            async with arrivals_lock:
+                arrivals += 1
+                if arrivals == 2:
+                    both_arrived.set()
+            await asyncio.wait_for(both_arrived.wait(), timeout=15)
+            return await original_create(self, *args, **kwargs)
+
+        payload = {
+            "estimate_id": estimate_id,
+            "category_id": category_id,
+            "pickup_address": "PostgreSQL idempotency test pickup",
+            "destination_address": "PostgreSQL idempotency test destination",
+            "pickup_latitude": pickup_lat,
+            "pickup_longitude": pickup_lng,
+            "destination_latitude": destination_lat,
+            "destination_longitude": destination_lng,
+            "payment_method": "UPI",
+        }
+        headers = {"Idempotency-Key": booking_key}
+
+        try:
+            with patch.object(
+                RideService,
+                "create_ride_request",
+                new=synchronize_service_entry,
+            ):
+                transport = ASGITransport(app=app)
+                async with AsyncClient(transport=transport, base_url="http://test") as client:
+                    responses = await asyncio.gather(
+                        client.post("/api/v1/rides/request", json=payload, headers=headers),
+                        client.post("/api/v1/rides/request", json=payload, headers=headers),
+                    )
+
+            assert arrivals == 2
+            assert all(response.status_code == 200 for response in responses), [
+                response.text for response in responses
+            ]
+            response_data = [response.json() for response in responses]
+            ride_ids = {data["ride_id"] for data in response_data}
+            assert len(ride_ids) == 1
+            assert sorted(bool(data.get("idempotent_replay")) for data in response_data) == [False, True]
+
+            async with session_factory() as verify_db:
+                customer_profile_id = (
+                    await verify_db.execute(
+                        select(CustomerProfile.id).where(
+                            CustomerProfile.user_id == customer_user_id
+                        )
+                    )
+                ).scalar_one()
+                rows = (
+                    await verify_db.execute(
+                        select(Ride).where(
+                            Ride.customer_id == customer_profile_id,
+                            Ride.booking_idempotency_key == booking_key,
+                        )
+                    )
+                ).scalars().all()
+                assert len(rows) == 1
+                assert rows[0].id == ride_ids.pop()
+        finally:
+            app.dependency_overrides.clear()
+            app.dependency_overrides.update(previous_overrides)
+    finally:
+        await engine.dispose()
