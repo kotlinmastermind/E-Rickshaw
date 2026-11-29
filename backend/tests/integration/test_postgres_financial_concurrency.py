@@ -555,8 +555,8 @@ async def test_postgres_concurrent_ride_booking_idempotency_returns_one_ride():
 
         # Use a small, isolated service polygon so this test does not depend on
         # any globally seeded city or service-area configuration in the DB.
-        center_lat = -55.0 + (uuid.uuid4().int % 1000) / 100000.0
-        center_lng = 130.0 + (uuid.uuid4().int % 1000) / 100000.0
+        center_lat = -60.0 + (uuid.uuid4().int % 100000) / 1000.0
+        center_lng = -170.0 + (uuid.uuid4().int % 300000) / 1000.0
         pickup_lat, pickup_lng = center_lat, center_lng
         destination_lat, destination_lng = center_lat + 0.01, center_lng + 0.01
 
