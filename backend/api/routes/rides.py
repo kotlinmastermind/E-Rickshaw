@@ -6,7 +6,7 @@ from fastapi import APIRouter, Depends, HTTPException, status, Response, Query, 
 from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import SQLAlchemyError
 from backend.infrastructure.database.session import get_db
 from backend.api.deps import get_current_user, get_current_customer, get_current_driver
 from backend.domain.models import User, Ride, DriverProfile, DriverLocation, RideStop, CustomerProfile, DriverSafetyPreferences
@@ -302,7 +302,7 @@ async def create_ride_request(
             booking_idempotency_key=clean_key,
             booking_request_hash=request_hash if clean_key else None
         )
-    except IntegrityError:
+    except SQLAlchemyError:
         await db.rollback()
         if clean_key:
             replay = await find_existing_booking()
@@ -390,7 +390,7 @@ async def schedule_ride(
             booking_idempotency_key=clean_key,
             booking_request_hash=request_hash if clean_key else None
         )
-    except IntegrityError:
+    except SQLAlchemyError:
         await db.rollback()
         if clean_key:
             replay = await find_existing_booking()
