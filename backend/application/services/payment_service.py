@@ -2385,14 +2385,21 @@ class PaymentService:
                     f"ride {fin_result.get('ride_id')} final fare "
                     f"{fin_result.get('ride_final_fare_cents')} paise. Driver ledger was not credited."
                 )
-                await self._record_anomaly_and_require_reconciliation(
-                    inbox=inbox,
+                await self._record_reconciliation_anomaly(
                     anomaly_type="RIDE_FARE_MISMATCH",
                     payment=payment,
+                    inbox=inbox,
                     parsed=parsed,
+                    expected_amount_cents=fin_result.get("ride_final_fare_cents"),
+                    raw_gateway_amount_cents=fin_result.get("amount_cents"),
+                    applied_amount_cents=0,
+                    excess_amount_cents=0,
                     reason=reason,
-                    now=now,
                 )
+                inbox.status = "RECONCILIATION_REQUIRED"
+                inbox.last_error = reason[:500]
+                inbox.processed_at = now
+                await self._commit_or_500("ride fare mismatch webhook reconciliation")
                 return {
                     "status": "RECONCILIATION_REQUIRED",
                     "event": webhook_event,
