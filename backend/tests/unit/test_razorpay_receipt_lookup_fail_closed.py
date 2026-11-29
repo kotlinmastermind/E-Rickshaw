@@ -140,4 +140,4 @@ async def test_uncertain_order_attempt_blocks_replacement_during_eventual_consis
 
     assert exc.value.status_code == 409
     assert "recovery window" in exc.value.detail
-    assert "no replacement order was created" in exc.value.detail
+    assert "no replacement order was created" in exc.value.detail.lower()
