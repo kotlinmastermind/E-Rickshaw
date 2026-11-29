@@ -582,11 +582,7 @@ class DriverFinancialService:
             last_shift = last_res.scalars().first()
             last_odo = None
             if last_shift is not None:
-                last_odo = (
-                    last_shift.end_odometer_km
-                    if last_shift.end_odometer_km is not None
-                    else last_shift.start_odometer_km
-                )
+                last_odo = last_shift.end_odometer_km
             return {
                 "has_active_shift": False,
                 "active_shift": None,
