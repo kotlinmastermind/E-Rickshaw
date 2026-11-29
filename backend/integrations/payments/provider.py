@@ -352,14 +352,33 @@ class RazorpayPaymentProvider(PaymentProvider):
     async def fetch_orders_by_receipt(self, receipt: str) -> Dict[str, Any]:
         """Recover lost order creation responses by querying Razorpay orders matching our unique receipt."""
         if not self.key_id or not self.key_secret:
-            return {"items": []}
+            raise HTTPException(status_code=503, detail="Razorpay API credentials not configured; order recovery cannot be verified.")
         import httpx
         url = "https://api.razorpay.com/v1/orders"
-        async with httpx.AsyncClient() as client:
-            resp = await client.get(url, params={"receipt": receipt[:40]}, auth=(self.key_id, self.key_secret), timeout=10.0)
-            if resp.status_code == 200:
-                return resp.json()
-            return {"items": []}
+        try:
+            async with httpx.AsyncClient() as client:
+                resp = await client.get(url, params={"receipt": receipt[:40]}, auth=(self.key_id, self.key_secret), timeout=10.0)
+                if resp.status_code == 200:
+                    return resp.json()
+                logger.error("Razorpay receipt lookup failed with HTTP %s.", resp.status_code)
+                raise HTTPException(
+                    status_code=503,
+                    detail="Razorpay order recovery lookup is temporarily unavailable; do not create a replacement order yet.",
+                )
+        except HTTPException:
+            raise
+        except httpx.TimeoutException as exc:
+            logger.warning("Razorpay receipt lookup timed out: %s", exc)
+            raise HTTPException(
+                status_code=503,
+                detail="Razorpay order recovery lookup timed out; do not create a replacement order yet.",
+            ) from exc
+        except Exception as exc:
+            logger.warning("Razorpay receipt lookup failed: %s", exc)
+            raise HTTPException(
+                status_code=503,
+                detail="Razorpay order recovery lookup failed; do not create a replacement order yet.",
+            ) from exc
 
     async def fetch_refund(self, refund_id: str) -> Dict[str, Any]:
         """Fetch authoritative gateway refund status from Razorpay Refund API."""
