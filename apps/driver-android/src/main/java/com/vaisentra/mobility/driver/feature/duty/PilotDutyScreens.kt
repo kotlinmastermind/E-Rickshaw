@@ -722,11 +722,15 @@ fun ShiftStartScreen(onNavigate: (String) -> Unit) {
         DriverRepository.fetchDriverVehicles()
         val statusRes = DriverRepository.fetchShiftStatus()
         statusRes.onSuccess { data ->
-            isShiftActive = data.hasActiveShift
-            val lastClosing = data.lastClosingOdometerKm ?: data.startOdometerKm
-            if (lastClosing != null && lastClosing > 0) {
-                odoReading = lastClosing.toInt().toString()
-                lastClosingInfo = "Previous closing meter: ${lastClosing.toInt()} km"
+            if (data.hasActiveShift == null) {
+                statusError = "Shift status response is incomplete. Please retry."
+            } else {
+                isShiftActive = data.hasActiveShift
+                val lastClosing = data.lastClosingOdometerKm ?: data.startOdometerKm
+                if (lastClosing != null && lastClosing > 0) {
+                    odoReading = lastClosing.toInt().toString()
+                    lastClosingInfo = "Previous closing meter: ${lastClosing.toInt()} km"
+                }
             }
         }.onFailure { error ->
             statusError = error.message ?: "Shift status could not be loaded."
@@ -814,9 +818,13 @@ fun ShiftEndScreen(onNavigate: (String) -> Unit) {
     LaunchedEffect(Unit) {
         val statusRes = DriverRepository.fetchShiftStatus()
         statusRes.onSuccess { data ->
-            hasActiveShift = data.hasActiveShift
-            startOdo = data.startOdometerKm
-            shiftStartedAt = data.startedAt ?: data.shiftStartTime
+            if (data.hasActiveShift == null) {
+                statusError = "Shift status response is incomplete. Please retry."
+            } else {
+                hasActiveShift = data.hasActiveShift
+                startOdo = data.startOdometerKm
+                shiftStartedAt = data.startedAt ?: data.shiftStartTime
+            }
         }.onFailure { error ->
             statusError = error.message ?: "Shift status could not be loaded."
         }
