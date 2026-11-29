@@ -183,7 +183,7 @@ class TrackingAdvancedService:
         elif ride.status == "IN_PROGRESS":
             announcement = f"Journey in progress to {ride.destination_address}. ETA is {base_eta} minutes."
 
-        return {
+        response = {
             "ride_id": ride.id,
             "status": ride.status,
             "driver_latitude": driver_lat,
@@ -196,7 +196,6 @@ class TrackingAdvancedService:
             "destination_latitude": ride.destination_latitude,
             "destination_longitude": ride.destination_longitude,
             "destination_address": ride.destination_address,
-            "start_otp": ride.start_otp if customer_can_view_otp else None,
             # Feature 102 & 103
             "eta_minutes": base_eta,
             "eta_range_min": eta_min,
@@ -227,6 +226,9 @@ class TrackingAdvancedService:
             # Feature 122
             "timeline": timeline_events
         }
+        if customer_can_view_otp:
+            response["start_otp"] = ride.start_otp
+        return response
 
     # -------------------------------------------------------------------------
     # Features 107, 108, 109: Trip Sharing with Contacts & Privacy Shield

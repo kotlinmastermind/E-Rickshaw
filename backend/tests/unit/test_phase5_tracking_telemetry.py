@@ -56,7 +56,7 @@ async def test_part5_telemetry_and_confidence_range(db_session):
 
     # The assigned driver may see trip telemetry but never the customer start OTP.
     driver_telemetry = await service.get_advanced_tracking_telemetry(ride.id, driver_user)
-    assert driver_telemetry["start_otp"] is None
+    assert "start_otp" not in driver_telemetry
     assert "8492" not in driver_telemetry["accessibility_announcement"]
 
     # A different customer must not be able to inspect this ride's telemetry.
