@@ -672,7 +672,7 @@ object DriverRepository {
         }
     }
 
-    suspend fun fetchShiftStatus(): Result<Map<String, Any>> {
+    suspend fun fetchShiftStatus(): Result<DriverShiftStatusDto> {
         return try {
             val res = DriverNetworkClient.apiService.getShiftStatus()
             val body = res.body()
