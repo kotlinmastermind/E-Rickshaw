@@ -260,31 +260,39 @@ class PaymentService:
             )
             ride = r_res.scalar_one_or_none()
             if ride:
-                if ride.status in ["IN_PROGRESS", "ACCEPTED", "ARRIVED", "STARTED"]:
-                    ride.status = "COMPLETED"
-                    ride.completed_at = ride.completed_at or datetime.now(timezone.utc)
                 if ride.final_fare_cents is None:
                     ride.final_fare_cents = payment.amount_cents
                 if not ride.assigned_driver_id and payment.driver_id:
                     ride.assigned_driver_id = payment.driver_id
 
+                # A captured gateway amount that differs from the authoritative ride fare
+                # must never complete the ride or create driver earnings/commission.
+                # Keep the capture bound to the payment so reconciliation can refund or
+                # settle it explicitly, but leave the ride and driver ledger untouched.
+                if ride.assigned_driver_id and ride.final_fare_cents != payment.amount_cents:
+                    logger.warning(
+                        "Payment/fare mismatch for ride %s: payment=%s, final_fare=%s",
+                        ride.id, payment.amount_cents, ride.final_fare_cents,
+                    )
+                    if auto_commit:
+                        await self.db.commit()
+                    else:
+                        await self.db.flush()
+                    return {
+                        "status": "RECONCILIATION_REQUIRED",
+                        "payment_id": payment.id,
+                        "purpose": payment.purpose,
+                        "amount_cents": payment.amount_cents,
+                        "ride_id": ride.id,
+                        "ride_final_fare_cents": ride.final_fare_cents,
+                        "provider_payment_id": provider_payment_id,
+                    }
+
+                if ride.status in ["IN_PROGRESS", "ACCEPTED", "ARRIVED", "STARTED"]:
+                    ride.status = "COMPLETED"
+                    ride.completed_at = ride.completed_at or datetime.now(timezone.utc)
+
                 if ride.assigned_driver_id:
-                    if ride.final_fare_cents is not None and ride.final_fare_cents != payment.amount_cents:
-                        logger.warning(
-                            "Payment/fare mismatch for ride %s: payment=%s, final_fare=%s",
-                            ride.id, payment.amount_cents, ride.final_fare_cents,
-                        )
-                        if auto_commit:
-                            await self.db.commit()
-                        else:
-                            await self.db.flush()
-                        return {
-                            "status": "RECONCILIATION_REQUIRED",
-                            "payment_id": payment.id,
-                            "purpose": payment.purpose,
-                            "amount_cents": payment.amount_cents,
-                            "ride_final_fare_cents": ride.final_fare_cents,
-                        }
                     from backend.application.services.commission_service import CommissionService
                     fare_cents = payment.amount_cents
                     snap = await CommissionService.calculate_for_ride(
@@ -592,6 +600,28 @@ class PaymentService:
                             ).scalar_one()
                             captured_order_id = locked_cap.provider_order_id
                             cap_res = await self.finalize_payment_capture(payment=locked_cap, provider_payment_id=captured["id"])
+                            if cap_res.get("status") == "RECONCILIATION_REQUIRED":
+                                reason = (
+                                    f"Recovered Razorpay capture {captured['id']} for ride {cap_res.get('ride_id')} "
+                                    f"does not match final fare {cap_res.get('ride_final_fare_cents')} paise."
+                                )
+                                await self._record_reconciliation_anomaly(
+                                    anomaly_type="RIDE_FARE_MISMATCH",
+                                    payment=locked_cap,
+                                    inbox=None,
+                                    parsed={
+                                        "provider_payment_id": captured["id"],
+                                        "order_id": captured_order_id,
+                                        "amount": cap_res.get("amount_cents"),
+                                        "currency": clean_currency,
+                                    },
+                                    expected_amount_cents=cap_res.get("ride_final_fare_cents"),
+                                    raw_gateway_amount_cents=cap_res.get("amount_cents"),
+                                    applied_amount_cents=0,
+                                    excess_amount_cents=0,
+                                    reason=reason,
+                                )
+                                await self._commit_or_500("recovered ride fare mismatch anomaly")
                             return {
                                 "payment_id": target_payment_id,
                                 "order_id": captured_order_id,
@@ -2332,12 +2362,54 @@ class PaymentService:
             self.db.add(
                 PaymentEvent(
                     payment_id=payment.id,
-                    event_type=webhook_event.upper().replace(".", "_"),
+                    event_type=(
+                        "RIDE_FARE_RECONCILIATION_REQUIRED"
+                        if fin_result.get("status") == "RECONCILIATION_REQUIRED"
+                        else webhook_event.upper().replace(".", "_")
+                    ),
                     payload_json=json.dumps(
-                        {"inbox_id": inbox.id, "digest": inbox.event_digest, "provider_payment_id": provider_payment_id}
+                        {
+                            "inbox_id": inbox.id,
+                            "digest": inbox.event_digest,
+                            "provider_payment_id": provider_payment_id,
+                            "capture_result": fin_result.get("status"),
+                            "ride_final_fare_cents": fin_result.get("ride_final_fare_cents"),
+                        }
                     ),
                 )
             )
+
+            if fin_result.get("status") == "RECONCILIATION_REQUIRED":
+                reason = (
+                    f"Captured Razorpay amount {fin_result.get('amount_cents')} paise does not match "
+                    f"ride {fin_result.get('ride_id')} final fare "
+                    f"{fin_result.get('ride_final_fare_cents')} paise. Driver ledger was not credited."
+                )
+                await self._record_reconciliation_anomaly(
+                    anomaly_type="RIDE_FARE_MISMATCH",
+                    payment=payment,
+                    inbox=inbox,
+                    parsed=parsed,
+                    expected_amount_cents=fin_result.get("ride_final_fare_cents"),
+                    raw_gateway_amount_cents=fin_result.get("amount_cents"),
+                    applied_amount_cents=0,
+                    excess_amount_cents=0,
+                    reason=reason,
+                )
+                inbox.status = "RECONCILIATION_REQUIRED"
+                inbox.last_error = reason[:500]
+                inbox.processed_at = now
+                await self._commit_or_500("ride fare mismatch webhook reconciliation")
+                return {
+                    "status": "RECONCILIATION_REQUIRED",
+                    "event": webhook_event,
+                    "payment_id": payment.id,
+                    "provider_payment_id": provider_payment_id,
+                    "purpose": payment.purpose,
+                    "message": reason,
+                    "detail": fin_result,
+                }
+
             inbox.status = "PROCESSED"
             inbox.processed_at = now
             await self._commit_or_500("finalize_payment_capture webhook")
@@ -3040,7 +3112,33 @@ class PaymentService:
         pre_attempt = await _assert_ownership_and_binding(pre_payment, pre_attempt)
 
         settled_states = ("CAPTURED", "PARTIALLY_REFUNDED", "REFUNDED", "PAID", "SETTLED", "SUCCESS")
+
+        async def _open_ride_fare_anomaly(payment_id: str) -> Optional[PaymentReconciliationAnomaly]:
+            return (
+                await self.db.execute(
+                    select(PaymentReconciliationAnomaly).where(
+                        PaymentReconciliationAnomaly.payment_id == payment_id,
+                        PaymentReconciliationAnomaly.anomaly_type == "RIDE_FARE_MISMATCH",
+                        PaymentReconciliationAnomaly.status == "OPEN",
+                    ).order_by(PaymentReconciliationAnomaly.created_at.desc())
+                )
+            ).scalars().first()
+
         if pre_payment.status in settled_states:
+            open_anomaly = await _open_ride_fare_anomaly(pre_payment.id)
+            if open_anomaly:
+                return {
+                    "already_processed": False,
+                    "status": "RECONCILIATION_REQUIRED",
+                    "payment_status": "CAPTURED",
+                    "payment_id": pre_payment.provider_payment_id or clean_payment_id,
+                    "internal_payment_id": pre_payment.id,
+                    "order_id": pre_payment.provider_order_id or clean_order_id,
+                    "ride_id": pre_payment.ride_id or clean_ride_id,
+                    "amount_cents": pre_payment.amount_cents,
+                    "purpose": pre_payment.purpose,
+                    "reconciliation_anomaly_id": open_anomaly.id,
+                }
             if pre_payment.provider_payment_id and pre_payment.provider_payment_id != clean_payment_id:
                 raise HTTPException(
                     status_code=status.HTTP_409_CONFLICT,
@@ -3186,6 +3284,20 @@ class PaymentService:
             )
 
         if payment.status in settled_states:
+            open_anomaly = await _open_ride_fare_anomaly(payment.id)
+            if open_anomaly:
+                return {
+                    "already_processed": False,
+                    "status": "RECONCILIATION_REQUIRED",
+                    "payment_status": "CAPTURED",
+                    "payment_id": payment.provider_payment_id or clean_payment_id,
+                    "internal_payment_id": target_payment_id,
+                    "order_id": payment.provider_order_id or clean_order_id,
+                    "ride_id": payment.ride_id or clean_ride_id,
+                    "amount_cents": payment.amount_cents,
+                    "purpose": payment.purpose,
+                    "reconciliation_anomaly_id": open_anomaly.id,
+                }
             if payment.provider_payment_id and payment.provider_payment_id != clean_payment_id:
                 raise HTTPException(
                     status_code=status.HTTP_409_CONFLICT,
@@ -3259,12 +3371,63 @@ class PaymentService:
         final_purpose = payment.purpose
         final_ride_id = payment.ride_id or clean_ride_id
 
-        await self.finalize_payment_capture(
+        fin_result = await self.finalize_payment_capture(
             payment=payment,
             provider_payment_id=clean_payment_id,
             provider_signature=clean_signature,
             auto_commit=False,
         )
+
+        if fin_result.get("status") == "RECONCILIATION_REQUIRED":
+            reason = (
+                f"Captured Razorpay amount {fin_result.get('amount_cents')} paise does not match "
+                f"ride {fin_result.get('ride_id')} final fare "
+                f"{fin_result.get('ride_final_fare_cents')} paise. Driver ledger was not credited."
+            )
+            await self._record_reconciliation_anomaly(
+                anomaly_type="RIDE_FARE_MISMATCH",
+                payment=payment,
+                inbox=None,
+                parsed={
+                    "provider_payment_id": clean_payment_id,
+                    "order_id": clean_order_id,
+                    "amount": fin_result.get("amount_cents"),
+                    "currency": "INR",
+                },
+                expected_amount_cents=fin_result.get("ride_final_fare_cents"),
+                raw_gateway_amount_cents=fin_result.get("amount_cents"),
+                applied_amount_cents=0,
+                excess_amount_cents=0,
+                reason=reason,
+            )
+            self.db.add(
+                PaymentEvent(
+                    payment_id=target_payment_id,
+                    event_type="RIDE_FARE_RECONCILIATION_REQUIRED",
+                    payload_json=json.dumps({
+                        "order_id": clean_order_id,
+                        "payment_id": clean_payment_id,
+                        "ride_id": final_ride_id,
+                        "expected_fare_cents": fin_result.get("ride_final_fare_cents"),
+                        "captured_amount_cents": fin_result.get("amount_cents"),
+                    }),
+                )
+            )
+            await self._commit_or_500("payment capture reconciliation anomaly")
+            anomaly = await _open_ride_fare_anomaly(target_payment_id)
+            return {
+                "already_processed": False,
+                "status": "RECONCILIATION_REQUIRED",
+                "payment_status": "CAPTURED",
+                "payment_id": clean_payment_id,
+                "internal_payment_id": target_payment_id,
+                "order_id": clean_order_id,
+                "ride_id": final_ride_id,
+                "amount_cents": final_amount_cents,
+                "purpose": final_purpose,
+                "reconciliation_anomaly_id": anomaly.id if anomaly else None,
+                "message": reason,
+            }
 
         if final_ride_id and final_purpose == "RIDE_FARE":
             r_res = await self.db.execute(select(Ride).where(Ride.id == final_ride_id).with_for_update())

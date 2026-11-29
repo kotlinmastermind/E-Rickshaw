@@ -1115,3 +1115,220 @@ async def test_verify_route_authoritative_gateway_checks_and_ride_ownership(db_s
                 assert ride.status == "COMPLETED"
     finally:
         provider.key_secret = orig_ks
+
+
+
+@pytest.mark.asyncio
+async def test_captured_ride_fare_mismatch_requires_reconciliation_in_webhook_and_verify(db_session):
+    """Captured money must not complete a mismatched ride or credit driver earnings."""
+    customer = User(
+        phone_number=f"+9177{uuid.uuid4().hex[:8]}",
+        full_name="Fare Mismatch Customer",
+        role="customer",
+    )
+    driver_user = User(
+        phone_number=f"+9176{uuid.uuid4().hex[:8]}",
+        full_name="Fare Mismatch Driver",
+        role="driver",
+    )
+    db_session.add_all([customer, driver_user])
+    await db_session.flush()
+
+    customer_profile = CustomerProfile(user_id=customer.id, preferred_payment_method="RAZORPAY")
+    driver_profile = DriverProfile(
+        user_id=driver_user.id,
+        license_number=f"DL-MM-{uuid.uuid4().hex[:8]}",
+        approval_status="APPROVED",
+    )
+    category = (await db_session.execute(select(VehicleCategory))).scalars().first()
+    fare_rule = (await db_session.execute(select(FareRule))).scalars().first()
+    db_session.add_all([customer_profile, driver_profile])
+    await db_session.flush()
+
+    def make_ride():
+        return Ride(
+            customer_id=customer_profile.id,
+            assigned_driver_id=driver_profile.id,
+            vehicle_category_id=category.id,
+            fare_rule_id=fare_rule.id,
+            pickup_address="Pickup",
+            destination_address="Drop",
+            pickup_latitude=28.61,
+            pickup_longitude=77.20,
+            destination_latitude=28.62,
+            destination_longitude=77.21,
+            estimated_fare_cents=24000,
+            final_fare_cents=24000,
+            estimated_distance_km=5.0,
+            estimated_duration_minutes=15.0,
+            start_otp="123456",
+            status="IN_PROGRESS",
+            payment_method="RAZORPAY",
+        )
+
+    webhook_ride = make_ride()
+    verify_ride = make_ride()
+    db_session.add_all([webhook_ride, verify_ride])
+    await db_session.flush()
+
+    webhook_order = f"order_mm_wh_{uuid.uuid4().hex[:8]}"
+    webhook_payment_id = f"pay_mm_wh_{uuid.uuid4().hex[:8]}"
+    verify_order = f"order_mm_vf_{uuid.uuid4().hex[:8]}"
+    verify_payment_id = f"pay_mm_vf_{uuid.uuid4().hex[:8]}"
+    webhook_payment = Payment(
+        user_id=customer.id,
+        ride_id=webhook_ride.id,
+        customer_id=customer_profile.id,
+        amount_cents=22000,
+        currency="INR",
+        purpose="RIDE_FARE",
+        status="CREATED",
+        payment_method="RAZORPAY",
+        provider_name="RAZORPAY",
+        provider_order_id=webhook_order,
+        idempotency_key=f"mm_wh_{webhook_order}",
+    )
+    verify_payment = Payment(
+        user_id=customer.id,
+        ride_id=verify_ride.id,
+        customer_id=customer_profile.id,
+        amount_cents=22000,
+        currency="INR",
+        purpose="RIDE_FARE",
+        status="CREATED",
+        payment_method="RAZORPAY",
+        provider_name="RAZORPAY",
+        provider_order_id=verify_order,
+        idempotency_key=f"mm_vf_{verify_order}",
+    )
+    db_session.add_all([webhook_payment, verify_payment])
+    await db_session.commit()
+
+    provider = get_payment_provider()
+    original_webhook_secret = provider.webhook_secret
+    original_key_secret = provider.key_secret
+    original_merchant = provider.merchant_account_id
+    webhook_secret = "whsec_ride_fare_mismatch_2026"
+    key_secret = "rzp_ride_fare_mismatch_secret_2026"
+    provider.webhook_secret = webhook_secret
+    provider.key_secret = key_secret
+    provider.merchant_account_id = "acc_RideFareMismatch01"
+
+    try:
+        webhook_body = json.dumps({
+            "event": "payment.captured",
+            "account_id": "acc_RideFareMismatch01",
+            "payload": {
+                "payment": {
+                    "entity": {
+                        "id": webhook_payment_id,
+                        "order_id": webhook_order,
+                        "amount": 22000,
+                        "currency": "INR",
+                        "status": "captured",
+                    }
+                }
+            },
+        }).encode("utf-8")
+        webhook_result = await PaymentService(db_session).process_webhook(
+            webhook_body,
+            _sign(webhook_body, webhook_secret),
+        )
+        assert webhook_result["status"] == "RECONCILIATION_REQUIRED"
+
+        await db_session.refresh(webhook_payment)
+        await db_session.refresh(webhook_ride)
+        assert webhook_payment.status == "CAPTURED"
+        assert webhook_payment.provider_payment_id == webhook_payment_id
+        assert webhook_ride.status == "IN_PROGRESS"
+        assert webhook_ride.final_fare_cents == 24000
+
+        webhook_anomaly = (
+            await db_session.execute(
+                select(PaymentReconciliationAnomaly).where(
+                    PaymentReconciliationAnomaly.payment_id == webhook_payment.id,
+                    PaymentReconciliationAnomaly.anomaly_type == "RIDE_FARE_MISMATCH",
+                    PaymentReconciliationAnomaly.status == "OPEN",
+                )
+            )
+        ).scalar_one()
+        assert webhook_anomaly.expected_amount_cents == 24000
+        assert webhook_anomaly.raw_gateway_amount_cents == 22000
+
+        webhook_inbox = (
+            await db_session.execute(
+                select(PaymentWebhookInbox).where(
+                    PaymentWebhookInbox.event_digest == hashlib.sha256(webhook_body).hexdigest()
+                )
+            )
+        ).scalar_one()
+        assert webhook_inbox.status == "RECONCILIATION_REQUIRED"
+
+        webhook_earnings = (
+            await db_session.execute(
+                select(DriverLedgerEntry).where(DriverLedgerEntry.reference_id == webhook_ride.id)
+            )
+        ).scalars().all()
+        assert webhook_earnings == []
+
+        verify_signature = _sign(f"{verify_order}|{verify_payment_id}".encode("utf-8"), key_secret)
+        with patch.object(provider, "validate_merchant_account", return_value=(True, "ok")), patch.object(
+            provider,
+            "fetch_payment",
+            new_callable=AsyncMock,
+            return_value={
+                "id": verify_payment_id,
+                "order_id": verify_order,
+                "amount": 22000,
+                "currency": "INR",
+                "status": "captured",
+                "account_id": "acc_RideFareMismatch01",
+            },
+        ):
+            verify_result = await PaymentService(db_session).verify_checkout_and_finalize_capture(
+                actor_user_id=customer.id,
+                actor_role="customer",
+                razorpay_order_id=verify_order,
+                razorpay_payment_id=verify_payment_id,
+                razorpay_signature=verify_signature,
+                ride_id=verify_ride.id,
+            )
+            assert verify_result["status"] == "RECONCILIATION_REQUIRED"
+
+            # A repeat verification must preserve the reconciliation state, not report CAPTURED.
+            replay_result = await PaymentService(db_session).verify_checkout_and_finalize_capture(
+                actor_user_id=customer.id,
+                actor_role="customer",
+                razorpay_order_id=verify_order,
+                razorpay_payment_id=verify_payment_id,
+                razorpay_signature=verify_signature,
+                ride_id=verify_ride.id,
+            )
+            assert replay_result["status"] == "RECONCILIATION_REQUIRED"
+
+        await db_session.refresh(verify_payment)
+        await db_session.refresh(verify_ride)
+        assert verify_payment.status == "CAPTURED"
+        assert verify_ride.status == "IN_PROGRESS"
+        verify_anomaly = (
+            await db_session.execute(
+                select(PaymentReconciliationAnomaly).where(
+                    PaymentReconciliationAnomaly.payment_id == verify_payment.id,
+                    PaymentReconciliationAnomaly.anomaly_type == "RIDE_FARE_MISMATCH",
+                    PaymentReconciliationAnomaly.status == "OPEN",
+                )
+            )
+        ).scalar_one()
+        assert verify_anomaly.expected_amount_cents == 24000
+        assert verify_anomaly.raw_gateway_amount_cents == 22000
+
+        verify_earnings = (
+            await db_session.execute(
+                select(DriverLedgerEntry).where(DriverLedgerEntry.reference_id == verify_ride.id)
+            )
+        ).scalars().all()
+        assert verify_earnings == []
+    finally:
+        provider.webhook_secret = original_webhook_secret
+        provider.key_secret = original_key_secret
+        provider.merchant_account_id = original_merchant
