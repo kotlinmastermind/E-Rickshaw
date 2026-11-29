@@ -462,6 +462,12 @@ class PaymentService:
                         return att
                 except Exception as rec_err:
                     logger.warning("Uncertain order receipt check failed for %s: %s", rcpt, rec_err)
+                    # A failed provider lookup is not evidence that the order was not created.
+                    # Stop here: creating another order could charge the customer twice.
+                    raise HTTPException(
+                        status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                        detail="Unable to verify the previous Razorpay order attempt. Retry after gateway reconciliation; no replacement order was created.",
+                    ) from rec_err
 
             if att.status == "CREATING":
                 att.status = "FAILED"
