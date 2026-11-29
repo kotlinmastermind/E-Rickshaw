@@ -20,10 +20,10 @@ router = APIRouter(prefix="/drivers/financials", tags=["Driver Financials & Shif
 # Request Payloads
 class StartShiftPayload(BaseModel):
     vehicle_id: Optional[str] = None
-    start_odometer_km: Optional[float] = None
+    start_odometer_km: Optional[float] = Field(None, ge=0)
 
 class EndShiftPayload(BaseModel):
-    end_odometer_km: Optional[float] = None
+    end_odometer_km: Optional[float] = Field(None, ge=0)
 
 class RecordBreakPayload(BaseModel):
     duration_minutes: int = Field(15, ge=5, le=120)
