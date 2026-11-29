@@ -96,7 +96,7 @@ async def test_uncertain_order_attempt_blocks_new_order_when_receipt_lookup_fail
 
     assert exc.value.status_code == 503
     assert "Unable to verify the previous Razorpay order attempt" in exc.value.detail
-    assert "no replacement order was created" in exc.value.detail
+    assert "no replacement order was created" in exc.value.detail.lower()
 
 
 @pytest.mark.asyncio
