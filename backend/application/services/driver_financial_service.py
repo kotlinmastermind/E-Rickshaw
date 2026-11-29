@@ -531,10 +531,10 @@ class DriverFinancialService:
 
         start_dt = shift.started_at if shift.started_at.tzinfo else shift.started_at.replace(tzinfo=timezone.utc)
         duration_minutes = int((now - start_dt).total_seconds() / 60)
-        shift.ended_at = now
-        shift.status = "COMPLETED"
         if end_odometer_km is not None and shift.start_odometer_km is not None and end_odometer_km < shift.start_odometer_km:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Closing odometer cannot be less than the opening odometer.")
+        shift.ended_at = now
+        shift.status = "COMPLETED"
         shift.end_odometer_km = end_odometer_km
         shift.online_minutes = duration_minutes
         shift.on_trip_minutes = int(duration_minutes * 0.65)
