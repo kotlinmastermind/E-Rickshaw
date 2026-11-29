@@ -686,16 +686,17 @@ async def test_postgres_concurrent_ride_booking_idempotency_returns_one_ride():
             assert sorted(bool(data.get("idempotent_replay")) for data in response_data) == [False, True]
 
             async with session_factory() as verify_db:
+                customer_profile_id = (
+                    await verify_db.execute(
+                        select(CustomerProfile.id).where(
+                            CustomerProfile.user_id == customer_user_id
+                        )
+                    )
+                ).scalar_one()
                 rows = (
                     await verify_db.execute(
                         select(Ride).where(
-                            Ride.customer_id == (
-                                await verify_db.execute(
-                                    select(CustomerProfile.id).where(
-                                        CustomerProfile.user_id == customer_user_id
-                                    )
-                                )
-                            ).scalar_one(),
+                            Ride.customer_id == customer_profile_id,
                             Ride.booking_idempotency_key == booking_key,
                         )
                     )
