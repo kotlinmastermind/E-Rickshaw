@@ -781,7 +781,7 @@ fun ShiftStartScreen(onNavigate: (String) -> Unit) {
             Spacer(modifier = Modifier.height(20.dp))
             CockpitButton(
                 text = if (isSubmitting) "Starting Shift in Backend..." else "Unlock Shift & Go Online",
-                enabled = !isSubmitting && !isStatusLoading && !isShiftActive && (odoReading.toDoubleOrNull()?.let { it >= 0 } == true),
+                enabled = !isSubmitting && !isStatusLoading && statusError == null && !isShiftActive && (odoReading.toDoubleOrNull()?.let { it >= 0 } == true),
                 onClick = {
                     val odo = odoReading.toDoubleOrNull() ?: return@CockpitButton
                     val soc = batterySoc.toIntOrNull() ?: 95
