@@ -94,7 +94,8 @@ async def test_admin_console_does_not_advertise_unverified_live_state():
 
     # Ride lifecycle events reconcile against the persisted live-feed snapshot,
     # including rides missing from the Admin's previously loaded list.
-    assert "scheduleAdminRideSnapshotRefresh();" in html
+    assert "scheduleAdminOperationalSnapshotRefresh();" in html
+    assert "eventType === 'DRIVER_DUTY_UPDATED'" in html
     assert "_nativeFetch('/api/v1/admin/live-feed'" in html
     assert "STATE.activeRides = Array.isArray(data.active_rides) ? data.active_rides : [];" in html
     assert "ride.current_offer" in html
