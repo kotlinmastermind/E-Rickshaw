@@ -242,7 +242,7 @@ async def test_ride_request_idempotency_key_replay():
             "pickup_latitude": 28.6328,
             "pickup_longitude": 77.2195,
             "destination_latitude": 28.6129,
-            "destination_longitude": 28.6129,
+            "destination_longitude": 77.2295,
             "scheduled_pickup_time": (datetime.now(timezone.utc) + timedelta(days=1)).isoformat(),
         }
         scheduled_headers = {**headers, "Idempotency-Key": f"idem-scheduled-{uuid.uuid4()}"}
