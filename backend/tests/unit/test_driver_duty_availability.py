@@ -353,3 +353,20 @@ async def test_driver_shift_status_contract_is_authoritative(db_session):
         assert active_data["active_shift"]["shift_id"] == shift.id
         assert active_data["forecast"] is None
         assert active_data["compliance_reminders"]["continuous_driving_warning"] is False
+
+        ended = await client.post(
+            "/api/v1/drivers/financials/shifts/end",
+            headers=headers,
+            json={"end_odometer_km": 123.45},
+        )
+        assert ended.status_code == 200, ended.text
+        assert ended.json()["distance_km"] is None
+
+        final_status = await client.get(
+            "/api/v1/drivers/financials/shifts/current", headers=headers
+        )
+        assert final_status.status_code == 200, final_status.text
+        final_data = final_status.json()
+        assert final_data["has_active_shift"] is False
+        assert final_data["status"] == "OFF_DUTY"
+        assert final_data["last_closing_odometer_km"] == 123.45
