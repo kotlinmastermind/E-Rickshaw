@@ -216,7 +216,7 @@ data class DriverLogoutRequest(
 
 
 data class DriverShiftStatusDto(
-    @SerializedName("has_active_shift") val hasActiveShift: Boolean = false,
+    @SerializedName("has_active_shift") val hasActiveShift: Boolean? = null,
     @SerializedName("active_shift") val activeShift: Map<String, Any>? = null,
     @SerializedName("shift_id") val shiftId: String? = null,
     @SerializedName("status") val status: String? = null,
