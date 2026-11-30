@@ -484,9 +484,9 @@ object DriverRepository {
             )
             if (res.isSuccessful) {
                 pendingAuthPhone = normPhone
+                pendingDriverRegistrationVerification = true
                 val otpResult = requestOtp(normPhone)
                 if (otpResult.isSuccess) {
-                    pendingDriverRegistrationVerification = true
                     Result.success(true)
                 } else {
                     Result.failure(
