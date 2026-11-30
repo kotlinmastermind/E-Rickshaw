@@ -51,11 +51,9 @@
         }
     </script>
 
-    <!-- Leaflet Map CSS & JS -->
-    <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"
-        integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin="" />
-    <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"
-        integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin=""></script>
+    <!-- Mapbox GL JS: public token is fetched from the backend config endpoint at runtime. -->
+    <link href="https://api.mapbox.com/mapbox-gl-js/v3.9.4/mapbox-gl.css" rel="stylesheet" />
+    <script src="https://api.mapbox.com/mapbox-gl-js/v3.9.4/mapbox-gl.js"></script>
 
     <!-- Lucide Icons -->
     <script src="https://unpkg.com/lucide@latest"></script>
@@ -138,35 +136,14 @@
             }
         }
 
-        /* Leaflet Dark Theme Overrides */
-        .leaflet-container {
-            background: #07090E !important;
-            font-family: 'Plus Jakarta Sans', sans-serif !important;
-        }
-
-        .leaflet-popup-content-wrapper {
-            background: rgba(13, 17, 26, 0.95) !important;
-            backdrop-filter: blur(16px);
-            border: 1px solid rgba(255, 255, 255, 0.1) !important;
-            color: #F8FAFC !important;
-            border-radius: 14px !important;
-            box-shadow: 0 20px 40px rgba(0, 0, 0, 0.6) !important;
-        }
-
-        .leaflet-popup-tip {
-            background: rgba(13, 17, 26, 0.95) !important;
-        }
-
-        .leaflet-bar a {
-            background-color: #131926 !important;
-            color: #F8FAFC !important;
-            border-color: rgba(255, 255, 255, 0.1) !important;
-        }
-
-        .leaflet-bar a:hover {
-            background-color: #1A2234 !important;
-            color: #00F2FE !important;
-        }
+        /* Mapbox GL JS dark command-map styling */
+        #command-map { background: #07090E; }
+        .mapboxgl-ctrl-group { background: #131926 !important; border: 1px solid rgba(255,255,255,.1) !important; }
+        .mapboxgl-ctrl-group button { filter: invert(1); }
+        .mapboxgl-ctrl-attrib { background: rgba(13,17,26,.82) !important; color: #cbd5e1 !important; }
+        .mapboxgl-ctrl-attrib a { color: #67e8f9 !important; }
+        .mapboxgl-marker { cursor: pointer; }
+        .mapbox-map-error { position:absolute; inset:0; z-index:5; display:flex; align-items:center; justify-content:center; padding:24px; text-align:center; background:rgba(7,9,14,.94); color:#fca5a5; }
 
         /* Route animated dash */
         @keyframes dash {
@@ -175,10 +152,6 @@
             }
         }
 
-        .leaflet-route-animated {
-            stroke-dasharray: 8, 8;
-            animation: dash 1.5s linear infinite;
-        }
     </style>
 </head>
 
@@ -406,7 +379,7 @@
                 </div>
             </div>
 
-            <!-- Leaflet Full-Screen Map Container -->
+            <!-- Mapbox GL JS Full-Screen Map Container -->
             <div id="command-map" class="flex-1 w-full h-full z-0"></div>
 
             <!-- Floating Map Filter & Corridor Navigation Overlay -->
@@ -2516,7 +2489,7 @@
         document.addEventListener('DOMContentLoaded', () => {
             lucide.createIcons();
             updateAdminProfileBadge();
-            initLeafletMap();
+            initMapboxMap();
             loadInitialData();
             // WebSocket starts only after an authenticated admin session is available.
             // Regular sync heartbeat every 5 seconds
@@ -2793,7 +2766,7 @@
             }
 
             if (tabId === 'map' && STATE.map) {
-                setTimeout(() => STATE.map.invalidateSize(), 150);
+                setTimeout(() => STATE.map?.resize(), 150);
             }
             if (tabId === 'payouts') {
                 loadPayoutsData();
@@ -2817,30 +2790,69 @@
             lucide.createIcons();
         }
 
-        // Initialize Leaflet Map with CartoDB Dark Tiles
-        function initLeafletMap() {
-            // India-wide default view; actual live points determine the first operational viewport.
-            STATE.map = L.map('command-map', {
-                zoomControl: false,
-                attributionControl: false
-            }).setView([22.9734, 78.6569], 5);
-
-            L.tileLayer('https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png', {
-                maxZoom: 19,
-                subdomains: 'abcd'
-            }).addTo(STATE.map);
-
-            L.control.zoom({ position: 'bottomright' }).addTo(STATE.map);
-            renderMapMarkers();
+        // Initialize Mapbox GL JS using the backend-provided public token.
+        async function initMapboxMap() {
+            const container = document.getElementById('command-map');
+            if (!container || typeof mapboxgl === 'undefined') {
+                showMapError('Mapbox GL JS could not be loaded. Check the browser network/CDN connection.');
+                return;
+            }
+            try {
+                const response = await fetch('/api/v1/location/config', { credentials: 'same-origin' });
+                if (!response.ok) throw new Error(`Map configuration request failed (${response.status}).`);
+                const config = await response.json();
+                const token = String(config.mapbox_public_token || '').trim();
+                if (!token.startsWith('pk.')) throw new Error('Mapbox public token is missing or invalid. Configure MAPBOX_PUBLIC_TOKEN on the backend.');
+                mapboxgl.accessToken = token;
+                const center = config.default_center || { latitude: 22.9734, longitude: 78.6569 };
+                STATE.map = new mapboxgl.Map({
+                    container: 'command-map',
+                    style: (config.styles && config.styles.dark) || 'mapbox://styles/mapbox/dark-v11',
+                    center: [Number(center.longitude), Number(center.latitude)],
+                    zoom: 4.5,
+                    attributionControl: true,
+                    cooperativeGestures: true
+                });
+                STATE.map.addControl(new mapboxgl.NavigationControl({ showCompass: true }), 'bottom-right');
+                STATE.map.on('load', () => {
+                    STATE.mapReady = true;
+                    renderMapMarkers();
+                    fitMapToLiveEntities();
+                });
+                STATE.map.on('error', (event) => {
+                    const message = event?.error?.message || 'Map tiles could not be loaded.';
+                    console.error('Mapbox map error:', message);
+                    if (!STATE.mapReady) showMapError('Mapbox could not load the map style or tiles. Verify the public token, allowed scopes, URL restrictions and Mapbox account access.');
+                });
+            } catch (error) {
+                console.error('Mapbox initialization failed:', error);
+                showMapError(error.message || 'Mapbox initialization failed.');
+            }
         }
 
-        // Render Professional Custom Markers on Leaflet
+        function showMapError(message) {
+            const container = document.getElementById('command-map');
+            if (!container) return;
+            let panel = document.getElementById('map-load-error');
+            if (!panel) {
+                panel = document.createElement('div');
+                panel.id = 'map-load-error';
+                panel.className = 'mapbox-map-error';
+                container.appendChild(panel);
+            }
+            panel.textContent = message;
+        }
+
+        function hideMapError() {
+            document.getElementById('map-load-error')?.remove();
+        }
+
+        // Render only persisted driver/rider GPS points on Mapbox GL JS.
         function renderMapMarkers() {
-            // Clear existing markers
-            Object.values(STATE.markers).forEach(m => STATE.map.removeLayer(m));
+            if (!STATE.map || !STATE.mapReady) return;
+            Object.values(STATE.markers).forEach(marker => marker.remove());
             STATE.markers = {};
 
-            // 1. Render Drivers
             STATE.drivers.forEach(driver => {
                 if (driver.lat == null || driver.lng == null ||
                     !Number.isFinite(Number(driver.lat)) || !Number.isFinite(Number(driver.lng))) return;
@@ -2853,70 +2865,51 @@
                 if (driver.status === 'AVAILABLE') { color = '#10B981'; badge = 'AVAILABLE'; }
                 if (driver.status === 'IN_TRIP') { color = '#00F2FE'; badge = 'IN TRIP'; }
                 if (driver.status === 'PENDING') { color = '#F59E0B'; badge = 'PENDING'; }
-                if (driver.status === 'REJECTED' || driver.status === 'SUSPENDED') { color = '#EF4444'; }
+                if (driver.status === 'REJECTED' || driver.status === 'SUSPENDED') color = '#EF4444';
                 if (driver.location_is_stale) { color = '#64748B'; badge = 'LAST KNOWN LOCATION'; }
 
-                const customHtml = `
-                    <div class="driver-marker-pulse flex items-center justify-center w-8 h-8 rounded-full shadow-xl cursor-pointer" style="background-color: ${color}; box-shadow: 0 0 15px ${color};">
-                        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#000" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
-                            <path d="M19 17h2c.6 0 1-.4 1-1v-3c0-.9-.7-1.7-1.5-1.9C18.7 10.6 16 10 16 10s-1.3-1.4-2.2-2.3c-.5-.4-1.1-.7-1.8-.7H5c-.6 0-1.1.4-1.4.9l-1.5 2.8C2.1 10.9 2 11.2 2 11.5V16c0 .6.4 1 1 1h2"/>
-                            <circle cx="7" cy="17" r="2"/><circle cx="17" cy="17" r="2"/>
-                        </svg>
-                    </div>
-                `;
-
-                const icon = L.divIcon({
-                    html: customHtml,
-                    className: 'custom-driver-icon',
-                    iconSize: [32, 32],
-                    iconAnchor: [16, 16]
-                });
-
-                const marker = L.marker([driver.lat, driver.lng], { icon, title: `${driver.name || 'Driver'} · ${badge}` })
-                    .addTo(STATE.map)
-                    .on('click', () => openDriverInspector(driver));
-
-                STATE.markers[driver.id] = marker;
+                const element = document.createElement('div');
+                element.className = 'driver-marker-pulse flex items-center justify-center w-8 h-8 rounded-full shadow-xl cursor-pointer';
+                element.style.cssText = `background-color:${color};box-shadow:0 0 15px ${color};`;
+                element.innerHTML = '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#000" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M19 17h2c.6 0 1-.4 1-1v-3c0-.9-.7-1.7-1.5-1.9C18.7 10.6 16 10 16 10s-1.3-1.4-2.2-2.3c-.5-.4-1.1-.7-1.8-.7H5c-.6 0-1.1.4-1.4.9l-1.5 2.8C2.1 10.9 2 11.2 2 11.5V16c0 .6.4 1 1 1h2"/><circle cx="7" cy="17" r="2"/><circle cx="17" cy="17" r="2"/></svg>';
+                element.title = `${driver.name || 'Driver'} · ${badge}`;
+                const marker = new mapboxgl.Marker({ element, anchor: 'center' })
+                    .setLngLat([Number(driver.lng), Number(driver.lat)])
+                    .addTo(STATE.map);
+                element.addEventListener('click', () => openDriverInspector(driver));
+                STATE.markers[`driver:${driver.id}`] = marker;
             });
 
-            // 2. Render Waiting Riders
             STATE.riders.forEach(rider => {
+                if (rider.lat == null || rider.lng == null ||
+                    !Number.isFinite(Number(rider.lat)) || !Number.isFinite(Number(rider.lng))) return;
                 if (STATE.mapFilter === 'available' || STATE.mapFilter === 'busy') return;
-
-                const riderHtml = `
-                    <div class="flex items-center justify-center w-7 h-7 rounded-full bg-amber-glow border-2 border-white shadow-xl cursor-pointer animate-bounce" style="box-shadow: 0 0 14px #F59E0B;">
-                        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="#000" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
-                            <path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/>
-                        </svg>
-                    </div>
-                `;
-
-                const icon = L.divIcon({
-                    html: riderHtml,
-                    className: 'custom-rider-icon',
-                    iconSize: [28, 28],
-                    iconAnchor: [14, 14]
-                });
-
-                const marker = L.marker([rider.lat, rider.lng], { icon })
-                    .addTo(STATE.map)
-                    .on('click', () => openRiderInspector(rider));
-
-                STATE.markers[rider.id] = marker;
+                const element = document.createElement('div');
+                element.className = 'flex items-center justify-center w-7 h-7 rounded-full bg-amber-glow border-2 border-white shadow-xl cursor-pointer animate-bounce';
+                element.style.boxShadow = '0 0 14px #F59E0B';
+                element.innerHTML = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="#000" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>';
+                element.title = rider.name || 'Waiting rider';
+                const marker = new mapboxgl.Marker({ element, anchor: 'center' })
+                    .setLngLat([Number(rider.lng), Number(rider.lat)])
+                    .addTo(STATE.map);
+                element.addEventListener('click', () => openRiderInspector(rider));
+                STATE.markers[`rider:${rider.id}`] = marker;
             });
         }
 
         function fitMapToLiveEntities() {
-            if (!STATE.map || STATE.mapHasFitLiveEntities) return;
+            if (!STATE.map || !STATE.mapReady || STATE.mapHasFitLiveEntities) return;
             const points = [...STATE.drivers, ...STATE.riders]
                 .filter(entity => entity.lat != null && entity.lng != null &&
                     Number.isFinite(Number(entity.lat)) && Number.isFinite(Number(entity.lng)))
-                .map(entity => [Number(entity.lat), Number(entity.lng)]);
+                .map(entity => [Number(entity.lng), Number(entity.lat)]);
             if (!points.length) return;
-            const bounds = L.latLngBounds(points);
-            if (!bounds.isValid()) return;
-            STATE.map.fitBounds(bounds.pad(0.15), { maxZoom: 14 });
-            STATE.mapHasFitLiveEntities = true;
+            const bounds = new mapboxgl.LngLatBounds();
+            points.forEach(point => bounds.extend(point));
+            if (!bounds.isEmpty()) {
+                STATE.map.fitBounds(bounds, { padding: 80, maxZoom: 14, duration: 800 });
+                STATE.mapHasFitLiveEntities = true;
+            }
         }
 
         // Open Inspector Drawer for Driver
@@ -2973,7 +2966,7 @@
             }
 
             document.getElementById('inspector-drawer').classList.remove('translate-x-[110%]');
-            if (driver.lat != null && driver.lng != null && Number.isFinite(Number(driver.lat)) && Number.isFinite(Number(driver.lng))) STATE.map.panTo([driver.lat, driver.lng]);
+            if (driver.lat != null && driver.lng != null && Number.isFinite(Number(driver.lat)) && Number.isFinite(Number(driver.lng))) STATE.map.easeTo({ center: [Number(driver.lng), Number(driver.lat)], duration: 600 });
             lucide.createIcons();
         }
 
@@ -3009,7 +3002,7 @@
 
             clearRoute();
             document.getElementById('inspector-drawer').classList.remove('translate-x-[110%]');
-            if (rider.lat != null && rider.lng != null && Number.isFinite(Number(rider.lat)) && Number.isFinite(Number(rider.lng))) STATE.map.panTo([rider.lat, rider.lng]);
+            if (rider.lat != null && rider.lng != null && Number.isFinite(Number(rider.lat)) && Number.isFinite(Number(rider.lng))) STATE.map.easeTo({ center: [Number(rider.lng), Number(rider.lat)], duration: 600 });
             lucide.createIcons();
         }
 
@@ -3108,22 +3101,32 @@
             clearRoute();
         }
 
-        // Draw Animated Polyline for Active Ride
+        // Draw a visual connector for the selected active ride. This is not road routing.
         function drawRoute(from, to) {
             clearRoute();
-            STATE.routePolyline = L.polyline([from, to], {
-                color: '#00F2FE',
-                weight: 4,
-                opacity: 0.85,
-                className: 'leaflet-route-animated'
-            }).addTo(STATE.map);
+            if (!STATE.map || !STATE.mapReady) return;
+            const coordinates = [[Number(from[1]), Number(from[0])], [Number(to[1]), Number(to[0])]];
+            if (!coordinates.flat().every(Number.isFinite)) return;
+            const sourceId = 'selected-ride-route';
+            if (STATE.map.getSource(sourceId)) STATE.map.removeSource(sourceId);
+            STATE.map.addSource(sourceId, {
+                type: 'geojson',
+                data: { type: 'Feature', properties: {}, geometry: { type: 'LineString', coordinates } }
+            });
+            STATE.map.addLayer({
+                id: sourceId,
+                type: 'line',
+                source: sourceId,
+                paint: { 'line-color': '#00F2FE', 'line-width': 4, 'line-opacity': 0.85, 'line-dasharray': [2, 2] }
+            });
+            STATE.routePolyline = sourceId;
         }
 
         function clearRoute() {
-            if (STATE.routePolyline) {
-                STATE.map.removeLayer(STATE.routePolyline);
-                STATE.routePolyline = null;
-            }
+            if (!STATE.map || !STATE.routePolyline) return;
+            if (STATE.map.getLayer(STATE.routePolyline)) STATE.map.removeLayer(STATE.routePolyline);
+            if (STATE.map.getSource(STATE.routePolyline)) STATE.map.removeSource(STATE.routePolyline);
+            STATE.routePolyline = null;
         }
 
         // Map Filter Buttons
@@ -3141,7 +3144,7 @@
 
         // Fly to Specific Corridor
         function flyToCorridor(lat, lng, zoom, name) {
-            STATE.map.flyTo([lat, lng], zoom, { duration: 1.2 });
+            STATE.map?.flyTo({ center: [Number(lng), Number(lat)], zoom, duration: 1200 });
             showToast(`Navigated to ${name}`);
         }
 
