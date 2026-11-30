@@ -2,9 +2,9 @@ name: CI Checks (Backend, PostgreSQL 18, Redis, Android, Static)
 
 on:
   push:
-    branches: [ main ]
+    branches: [ main, fix/full-stack-orchestration-wave1 ]
   pull_request:
-    branches: [ main ]
+    branches: [ main, fix/full-stack-orchestration-wave1 ]
 
 permissions:
   contents: read
