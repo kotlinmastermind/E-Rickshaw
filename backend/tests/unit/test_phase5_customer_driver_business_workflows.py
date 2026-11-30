@@ -41,7 +41,8 @@ async def test_customer_registration_login_profile_transactional(db_session):
         full_name="Workflow Customer",
         password=password
     )
-    assert "access_token" in reg_res
+    assert "access_token" not in reg_res
+    assert reg_res["phone_verification_required"] is True
     user_id = reg_res["user"]["id"]
 
     # 2. Verify transactional entities in DB
