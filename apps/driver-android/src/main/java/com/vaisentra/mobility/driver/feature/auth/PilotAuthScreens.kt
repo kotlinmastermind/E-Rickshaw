@@ -402,8 +402,8 @@ fun PilotSignupScreen(onNavigate: (String) -> Unit) {
                     )
                     isSubmitting = false
                     if (res.isSuccess) {
-                        DriverDialogController.showToast("Registration submitted. Verify your mobile through OTP sign-in, then upload documents for Admin review.")
-                        onNavigate("documents")
+                        DriverDialogController.showToast("Registration submitted. Verify your mobile number to continue.")
+                        onNavigate("auth_otp")
                     } else {
                         val errMsg = res.exceptionOrNull()?.message ?: "Registration failed. Please try again."
                         DriverDialogController.showToast(errMsg)
@@ -595,10 +595,9 @@ fun PilotOtpScreen(onNavigate: (String) -> Unit) {
                 val res = DriverRepository.verifyOtp(targetPhone, code)
                 isVerifying = false
                 if (res.isSuccess) {
-                    val tokenResp = res.getOrNull()
-                    if (tokenResp?.isNewUser == true) {
-                        DriverDialogController.showToast("Account created! Please complete your driver profile.")
-                        onNavigate("pilot_profile")
+                    if (DriverRepository.consumePendingDriverRegistrationVerification()) {
+                        DriverDialogController.showToast("Mobile verified. Upload your documents for Admin review.")
+                        onNavigate("documents")
                     } else {
                         DriverDialogController.showToast("OTP verified! Welcome back.")
                         onNavigate("duty_dashboard")
