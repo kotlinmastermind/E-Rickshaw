@@ -47,6 +47,7 @@ data class DriverTokenResponse(
     @SerializedName("token_type") val tokenType: String? = "bearer",
     @SerializedName("expires_in") val expiresIn: Int? = null,
     @SerializedName("is_new_user") val isNewUser: Boolean = false,
+    @SerializedName("requires_driver_onboarding") val requiresDriverOnboarding: Boolean = false,
     @SerializedName("user") val user: LoginUserDto? = null
 )
 
