@@ -380,8 +380,27 @@ async def get_live_mobility_feed(
             "minimumFareRupees": minimum_fare,
             "surgeMultiplier": rule.surge_multiplier,
             "icon": icons_by_code.get(category.code, "🛺"),
-            "active": True
+            "iconUrl": category.icon_url,
+            "capacity": category.capacity,
+            "isElectric": getattr(category, "is_electric", True),
+            "active": bool(category.is_active)
         })
+
+    formatted_categories = [
+        {
+            "id": c.id,
+            "code": c.code,
+            "name": c.name,
+            "description": c.description or "",
+            "capacity": c.capacity,
+            "sort_order": c.sort_order,
+            "is_active": bool(c.is_active),
+            "is_electric": bool(getattr(c, "is_electric", True)),
+            "icon_url": c.icon_url or "",
+            "icon": icons_by_code.get(c.code, "🛺"),
+        }
+        for c in categories
+    ]
 
     return {
         "stats": {
@@ -399,7 +418,8 @@ async def get_live_mobility_feed(
         "riders": formatted_riders,
         "active_rides": formatted_rides,
         "customers": formatted_customers,
-        "tariffs": formatted_tariffs
+        "tariffs": formatted_tariffs,
+        "vehicle_categories": formatted_categories
     }
 
 @router.get("/shared-rides/analytics")

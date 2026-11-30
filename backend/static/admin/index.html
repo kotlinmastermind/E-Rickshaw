@@ -852,15 +852,26 @@
         <!-- TAB 6: DYNAMIC SURGE & TARIFF CONTROLS                         -->
         <!-- ============================================================== -->
         <section id="section-tariffs" class="tab-section hidden flex-1 p-6 overflow-y-auto space-y-6">
-            <div>
-                <h2 class="text-xl font-bold text-white flex items-center gap-2">
-                    Dynamic Tariffs & Corridor Surge Controls
-                    <span
-                        class="text-xs px-2 py-0.5 rounded-md bg-cyan-dim text-cyan-glow border border-cyan-glow/30 font-mono">SUPABASE
-                        VEHICLE CATEGORIES</span>
-                </h2>
-                <p class="text-xs text-slate-400">Manage live base rates, per-kilometer tariffs, wait fees, and corridor
-                    surge multipliers</p>
+            <div class="flex flex-wrap items-center justify-between gap-4">
+                <div>
+                    <h2 class="text-xl font-bold text-white flex items-center gap-2">
+                        Dynamic Tariffs & Vehicle Categories
+                        <span
+                            class="text-xs px-2 py-0.5 rounded-md bg-cyan-dim text-cyan-glow border border-cyan-glow/30 font-mono">LIVE
+                            SUPABASE</span>
+                    </h2>
+                    <p class="text-xs text-slate-400">Create & edit vehicle categories, images, seat capacities, per-city base/km/minute fares, and corridor surge multipliers</p>
+                </div>
+                <div class="flex items-center gap-2">
+                    <button onclick="openCategoryModal()"
+                        class="px-4 py-2 rounded-xl bg-cyan-glow text-black font-bold text-xs hover:opacity-90 shadow-lg shadow-cyan-glow/20 flex items-center gap-1.5">
+                        + Add Vehicle Category
+                    </button>
+                    <button onclick="loadInitialData()"
+                        class="px-3 py-2 rounded-xl bg-surface border border-border text-xs text-slate-300 hover:text-white">
+                        Refresh
+                    </button>
+                </div>
             </div>
 
             <!-- Vehicle Category Tariff Cards -->
@@ -2348,6 +2359,76 @@
         </div>
     </div>
 
+    <!-- Vehicle Category Create / Edit Modal -->
+    <div id="modal-category-edit"
+        class="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm hidden p-4">
+        <div class="glass-panel w-full max-w-lg rounded-2xl border border-cyan-glow/30 p-6 shadow-2xl space-y-4 max-h-[90vh] overflow-y-auto">
+            <div class="flex items-center justify-between border-b border-border pb-3">
+                <div class="flex items-center gap-3">
+                    <img id="cat-preview-img" src="" alt="" class="w-12 h-12 rounded-xl object-cover border border-border hidden">
+                    <span id="cat-preview-emoji" class="text-3xl">🛺</span>
+                    <div>
+                        <h3 id="cat-modal-title" class="text-base font-bold text-white">Add Vehicle Category</h3>
+                        <p class="text-[11px] font-mono text-cyan-glow">Supabase VehicleCategory & Mobile Gallery</p>
+                    </div>
+                </div>
+                <button onclick="closeCategoryModal()"
+                    class="w-8 h-8 rounded-lg bg-surface border border-border flex items-center justify-center text-slate-400 hover:text-white">
+                    <i data-lucide="x" class="w-4 h-4"></i>
+                </button>
+            </div>
+            <div class="grid grid-cols-2 gap-3 text-xs">
+                <div>
+                    <label class="block text-[11px] text-cyan-glow font-semibold mb-1">Category Code</label>
+                    <input id="cat-input-code" type="text" placeholder="e.g. E_RICKSHAW_STANDARD"
+                        class="w-full bg-card border border-border rounded-xl px-3 py-2 text-xs text-white focus:outline-none focus:border-cyan-glow font-mono uppercase">
+                </div>
+                <div>
+                    <label class="block text-[11px] text-slate-300 font-semibold mb-1">Display Name</label>
+                    <input id="cat-input-name" type="text" placeholder="e.g. Standard E-Rickshaw"
+                        class="w-full bg-card border border-border rounded-xl px-3 py-2 text-xs text-white focus:outline-none focus:border-cyan-glow font-semibold">
+                </div>
+                <div class="col-span-2">
+                    <label class="block text-[11px] text-slate-300 font-semibold mb-1">Description</label>
+                    <input id="cat-input-desc" type="text" placeholder="e.g. 4 Seats • Local Metro Feeder"
+                        class="w-full bg-card border border-border rounded-xl px-3 py-2 text-xs text-white focus:outline-none focus:border-cyan-glow">
+                </div>
+                <div>
+                    <label class="block text-[11px] text-slate-300 font-semibold mb-1">Seat Capacity (1-10)</label>
+                    <input id="cat-input-capacity" type="number" min="1" max="10" value="4"
+                        class="w-full bg-card border border-border rounded-xl px-3 py-2 text-xs text-white focus:outline-none focus:border-cyan-glow font-mono">
+                </div>
+                <div>
+                    <label class="block text-[11px] text-slate-300 font-semibold mb-1">Sort Order</label>
+                    <input id="cat-input-sort" type="number" min="1" value="1"
+                        class="w-full bg-card border border-border rounded-xl px-3 py-2 text-xs text-white focus:outline-none focus:border-cyan-glow font-mono">
+                </div>
+                <div class="col-span-2">
+                    <label class="block text-[11px] text-slate-300 font-semibold mb-1">Vehicle Image / Icon URL (https://...)</label>
+                    <input id="cat-input-icon-url" type="url" oninput="updateCategoryImagePreview(this.value)"
+                        placeholder="https://example.com/e-rickshaw.png"
+                        class="w-full bg-card border border-border rounded-xl px-3 py-2 text-xs text-white focus:outline-none focus:border-cyan-glow font-mono">
+                </div>
+                <label class="flex items-center gap-2 text-xs text-slate-300 cursor-pointer pt-1">
+                    <input id="cat-input-electric" type="checkbox" checked class="accent-cyan-glow">
+                    100% Electric (EV)
+                </label>
+                <label id="cat-active-wrap" class="flex items-center gap-2 text-xs text-slate-300 cursor-pointer pt-1 hidden">
+                    <input id="cat-input-active" type="checkbox" checked class="accent-emerald-glow">
+                    Active in Apps
+                </label>
+            </div>
+            <div class="flex gap-3 pt-2 border-t border-border">
+                <button onclick="submitCategoryForm()"
+                    class="flex-1 py-2.5 rounded-xl bg-cyan-glow text-black font-extrabold text-xs transition-all shadow-lg shadow-cyan-glow/20 hover:opacity-90">
+                    Save Category to Supabase
+                </button>
+                <button onclick="closeCategoryModal()"
+                    class="px-4 py-2.5 rounded-xl bg-surface border border-border text-slate-400 hover:text-white text-xs">Cancel</button>
+            </div>
+        </div>
+    </div>
+
     <!-- Admin Authentication & MFA Modal -->
     <div id="admin-login-modal"
         class="fixed inset-0 z-[70] hidden bg-obsidian/90 backdrop-blur-md flex items-center justify-center p-4">
@@ -2453,6 +2534,7 @@
             customers: [],
             customerKycDocuments: [],
             categories: [],
+            vehicleCategories: [],
             payouts: [],
             payoutAccounts: [],
             welfare: [],
@@ -3253,6 +3335,7 @@
                     STATE.activeRides = Array.isArray(data.active_rides) ? data.active_rides : [];
                     STATE.customers = Array.isArray(data.customers) ? data.customers : [];
                     STATE.categories = Array.isArray(data.tariffs) ? data.tariffs : [];
+                    STATE.vehicleCategories = Array.isArray(data.vehicle_categories) ? data.vehicle_categories : [];
                     fitMapToLiveEntities();
                 }
             } catch (e) {
@@ -3262,6 +3345,7 @@
                 STATE.activeRides = [];
                 STATE.customers = [];
                 STATE.categories = [];
+                STATE.vehicleCategories = [];
                 setAdminConnectionStatus('unavailable');
             }
 
@@ -3660,61 +3744,310 @@
             }
         }
 
-        // Render Tariff Cards from Supabase Categories
+        function _safeHttpUrl(raw) {
+            const val = String(raw || '').trim();
+            if (/^https?:\/\//i.test(val)) return val;
+            return '';
+        }
+
+        // Render Tariff & Vehicle Category Cards from Live Supabase Data (no hardcoded demo cards)
         function renderTariffCards() {
             const grid = document.getElementById('tariff-cards-grid');
-            const categories = (STATE.categories && STATE.categories.length > 0) ? STATE.categories : [
-                { code: 'E_RICKSHAW_STANDARD', name: 'Standard E-Rickshaw', desc: '4 Seats • Local Metro Feeder', base: '₹20', perKm: '₹10/km', perMin: '₹1.0/min', minFare: '₹20', icon: '🛺', active: true },
-                { code: 'E_RICKSHAW_SHARE', name: 'Shared Eco-Pool', desc: 'Per Seat Micro-pooling', base: '₹10', perKm: '₹6/km', perMin: '₹0.5/min', minFare: '₹15', icon: '👥', active: true },
-                { code: 'E_AUTO', name: 'High-Speed Electric Auto', desc: '3 Seats • L5M Weather Shielded', base: '₹30', perKm: '₹12/km', perMin: '₹1.5/min', minFare: '₹30', icon: '⚡', active: true },
-                { code: 'E_CARGO_LOADER', name: 'E-Loader Cargo', desc: '1 Seat • B2B Merchant Parcels', base: '₹50', perKm: '₹15/km', perMin: '₹2.0/min', minFare: '₹60', icon: '📦', active: true }
-            ];
+            if (!grid) return;
 
+            const tariffs = Array.isArray(STATE.categories) ? STATE.categories : [];
+            const vehicleCats = Array.isArray(STATE.vehicleCategories) ? STATE.vehicleCategories : [];
+
+            // Build unified list: every VehicleCategory + any tariff-only entries
+            const merged = [];
+            const seenCatIds = new Set();
+
+            vehicleCats.forEach((vc) => {
+                seenCatIds.add(vc.id);
+                const matchingTariffs = tariffs.filter((t) => t.id === vc.id || t.code === vc.code);
+                if (matchingTariffs.length > 0) {
+                    matchingTariffs.forEach((t) => {
+                        merged.push({
+                            ...t,
+                            id: vc.id,
+                            code: vc.code,
+                            name: vc.name,
+                            desc: vc.description || t.desc || '',
+                            capacity: vc.capacity,
+                            sort_order: vc.sort_order,
+                            is_active: vc.is_active,
+                            is_electric: vc.is_electric,
+                            iconUrl: vc.icon_url || t.iconUrl || '',
+                            icon: vc.icon || t.icon || '🛺',
+                            hasFareRule: true
+                        });
+                    });
+                } else {
+                    merged.push({
+                        id: vc.id,
+                        ruleId: null,
+                        cityCode: '',
+                        code: vc.code,
+                        name: vc.name,
+                        desc: vc.description || '',
+                        capacity: vc.capacity,
+                        sort_order: vc.sort_order,
+                        is_active: vc.is_active,
+                        is_electric: vc.is_electric,
+                        iconUrl: vc.icon_url || '',
+                        icon: vc.icon || '🛺',
+                        base: 'Not set',
+                        perKm: 'Not set',
+                        perMin: 'Not set',
+                        minFare: 'Not set',
+                        hasFareRule: false
+                    });
+                }
+            });
+
+            tariffs.forEach((t) => {
+                if (!seenCatIds.has(t.id)) {
+                    merged.push({ ...t, hasFareRule: true });
+                }
+            });
+
+            STATE._renderedTariffCards = merged;
             grid.innerHTML = '';
-            categories.forEach((cat, idx) => {
+
+            if (merged.length === 0) {
+                grid.innerHTML = `
+                    <div class="col-span-full glass-card p-8 rounded-2xl border border-dashed border-cyan-glow/30 text-center space-y-3">
+                        <div class="text-4xl">🛺</div>
+                        <h3 class="text-sm font-bold text-white">No Vehicle Categories Found in Supabase</h3>
+                        <p class="text-xs text-slate-400 max-w-md mx-auto">
+                            Database is clean. Add your first Vehicle Category (e.g. Standard E-Rickshaw) with its image and capacity, then set its city-wise Fare Rules.
+                        </p>
+                        <button onclick="openCategoryModal()" class="px-5 py-2.5 rounded-xl bg-cyan-glow text-black font-bold text-xs hover:opacity-90 shadow-lg shadow-cyan-glow/20">
+                            + Create First Vehicle Category
+                        </button>
+                    </div>
+                `;
+                return;
+            }
+
+            merged.forEach((cat, idx) => {
+                const safeImg = _safeHttpUrl(cat.iconUrl);
+                const isActive = cat.is_active !== false && cat.active !== false;
+                const statusBadge = !isActive
+                    ? `<span class="px-2 py-0.5 rounded-md bg-rose-500/15 text-rose-300 border border-rose-500/30 text-[10px] font-mono font-bold">INACTIVE</span>`
+                    : (cat.hasFareRule
+                        ? `<span class="px-2 py-0.5 rounded-md bg-emerald-dim text-emerald-glow text-[10px] font-mono font-bold">${escHtml(cat.cityCode || 'ACTIVE TARIFF')}</span>`
+                        : `<span class="px-2 py-0.5 rounded-md bg-amber-500/15 text-amber-300 border border-amber-500/30 text-[10px] font-mono font-bold">NO FARE RULE</span>`);
+
+                const mediaHtml = safeImg
+                    ? `<img src="${escHtml(safeImg)}" alt="${escHtml(cat.name || '')}" class="w-12 h-12 rounded-xl object-cover border border-border bg-surface">`
+                    : `<span class="w-12 h-12 rounded-xl bg-surface border border-border flex items-center justify-center text-2xl">${escHtml(cat.icon || '🛺')}</span>`;
+
                 const card = document.createElement('div');
                 card.className = 'glass-card p-4 rounded-2xl border border-border flex flex-col justify-between space-y-3';
                 card.innerHTML = `
                     <div>
-                        <div class="flex items-center justify-between mb-2">
-                            <span class="text-2xl">${escHtml(cat.icon || '🛺')}</span>
-                            <span class="px-2 py-0.5 rounded-md bg-emerald-dim text-emerald-glow text-[10px] font-mono font-bold">ACTIVE TARIFF</span>
+                        <div class="flex items-start justify-between gap-2 mb-2.5">
+                            ${mediaHtml}
+                            <div class="flex flex-col items-end gap-1">
+                                ${statusBadge}
+                                <span class="text-[10px] font-mono text-slate-400">${escHtml(String(cat.capacity || 4))} Seats${cat.is_electric ? ' • EV' : ''}</span>
+                            </div>
                         </div>
                         <h4 class="text-sm font-bold text-white">${escHtml(cat.name || '')}</h4>
-                        <p class="text-xs text-slate-400">${escHtml(cat.desc || 'Clean electric mobility')}</p>
+                        <p class="text-[11px] font-mono text-cyan-glow/80">${escHtml(cat.code || '')}</p>
+                        <p class="text-xs text-slate-400 mt-1">${escHtml(cat.desc || 'Clean electric mobility')}</p>
                     </div>
 
                     <div class="pt-2 border-t border-border space-y-1.5 text-xs font-mono">
                         <div class="flex justify-between text-slate-300">
                             <span>Base Fare:</span>
-                            <strong class="text-white">${escHtml(cat.base ?? '')}</strong>
+                            <strong class="text-white">${escHtml(cat.base ?? 'Not set')}</strong>
                         </div>
                         <div class="flex justify-between text-slate-300">
                             <span>Distance Rate:</span>
-                            <strong class="text-cyan-glow">${escHtml(cat.perKm ?? '')}</strong>
+                            <strong class="text-cyan-glow">${escHtml(cat.perKm ?? 'Not set')}</strong>
                         </div>
                         <div class="flex justify-between text-slate-300">
                             <span>Time Rate:</span>
-                            <strong class="text-slate-200">${escHtml(cat.perMin ?? '')}</strong>
+                            <strong class="text-slate-200">${escHtml(cat.perMin ?? 'Not set')}</strong>
                         </div>
                         <div class="flex justify-between text-slate-300">
                             <span>Min Ride Bill:</span>
-                            <strong class="text-emerald-glow">${escHtml(cat.minFare ?? '')}</strong>
+                            <strong class="text-emerald-glow">${escHtml(cat.minFare ?? 'Not set')}</strong>
                         </div>
                     </div>
 
-                    <button onclick="openTariffEditModal(${idx})" class="w-full py-1.5 rounded-lg bg-surface hover:bg-card border border-border text-xs text-slate-300 hover:text-cyan-glow font-semibold transition-all">
-                        Adjust Rates ⚙️
-                    </button>
+                    <div class="space-y-2 pt-1">
+                        <button onclick="openTariffEditModal(${idx})" class="w-full py-1.5 rounded-lg bg-surface hover:bg-card border border-border text-xs text-slate-200 hover:text-cyan-glow font-semibold transition-all">
+                            Adjust Rates ⚙️
+                        </button>
+                        <div class="grid grid-cols-2 gap-2">
+                            <button onclick="openCategoryModal('${escHtml(cat.id || '')}')" class="py-1.5 rounded-lg bg-surface hover:bg-card border border-border text-[11px] text-slate-300 hover:text-white font-medium">
+                                Edit Category
+                            </button>
+                            <button onclick="deleteVehicleCategory('${escHtml(cat.id || '')}', '${escHtml(cat.name || cat.code || '')}')" class="py-1.5 rounded-lg bg-rose-500/10 hover:bg-rose-500/20 border border-rose-500/30 text-[11px] text-rose-300 font-medium">
+                                Delete
+                            </button>
+                        </div>
+                    </div>
                 `;
                 grid.appendChild(card);
             });
         }
 
         let ACTIVE_EDIT_TARIFF = null;
+        let ACTIVE_EDIT_CATEGORY_ID = null;
+
+        function updateCategoryImagePreview(url) {
+            const img = document.getElementById('cat-preview-img');
+            const emoji = document.getElementById('cat-preview-emoji');
+            const safe = _safeHttpUrl(url);
+            if (safe) {
+                img.src = safe;
+                img.classList.remove('hidden');
+                emoji.classList.add('hidden');
+            } else {
+                img.src = '';
+                img.classList.add('hidden');
+                emoji.classList.remove('hidden');
+            }
+        }
+
+        function openCategoryModal(categoryId = null) {
+            const vc = categoryId
+                ? (STATE.vehicleCategories || []).find((c) => c.id === categoryId)
+                : null;
+            ACTIVE_EDIT_CATEGORY_ID = vc ? vc.id : null;
+
+            const titleEl = document.getElementById('cat-modal-title');
+            const codeEl = document.getElementById('cat-input-code');
+            const nameEl = document.getElementById('cat-input-name');
+            const descEl = document.getElementById('cat-input-desc');
+            const capEl = document.getElementById('cat-input-capacity');
+            const sortEl = document.getElementById('cat-input-sort');
+            const imgEl = document.getElementById('cat-input-icon-url');
+            const evEl = document.getElementById('cat-input-electric');
+            const activeWrap = document.getElementById('cat-active-wrap');
+            const activeEl = document.getElementById('cat-input-active');
+
+            if (vc) {
+                titleEl.innerText = `Edit Category: ${vc.name}`;
+                codeEl.value = vc.code || '';
+                codeEl.disabled = true;
+                nameEl.value = vc.name || '';
+                descEl.value = vc.description || '';
+                capEl.value = vc.capacity || 4;
+                sortEl.value = vc.sort_order || 1;
+                imgEl.value = vc.icon_url || '';
+                evEl.checked = vc.is_electric !== false;
+                activeEl.checked = vc.is_active !== false;
+                activeWrap.classList.remove('hidden');
+            } else {
+                titleEl.innerText = 'Add Vehicle Category';
+                codeEl.value = '';
+                codeEl.disabled = false;
+                nameEl.value = '';
+                descEl.value = '';
+                capEl.value = 4;
+                sortEl.value = (STATE.vehicleCategories?.length || 0) + 1;
+                imgEl.value = '';
+                evEl.checked = true;
+                activeEl.checked = true;
+                activeWrap.classList.add('hidden');
+            }
+            updateCategoryImagePreview(imgEl.value);
+            document.getElementById('modal-category-edit').classList.remove('hidden');
+            if (window.lucide) lucide.createIcons();
+        }
+
+        function closeCategoryModal() {
+            document.getElementById('modal-category-edit').classList.add('hidden');
+            ACTIVE_EDIT_CATEGORY_ID = null;
+        }
+
+        async function submitCategoryForm() {
+            const code = (document.getElementById('cat-input-code').value || '').trim().toUpperCase();
+            const name = (document.getElementById('cat-input-name').value || '').trim();
+            const description = (document.getElementById('cat-input-desc').value || '').trim();
+            const capacity = parseInt(document.getElementById('cat-input-capacity').value, 10) || 4;
+            const sortOrder = parseInt(document.getElementById('cat-input-sort').value, 10) || 1;
+            const iconUrl = (document.getElementById('cat-input-icon-url').value || '').trim() || null;
+            const isElectric = Boolean(document.getElementById('cat-input-electric').checked);
+            const isActive = Boolean(document.getElementById('cat-input-active').checked);
+
+            if (!ACTIVE_EDIT_CATEGORY_ID && (code.length < 2 || code.length > 32)) {
+                showToast('Category code must be 2–32 characters (e.g. E_RICKSHAW_STANDARD).', 'error');
+                return;
+            }
+            if (name.length < 2) {
+                showToast('Category display name is required.', 'error');
+                return;
+            }
+            if (iconUrl && !/^https?:\/\//i.test(iconUrl)) {
+                showToast('Image URL must start with http:// or https://', 'error');
+                return;
+            }
+
+            const headers = { 'Content-Type': 'application/json' };
+            if (STATE.adminToken) headers['Authorization'] = `Bearer ${STATE.adminToken}`;
+
+            try {
+                const isEdit = Boolean(ACTIVE_EDIT_CATEGORY_ID);
+                const url = isEdit
+                    ? `/api/v1/vehicles/categories/${encodeURIComponent(ACTIVE_EDIT_CATEGORY_ID)}`
+                    : '/api/v1/vehicles/categories';
+                const payload = isEdit
+                    ? { name, description, capacity, sort_order: sortOrder, is_electric: isElectric, is_active: isActive, icon_url: iconUrl }
+                    : { code, name, description, capacity, sort_order: sortOrder, is_electric: isElectric, icon_url: iconUrl };
+
+                const res = await fetch(url, {
+                    method: isEdit ? 'PUT' : 'POST',
+                    credentials: 'same-origin',
+                    headers,
+                    body: JSON.stringify(payload)
+                });
+                if (res.ok) {
+                    showToast(`✅ Vehicle category "${name}" saved to Supabase!`);
+                    closeCategoryModal();
+                    await loadInitialData();
+                    renderTariffCards();
+                } else {
+                    const err = await res.json().catch(() => ({}));
+                    showToast(err.detail || 'Failed to save vehicle category', 'error');
+                }
+            } catch (e) {
+                showToast('Network error while saving vehicle category', 'error');
+            }
+        }
+
+        async function deleteVehicleCategory(categoryId, label) {
+            if (!categoryId) return;
+            if (!confirm(`Delete vehicle category "${label}"? This will fail if active rides/vehicles reference it.`)) return;
+            const headers = {};
+            if (STATE.adminToken) headers['Authorization'] = `Bearer ${STATE.adminToken}`;
+            try {
+                const res = await fetch(`/api/v1/vehicles/categories/${encodeURIComponent(categoryId)}`, {
+                    method: 'DELETE',
+                    credentials: 'same-origin',
+                    headers
+                });
+                if (res.ok) {
+                    showToast(`Deleted vehicle category "${label}".`);
+                    await loadInitialData();
+                    renderTariffCards();
+                } else {
+                    const err = await res.json().catch(() => ({}));
+                    showToast(err.detail || 'Unable to delete vehicle category (may be in use)', 'error');
+                }
+            } catch (e) {
+                showToast('Network error while deleting category', 'error');
+            }
+        }
 
         function openTariffEditModal(idx) {
-            const cat = STATE.categories[idx];
+            const list = STATE._renderedTariffCards || STATE.categories || [];
+            const cat = list[idx];
             if (!cat) return;
             ACTIVE_EDIT_TARIFF = cat;
 
@@ -3722,11 +4055,10 @@
             document.getElementById('tariff-edit-name').innerText = `Configure ${cat.name}`;
             document.getElementById('tariff-edit-code').innerText = cat.code || cat.id;
 
-            // Extract numeric defaults
             const parseNum = (str, fallback) => {
                 if (typeof str === 'number') return str;
                 if (!str) return fallback;
-                const m = str.match(/[\d.]+/);
+                const m = String(str).match(/[\d.]+/);
                 return m ? parseFloat(m[0]) : fallback;
             };
 
@@ -3736,7 +4068,7 @@
             document.getElementById('tariff-input-min-fare').value = cat.minimumFareRupees ?? parseNum(cat.minFare, 20);
             document.getElementById('tariff-input-surge').value = cat.surgeMultiplier ?? 1.0;
             document.getElementById('tariff-input-cancellation').value = 10;
-            document.getElementById('tariff-input-city').value = '';
+            document.getElementById('tariff-input-city').value = cat.cityCode || '';
             document.getElementById('tariff-input-reason').value = '';
 
             document.getElementById('modal-tariff-edit').classList.remove('hidden');
@@ -3761,7 +4093,7 @@
             const cancellation = parseFloat(document.getElementById('tariff-input-cancellation').value) || 10;
             const cityCode = (document.getElementById('tariff-input-city')?.value || '').trim().toUpperCase();
             if (cityCode.length < 2 || cityCode.length > 32) {
-                showToast('Enter a valid operating city code before updating the tariff.');
+                showToast('Enter a valid operating city code before updating the tariff.', 'error');
                 return;
             }
             const reason = document.getElementById('tariff-input-reason').value.trim() || 'Admin runtime tariff adjustment via Controls Center';
@@ -3771,8 +4103,9 @@
                 const headers = { 'Content-Type': 'application/json' };
                 if (STATE.adminToken) headers['Authorization'] = `Bearer ${STATE.adminToken}`;
 
-                const res = await fetch(`/api/v1/admin/fares/category/${targetId}`, {
+                const res = await fetch(`/api/v1/admin/fares/category/${encodeURIComponent(targetId)}`, {
                     method: 'PUT',
+                    credentials: 'same-origin',
                     headers: headers,
                     body: JSON.stringify({
                         city_code: cityCode,
@@ -3788,11 +4121,12 @@
 
                 if (res.ok) {
                     const data = await res.json();
-                    showToast(`✅ ${cat.name} (${data.city_code || cityCode}) rates updated live! Base: ₹${data.base_fare_rupees}, Per Km: ₹${data.per_km_rupees}. Effective on mobile apps without APK update.`);
+                    showToast(`✅ ${cat.name} (${data.city_code || cityCode}) rates updated live! Base: ₹${data.base_fare_rupees}, Per Km: ₹${data.per_km_rupees}.`);
                     closeTariffEditModal();
                     await loadInitialData();
+                    renderTariffCards();
                 } else {
-                    const err = await res.json();
+                    const err = await res.json().catch(() => ({}));
                     showToast(err.detail || 'Failed to update tariff rates', 'error');
                 }
             } catch (e) {
@@ -3814,6 +4148,7 @@
 
                 const res = await fetch('/api/v1/admin/fares/surge', {
                     method: 'POST',
+                    credentials: 'same-origin',
                     headers: headers,
                     body: JSON.stringify({
                         surge_multiplier: val,
@@ -3822,10 +4157,12 @@
                 });
                 if (res.ok) {
                     showToast(`✅ Corridor Surge of ${val}x committed to Supabase active rules!`);
-                    document.getElementById('stat-surge').innerText = `${val}x`;
+                    const statSurge = document.getElementById('stat-surge');
+                    if (statSurge) statSurge.innerText = `${val}x`;
                     await loadInitialData();
+                    renderTariffCards();
                 } else {
-                    const err = await res.json();
+                    const err = await res.json().catch(() => ({}));
                     showToast(err.detail || 'Surge update failed', 'error');
                 }
             } catch (e) {
@@ -4492,6 +4829,7 @@
                         STATE.activeRides = Array.isArray(data.active_rides) ? data.active_rides : [];
                         STATE.customers = Array.isArray(data.customers) ? data.customers : [];
                         STATE.categories = Array.isArray(data.tariffs) ? data.tariffs : [];
+                        STATE.vehicleCategories = Array.isArray(data.vehicle_categories) ? data.vehicle_categories : [];
                         fitMapToLiveEntities();
                         renderMapMarkers();
                         renderDriverTable();
