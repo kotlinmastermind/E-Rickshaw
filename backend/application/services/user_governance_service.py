@@ -262,17 +262,47 @@ class UserGovernanceService:
         return await self._issue_admin_session(user, ip_address, user_agent)
 
     async def _issue_admin_session(self, user: User, ip_address: Optional[str], user_agent: Optional[str]) -> Dict[str, Any]:
-        token_hash = hash_secret(f"{user.id}:{datetime.now(timezone.utc).isoformat()}:{generate_secure_otp(12)}")
-        session = Session(user_id=user.id, token_hash=token_hash, ip_address=ip_address, user_agent=user_agent,
-                          is_revoked=False, mfa_verified=True,
-                          expires_at=datetime.now(timezone.utc) + timedelta(minutes=settings.ACCESS_TOKEN_EXPIRE_MINUTES))
+        admin_hours = max(24, int(getattr(settings, "ADMIN_SESSION_EXPIRE_HOURS", 24) or 24))
+        session_id = str(uuid.uuid4())
+        access_token = create_jwt_token(
+            user_id=user.id,
+            role="admin",
+            session_id=session_id,
+            token_type="access",
+            expires_delta=timedelta(hours=admin_hours),
+        )
+        refresh_token = create_jwt_token(
+            user_id=user.id,
+            role="admin",
+            session_id=session_id,
+            token_type="refresh",
+            expires_delta=timedelta(days=7),
+        )
+        session = Session(
+            id=session_id,
+            user_id=user.id,
+            token_hash=hash_secret(refresh_token),
+            ip_address=ip_address,
+            user_agent=user_agent,
+            is_revoked=False,
+            mfa_verified=True,
+            expires_at=datetime.now(timezone.utc) + timedelta(hours=admin_hours),
+        )
         self.db.add(session)
         await self.db.commit()
-        access_token = create_jwt_token(user_id=user.id, role="admin", session_id=session.id, token_type="access")
-        refresh_token = create_jwt_token(user_id=user.id, role="admin", session_id=session.id, token_type="refresh")
-        return {"access_token": access_token, "refresh_token": refresh_token, "token_type": "bearer",
-                "expires_in": settings.ACCESS_TOKEN_EXPIRE_MINUTES * 60,
-                "user": {"id": user.id, "email": user.email, "full_name": user.full_name, "role": user.role, "mfa_enabled": True}}
+        return {
+            "access_token": access_token,
+            "refresh_token": refresh_token,
+            "token_type": "bearer",
+            "expires_in": admin_hours * 3600,
+            "user": {
+                "id": user.id,
+                "email": user.email,
+                "full_name": user.full_name,
+                "role": user.role,
+                "mfa_enabled": True,
+            },
+        }
 
     # OAuth SSO is deliberately fail-closed until Apple identity-token signature,
     # issuer, audience, expiry, and subject are verified against Apple's JWKS.

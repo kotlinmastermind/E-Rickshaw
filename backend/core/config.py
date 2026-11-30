@@ -56,6 +56,7 @@ class Settings(BaseSettings):
     PAYOUT_DESTINATION_ENCRYPTION_KEY_PREVIOUS: Optional[str] = os.getenv("PAYOUT_DESTINATION_ENCRYPTION_KEY_PREVIOUS", None)
     ALGORITHM: str = "HS256"
     ACCESS_TOKEN_EXPIRE_MINUTES: int = int(os.getenv("ACCESS_TOKEN_EXPIRE_MINUTES", "15"))  # 15 minutes short-lived access token
+    ADMIN_SESSION_EXPIRE_HOURS: int = max(24, int(os.getenv("ADMIN_SESSION_EXPIRE_HOURS", "24")))  # Minimum 24h persistent admin session
     REFRESH_TOKEN_GRACE_PERIOD_SECONDS: int = int(os.getenv("REFRESH_TOKEN_GRACE_PERIOD_SECONDS", "10"))
     WEBAUTHN_ENABLED: bool = os.getenv("WEBAUTHN_ENABLED", "false").lower() in ("true", "1", "t")
     # Twilio Verify owns OTP expiry and verification-attempt limits. Do not
