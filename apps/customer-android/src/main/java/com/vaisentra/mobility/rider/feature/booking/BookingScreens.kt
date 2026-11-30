@@ -3,12 +3,14 @@ package com.vaisentra.mobility.rider.feature.booking
 import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager
+import android.graphics.BitmapFactory
 import android.location.Location
 import android.location.LocationManager
 import android.os.Build
 import android.os.CancellationSignal
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -25,9 +27,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.tooling.preview.Preview
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
@@ -37,10 +43,73 @@ import com.vaisentra.mobility.rider.theme.*
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import okhttp3.OkHttpClient
+import okhttp3.Request
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.TimeZone
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.TimeUnit
+
+private val categoryImageCache = ConcurrentHashMap<String, ImageBitmap>()
+private val categoryImageClient = OkHttpClient.Builder()
+    .connectTimeout(8, TimeUnit.SECONDS)
+    .readTimeout(10, TimeUnit.SECONDS)
+    .build()
+
+@Composable
+private fun CategoryVehicleIcon(
+    iconUrl: String?,
+    fallbackEmoji: String = "🛺",
+    size: Dp = 36.dp,
+    fontSizeSp: Int = 22
+) {
+    val cleanUrl = iconUrl?.trim().orEmpty()
+    val isRemoteUrl = cleanUrl.startsWith("https://", ignoreCase = true) ||
+        cleanUrl.startsWith("http://", ignoreCase = true)
+
+    if (!isRemoteUrl) {
+        val emoji = if (cleanUrl.isNotBlank()) cleanUrl else fallbackEmoji
+        Text(text = emoji, fontSize = fontSizeSp.sp)
+        return
+    }
+
+    var bitmap by remember(cleanUrl) { mutableStateOf(categoryImageCache[cleanUrl]) }
+    LaunchedEffect(cleanUrl) {
+        if (bitmap == null) {
+            val loaded = withContext(Dispatchers.IO) {
+                runCatching {
+                    val req = Request.Builder().url(cleanUrl).get().build()
+                    categoryImageClient.newCall(req).execute().use { resp ->
+                        if (!resp.isSuccessful) return@use null
+                        val bytes = resp.body?.bytes() ?: return@use null
+                        BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
+                    }
+                }.getOrNull()
+            }
+            if (loaded != null) {
+                categoryImageCache[cleanUrl] = loaded
+                bitmap = loaded
+            }
+        }
+    }
+
+    val loadedBitmap = bitmap
+    if (loadedBitmap != null) {
+        Image(
+            bitmap = loadedBitmap,
+            contentDescription = "Vehicle Category",
+            contentScale = ContentScale.Crop,
+            modifier = Modifier
+                .size(size)
+                .clip(RoundedCornerShape(10.dp))
+        )
+    } else {
+        Text(text = fallbackEmoji, fontSize = fontSizeSp.sp)
+    }
+}
 
 // =============================================================================
 // SCREEN 7: RAPIDO MAP HOME WITH MAPBOX GL BACKDROP
@@ -487,11 +556,6 @@ fun MapHomeScreen(onNavigate: (String) -> Unit) {
                         categories.take(4).forEach { cat ->
                             val rule = fareRules.firstOrNull { it.categoryId == cat.id }
                             val subLabel = if (rule != null) "₹${rule.baseFareRupees} Base" else "${cat.capacity} Seats"
-                            val displayIcon = if (!cat.iconUrl.isNullOrBlank() && !cat.iconUrl.startsWith("http")) {
-                                cat.iconUrl
-                            } else {
-                                "🛺"
-                            }
 
                             Box(
                                 modifier = Modifier
@@ -507,7 +571,7 @@ fun MapHomeScreen(onNavigate: (String) -> Unit) {
                                 contentAlignment = Alignment.Center
                             ) {
                                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                    Text(text = displayIcon, fontSize = 22.sp)
+                                    CategoryVehicleIcon(iconUrl = cat.iconUrl, size = 34.dp, fontSizeSp = 22)
                                     Spacer(modifier = Modifier.height(5.dp))
                                     Text(
                                         text = cat.name,
@@ -1254,7 +1318,7 @@ fun VehicleFareMatrixScreen(onNavigate: (String) -> Unit) {
                                     .padding(horizontal = 14.dp, vertical = 10.dp)
                             ) {
                                 Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Text(text = "🛺", fontSize = 26.sp)
+                                    CategoryVehicleIcon(iconUrl = tier.iconUrl, size = 40.dp, fontSizeSp = 26)
                                     Spacer(modifier = Modifier.width(12.dp))
                                     Column(modifier = Modifier.weight(1f)) {
                                         Text(text = tier.name, color = TextWhite, fontSize = 14.sp, fontWeight = FontWeight.Bold)
