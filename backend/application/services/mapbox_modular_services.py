@@ -198,8 +198,16 @@ class MapSearchService:
         prox = (float(proximity[0]), float(proximity[1])) if has_prox else None
         prox_key = f"{round(prox[0], 3)}_{round(prox[1], 3)}" if prox is not None else "none"
         ver = await self._get_cache_version()
+        # Search Box suggestions are scoped to a billing session. Never share cached
+        # suggestion IDs across concurrent sessions: /retrieve must use the exact token
+        # that produced the suggestion. Hash the token so it is not stored in Redis keys.
+        session_key = (
+            hashlib.sha256(session_token.encode("utf-8")).hexdigest()[:16]
+            if session_token
+            else "none"
+        )
         q_hash = hashlib.sha256(
-            f"{mode}|{q.lower()}|{prox_key}|{(place_type or '').upper()}|{limit}|{bool(session_token)}|{db is not None}|{ver}".encode("utf-8")
+            f"{mode}|{q.lower()}|{prox_key}|{(place_type or '').upper()}|{limit}|{session_key}|{db is not None}|{ver}".encode("utf-8")
         ).hexdigest()[:24]
         cache_key = f"places:blended:{mode}:{q_hash}"
 
