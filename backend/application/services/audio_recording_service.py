@@ -73,7 +73,19 @@ class AudioRecordingService:
         consent_version: str = "v1.0"
     ) -> Dict[str, Any]:
         ride, rider_user_id, driver_user_id, detected_role = await self._resolve_ride_and_roles(ride_id, user)
-        effective_role = (role.upper() if role else detected_role)
+        if role is not None and role.strip():
+            requested_role = role.strip().upper()
+            if requested_role != detected_role:
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="Access denied: Provided role does not match your ride participation role.",
+                )
+        if detected_role not in ("CUSTOMER", "DRIVER"):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Access denied: Only the passenger or assigned driver can record audio consent.",
+            )
+        effective_role = detected_role
 
         new_status = "GRANTED" if consented else "DECLINED"
         now = datetime.now(timezone.utc)
@@ -340,11 +352,23 @@ class AudioRecordingService:
             "message": "Audio safety session authorized. Mobile client may initialize encrypted recording."
         }
 
+    def _assert_session_participant(self, sess: AudioRecordingSession, user: User) -> str:
+        if user.id == sess.rider_user_id:
+            return "CUSTOMER"
+        if user.id == sess.driver_user_id:
+            return "DRIVER"
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Access denied: You are not a participant of this audio recording session.",
+        )
+
     async def start_session(self, session_id: str, user: User) -> Dict[str, Any]:
         stmt = select(AudioRecordingSession).where(AudioRecordingSession.session_id == session_id)
         sess = (await self.db.execute(stmt)).scalar_one_or_none()
         if not sess:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Recording session '{session_id}' not found.")
+
+        actor_role = self._assert_session_participant(sess, user)
 
         if sess.authorization_status != "AUTHORIZED":
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Session is not authorized.")
@@ -360,7 +384,7 @@ class AudioRecordingService:
             session_id=session_id,
             ride_id=sess.ride_id,
             actor_id=user.id,
-            actor_role=(user.role or "USER").upper(),
+            actor_role=actor_role,
             action="RECORDING_STARTED",
             authorization_result="ALLOWED"
         )
@@ -379,6 +403,8 @@ class AudioRecordingService:
         if not sess:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Session not found.")
 
+        self._assert_session_participant(sess, user)
+
         now = datetime.now(timezone.utc)
         sess.last_heartbeat_at = now
         await self.db.commit()
@@ -389,6 +415,8 @@ class AudioRecordingService:
         sess = (await self.db.execute(stmt)).scalar_one_or_none()
         if not sess:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Session not found.")
+
+        actor_role = self._assert_session_participant(sess, user)
 
         now = datetime.now(timezone.utc)
         sess.recording_status = "STOPPED"
@@ -404,7 +432,7 @@ class AudioRecordingService:
             session_id=session_id,
             ride_id=sess.ride_id,
             actor_id=user.id,
-            actor_role=(user.role or "USER").upper(),
+            actor_role=actor_role,
             action="RECORDING_STOPPED",
             access_reason=reason,
             authorization_result="ALLOWED"
@@ -437,12 +465,45 @@ class AudioRecordingService:
         if not sess:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Recording session '{session_id}' not found.")
 
+        actor_role = self._assert_session_participant(sess, user)
+
         if sess.authorization_status != "AUTHORIZED":
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Cannot upload to an unauthorized session.")
 
         raw_bytes = await file.read()
         if not raw_bytes or len(raw_bytes) == 0:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Segment payload cannot be empty.")
+
+        incoming_sha256 = hashlib.sha256(raw_bytes).hexdigest()
+
+        # Check existing segment record BEFORE touching storage to prevent overwriting
+        stmt_seg = select(AudioRecordingSegment).where(
+            AudioRecordingSegment.session_id == sess.session_id,
+            AudioRecordingSegment.segment_sequence == segment_sequence
+        )
+        seg = (await self.db.execute(stmt_seg)).scalar_one_or_none()
+        if seg and seg.upload_status == "UPLOADED":
+            if (
+                seg.sha256_hash != incoming_sha256
+                or seg.encryption_nonce != encryption_nonce
+                or seg.encryption_tag != encryption_tag
+            ):
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail=f"Segment sequence {segment_sequence} has already been uploaded and cannot be overwritten with different payload or metadata.",
+                )
+            return {
+                "segment_id": seg.id,
+                "session_id": sess.session_id,
+                "sequence": segment_sequence,
+                "storage_key": seg.storage_object_path,
+                "storage_object_path": seg.storage_object_path,
+                "size_bytes": seg.file_size_bytes,
+                "sha256_hash": seg.sha256_hash,
+                "retention_expiry": seg.retention_expiry_at.isoformat(),
+                "status": "UPLOADED",
+                "idempotent_replay": True,
+            }
 
         # Persist through secure private storage provider
         storage_path, file_size, sha256_hash = await self.storage.save_audio_segment(
@@ -452,12 +513,6 @@ class AudioRecordingService:
             encrypted_bytes=raw_bytes
         )
 
-        # Check existing segment record for idempotency
-        stmt_seg = select(AudioRecordingSegment).where(
-            AudioRecordingSegment.session_id == sess.session_id,
-            AudioRecordingSegment.segment_sequence == segment_sequence
-        )
-        seg = (await self.db.execute(stmt_seg)).scalar_one_or_none()
         now = datetime.now(timezone.utc)
         retention_exp = now + timedelta(days=RETENTION_DAYS_DEFAULT)
 
@@ -486,6 +541,8 @@ class AudioRecordingService:
             seg.storage_object_path = storage_path
             seg.file_size_bytes = file_size
             seg.sha256_hash = sha256_hash
+            seg.encryption_nonce = encryption_nonce
+            seg.encryption_tag = encryption_tag
             seg.upload_status = "UPLOADED"
 
         audit = AudioRecordingAuditLog(
@@ -493,7 +550,7 @@ class AudioRecordingService:
             session_id=sess.session_id,
             ride_id=sess.ride_id,
             actor_id=user.id,
-            actor_role=(user.role or "USER").upper(),
+            actor_role=actor_role,
             action="SEGMENT_UPLOADED",
             authorization_result="ALLOWED",
             metadata_json=json.dumps({

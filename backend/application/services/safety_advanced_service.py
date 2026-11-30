@@ -256,18 +256,7 @@ class SafetyAdvancedService:
         if ride_id:
             ride = await self.db.get(Ride, ride_id)
             if ride:
-                if current_user.role.lower() == "driver":
-                    driver_result = await self.db.execute(select(DriverProfile).where(DriverProfile.user_id == current_user.id))
-                    driver = driver_result.scalar_one_or_none()
-                    if not ((driver and ride.assigned_driver_id == driver.id) or ride.assigned_driver_id == current_user.id):
-                        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Ride participant access required")
-                elif current_user.role.lower() == "customer":
-                    customer_result = await self.db.execute(select(CustomerProfile).where(CustomerProfile.user_id == current_user.id))
-                    customer = customer_result.scalar_one_or_none()
-                    if not ((customer and ride.customer_id == customer.id) or ride.customer_id == current_user.id):
-                        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Ride participant access required")
-                elif current_user.role.lower() != "admin":
-                    raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Ride participant access required")
+                await self._ensure_ride_participant(ride, current_user)
 
                 ride.sos_triggered = True
                 ride.sos_triggered_at = now
@@ -722,6 +711,8 @@ class SafetyAdvancedService:
         ride = await self.db.get(Ride, ride_id)
         if not ride:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Ride not found.")
+        if user is not None:
+            await self._ensure_ride_participant(ride, user)
 
         if abs(current_lat) > 90.0 or abs(current_lng) > 180.0:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid GPS coordinates.")
@@ -925,7 +916,8 @@ class SafetyAdvancedService:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Incident report not found.")
 
         # Check authorization (reporter or admin)
-        if report.reporter_user_id != current_user.id and current_user.role != "ADMIN":
+        is_admin = (current_user.role or "").strip().lower() in ("admin", "superadmin", "super administrator")
+        if report.reporter_user_id != current_user.id and not is_admin:
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Unauthorized access to this incident report.")
 
         # Build investigation timeline
@@ -968,6 +960,14 @@ class SafetyAdvancedService:
         cust_profile = cust_res.scalars().first()
         if not cust_profile:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Customer profile not found.")
+
+        if ride_id:
+            ride = await self.db.get(Ride, ride_id)
+            if not ride:
+                raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Ride not found.")
+            await self._ensure_ride_participant(ride, customer_user)
+            if ride.assigned_driver_id and driver_id != ride.assigned_driver_id:
+                raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Driver does not match the specified ride.")
 
         # Record driver block
         block = DriverBlock(
@@ -1015,6 +1015,10 @@ class SafetyAdvancedService:
         defect_type: str,
         description: str
     ) -> Dict[str, Any]:
+        ride = await self.db.get(Ride, ride_id) if ride_id else None
+        if ride is not None:
+            await self._ensure_ride_participant(ride, current_user)
+
         today_str = datetime.now(timezone.utc).strftime("%Y%m%d")
         ticket_no = f"INC-VEH-{today_str}-{secrets.token_hex(2).upper()}"
 
@@ -1049,6 +1053,10 @@ class SafetyAdvancedService:
         description: str,
         request_supervisor_call: bool = True
     ) -> Dict[str, Any]:
+        ride = await self.db.get(Ride, ride_id) if ride_id else None
+        if ride is not None:
+            await self._ensure_ride_participant(ride, current_user)
+
         today_str = datetime.now(timezone.utc).strftime("%Y%m%d")
         ticket_no = f"INC-CRIT-{today_str}-{secrets.token_hex(2).upper()}"
 
@@ -1228,7 +1236,7 @@ class SafetyAdvancedService:
         current_user: User,
         status_filter: Optional[str] = None
     ) -> Dict[str, Any]:
-        if (current_user.role or "").strip().upper() not in ["ADMIN", "SUPERADMIN"]:
+        if (current_user.role or "").strip().lower() not in ("admin", "superadmin", "super administrator"):
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access reserved for authorized security staff.")
 
         # Incident Reports
@@ -1301,7 +1309,7 @@ class SafetyAdvancedService:
         follow_up_action: str,
         current_user: User
     ) -> Dict[str, Any]:
-        if (current_user.role or "").strip().upper() not in ["ADMIN", "SUPERADMIN"]:
+        if (current_user.role or "").strip().lower() not in ("admin", "superadmin", "super administrator"):
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Authorized staff only.")
 
         stmt = select(IncidentReport).where(IncidentReport.ticket_number == ticket_number)

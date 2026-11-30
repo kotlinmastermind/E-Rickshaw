@@ -4,7 +4,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.infrastructure.database.session import get_db
-from backend.api.deps import get_current_user
+from backend.api.deps import get_current_user, get_current_admin
 from backend.domain.models import User
 from backend.application.services.safety_advanced_service import SafetyAdvancedService
 
@@ -423,7 +423,7 @@ async def get_safety_education_cards(
 @router.get("/admin/cases")
 async def list_safety_cases_admin(
     status_filter: Optional[str] = Query(None),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_current_admin),
     db: AsyncSession = Depends(get_db)
 ):
     service = SafetyAdvancedService(db)
@@ -434,7 +434,7 @@ async def list_safety_cases_admin(
 async def resolve_safety_case_admin(
     ticket_number: str,
     payload: AdminResolveCasePayload,
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_current_admin),
     db: AsyncSession = Depends(get_db)
 ):
     service = SafetyAdvancedService(db)

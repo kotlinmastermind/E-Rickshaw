@@ -14,6 +14,7 @@ from abc import ABC, abstractmethod
 from typing import Dict, Any, Optional, Tuple
 import httpx
 from backend.core.config import settings
+from backend.infrastructure.http.client import get_http_client
 
 logger = logging.getLogger("notifications_provider")
 
@@ -246,86 +247,86 @@ class StandardNotificationProvider(NotificationProvider):
         url = f"https://fcm.googleapis.com/v1/projects/{project_id}/messages:send"
         auth_retried = False
 
-        async with httpx.AsyncClient(timeout=10.0) as client:
-            for attempt in range(self._FCM_MAX_TRANSIENT_RETRIES + 1):
-                headers = {
-                    "Authorization": f"Bearer {access_token}",
-                    "Content-Type": "application/json"
-                }
-                try:
-                    response = await client.post(url, json=payload, headers=headers)
+        client = get_http_client()
+        for attempt in range(self._FCM_MAX_TRANSIENT_RETRIES + 1):
+            headers = {
+                "Authorization": f"Bearer {access_token}",
+                "Content-Type": "application/json"
+            }
+            try:
+                response = await client.post(url, json=payload, headers=headers, timeout=10.0)
 
-                    if response.status_code == 200:
-                        resp_json = response.json()
-                        self.last_message_id = resp_json.get("name")
-                        self.last_error = ""
-                        self.last_error_code = ""
-                        logger.info(
-                            "[FCM_SUCCESS] Message accepted by FCM HTTP v1 message_id=%s token=%s",
-                            self.last_message_id,
-                            token_preview,
-                        )
-                        return True
-
-                    status_code = response.status_code
-                    resp_text = response.text
-
-                    if status_code == 401 and not auth_retried:
-                        auth_retried = True
-                        new_token, refresh_err = await self._ensure_access_token(creds, force_refresh=True)
-                        if new_token:
-                            access_token = new_token
-                            continue
-                        self.last_error = refresh_err or "FCM OAuth refresh failed after HTTP 401."
-                        self.last_error_code = "AUTH_FAILED"
-                        self.last_message_id = None
-                        logger.error("[FCM_AUTH_FAILED] HTTP 401 refresh retry failed for token=%s", token_preview)
-                        return False
-
-                    err_code = self._classify_fcm_error(status_code, resp_text)
-                    if status_code in self._FCM_TRANSIENT_STATUS_CODES and attempt < self._FCM_MAX_TRANSIENT_RETRIES:
-                        delay = self._FCM_RETRY_BASE_SECONDS * (2 ** attempt)
-                        logger.warning(
-                            "[FCM_TRANSIENT_RETRY] code=%s http=%s attempt=%s/%s token=%s backoff=%.2fs",
-                            err_code, status_code, attempt + 1, self._FCM_MAX_TRANSIENT_RETRIES + 1, token_preview, delay,
-                        )
-                        await asyncio.sleep(delay)
-                        continue
-
-                    self.last_error_code = err_code
-                    self.last_error = f"Firebase rejected message: HTTP {status_code}"
-                    self.last_message_id = None
-                    logger.warning(
-                        "[FCM_FAILURE] code=%s http=%s token=%s",
-                        self.last_error_code, status_code, token_preview,
+                if response.status_code == 200:
+                    resp_json = response.json()
+                    self.last_message_id = resp_json.get("name")
+                    self.last_error = ""
+                    self.last_error_code = ""
+                    logger.info(
+                        "[FCM_SUCCESS] Message accepted by FCM HTTP v1 message_id=%s token=%s",
+                        self.last_message_id,
+                        token_preview,
                     )
+                    return True
+
+                status_code = response.status_code
+                resp_text = response.text
+
+                if status_code == 401 and not auth_retried:
+                    auth_retried = True
+                    new_token, refresh_err = await self._ensure_access_token(creds, force_refresh=True)
+                    if new_token:
+                        access_token = new_token
+                        continue
+                    self.last_error = refresh_err or "FCM OAuth refresh failed after HTTP 401."
+                    self.last_error_code = "AUTH_FAILED"
+                    self.last_message_id = None
+                    logger.error("[FCM_AUTH_FAILED] HTTP 401 refresh retry failed for token=%s", token_preview)
                     return False
 
-                except httpx.TimeoutException:
-                    if attempt < self._FCM_MAX_TRANSIENT_RETRIES:
-                        delay = self._FCM_RETRY_BASE_SECONDS * (2 ** attempt)
-                        logger.warning(
-                            "[FCM_TIMEOUT_RETRY] attempt=%s/%s token=%s backoff=%.2fs",
-                            attempt + 1, self._FCM_MAX_TRANSIENT_RETRIES + 1, token_preview, delay,
-                        )
-                        await asyncio.sleep(delay)
-                        continue
-                    self.last_error = "Firebase FCM request timed out after retries."
-                    self.last_error_code = "TIMEOUT"
-                    self.last_message_id = None
-                    logger.warning("[FCM_TIMEOUT] Connection to FCM timed out for token=%s.", token_preview)
-                    return False
-                except Exception as exc:
-                    is_network_transient = isinstance(exc, (httpx.ConnectError, httpx.RemoteProtocolError, httpx.ReadError))
-                    if is_network_transient and attempt < self._FCM_MAX_TRANSIENT_RETRIES:
-                        delay = self._FCM_RETRY_BASE_SECONDS * (2 ** attempt)
-                        await asyncio.sleep(delay)
-                        continue
-                    self.last_error = f"FCM network error: {exc}"
-                    self.last_error_code = "NETWORK_ERROR"
-                    self.last_message_id = None
-                    logger.warning("[FCM_ERROR] Network error during FCM dispatch for token=%s: %s", token_preview, exc)
-                    return False
+                err_code = self._classify_fcm_error(status_code, resp_text)
+                if status_code in self._FCM_TRANSIENT_STATUS_CODES and attempt < self._FCM_MAX_TRANSIENT_RETRIES:
+                    delay = self._FCM_RETRY_BASE_SECONDS * (2 ** attempt)
+                    logger.warning(
+                        "[FCM_TRANSIENT_RETRY] code=%s http=%s attempt=%s/%s token=%s backoff=%.2fs",
+                        err_code, status_code, attempt + 1, self._FCM_MAX_TRANSIENT_RETRIES + 1, token_preview, delay,
+                    )
+                    await asyncio.sleep(delay)
+                    continue
+
+                self.last_error_code = err_code
+                self.last_error = f"Firebase rejected message: HTTP {status_code}"
+                self.last_message_id = None
+                logger.warning(
+                    "[FCM_FAILURE] code=%s http=%s token=%s",
+                    self.last_error_code, status_code, token_preview,
+                )
+                return False
+
+            except httpx.TimeoutException:
+                if attempt < self._FCM_MAX_TRANSIENT_RETRIES:
+                    delay = self._FCM_RETRY_BASE_SECONDS * (2 ** attempt)
+                    logger.warning(
+                        "[FCM_TIMEOUT_RETRY] attempt=%s/%s token=%s backoff=%.2fs",
+                        attempt + 1, self._FCM_MAX_TRANSIENT_RETRIES + 1, token_preview, delay,
+                    )
+                    await asyncio.sleep(delay)
+                    continue
+                self.last_error = "Firebase FCM request timed out after retries."
+                self.last_error_code = "TIMEOUT"
+                self.last_message_id = None
+                logger.warning("[FCM_TIMEOUT] Connection to FCM timed out for token=%s.", token_preview)
+                return False
+            except Exception as exc:
+                is_network_transient = isinstance(exc, (httpx.ConnectError, httpx.RemoteProtocolError, httpx.ReadError))
+                if is_network_transient and attempt < self._FCM_MAX_TRANSIENT_RETRIES:
+                    delay = self._FCM_RETRY_BASE_SECONDS * (2 ** attempt)
+                    await asyncio.sleep(delay)
+                    continue
+                self.last_error = f"FCM network error: {exc}"
+                self.last_error_code = "NETWORK_ERROR"
+                self.last_message_id = None
+                logger.warning("[FCM_ERROR] Network error during FCM dispatch for token=%s: %s", token_preview, exc)
+                return False
 
         return False
 

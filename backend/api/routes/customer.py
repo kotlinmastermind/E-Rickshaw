@@ -3,7 +3,8 @@ from datetime import datetime, timezone
 from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request, status
 from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select, update
+from sqlalchemy import select, update, func
+from sqlalchemy.exc import IntegrityError
 from backend.infrastructure.database.session import get_db
 from backend.api.deps import get_current_customer
 from backend.api.routes.notifications import DeviceTokenDeactivatePayload, DeviceTokenPayload
@@ -60,9 +61,38 @@ async def update_profile(
     if payload.full_name is not None:
         user.full_name = payload.full_name
     if payload.email is not None:
-        user.email = payload.email
+        new_email = payload.email.strip().lower()
+        if not new_email:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Email address cannot be empty.")
+        if new_email != (user.email or "").strip().lower():
+            existing_email = (
+                await db.execute(
+                    select(User).where(func.lower(User.email) == new_email, User.id != user.id)
+                )
+            ).scalar_one_or_none()
+            if existing_email:
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail="A user with this email address already exists.",
+                )
+            user.email = new_email
+            user.email_verified = False
     if payload.username is not None:
-        user.username = payload.username
+        new_username = payload.username.strip()
+        if not new_username:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Username cannot be empty.")
+        if new_username != (user.username or "").strip():
+            existing_username = (
+                await db.execute(
+                    select(User).where(User.username == new_username, User.id != user.id)
+                )
+            ).scalar_one_or_none()
+            if existing_username:
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail="This username is already taken.",
+                )
+            user.username = new_username
     if payload.avatar_url is not None:
         user.avatar_url = payload.avatar_url
 
@@ -78,8 +108,15 @@ async def update_profile(
     if payload.preferred_payment_method is not None:
         profile.preferred_payment_method = payload.preferred_payment_method
 
-    await db.commit()
-    return {"message": "Profile updated successfully."}
+    try:
+        await db.commit()
+    except IntegrityError:
+        await db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Email or username already exists.",
+        )
+    return {"message": "Profile updated successfully.", "email_verified": user.email_verified}
 
 class CustomerPreferencesUpdate(BaseModel):
     quiet_ride: Optional[bool] = None

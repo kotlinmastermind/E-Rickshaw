@@ -3,6 +3,8 @@
 -keepclassmembers class * {
     @com.google.gson.annotations.SerializedName <fields>;
 }
+-keep class com.google.gson.reflect.TypeToken { *; }
+-keep class * extends com.google.gson.reflect.TypeToken { *; }
 -keepattributes *Annotation*,Signature,InnerClasses,EnclosingMethod
 -keep class com.google.firebase.messaging.** { *; }
 -keep class com.mapbox.** { *; }

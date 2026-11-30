@@ -52,6 +52,7 @@ class Settings(BaseSettings):
 
     # Security (JWT Authentication)
     SECRET_KEY: str = os.getenv("SECRET_KEY", "")
+    DATA_ENCRYPTION_KEY: Optional[str] = None
     PAYOUT_DESTINATION_ENCRYPTION_KEY: Optional[str] = os.getenv("PAYOUT_DESTINATION_ENCRYPTION_KEY", None)
     PAYOUT_DESTINATION_ENCRYPTION_KEY_PREVIOUS: Optional[str] = os.getenv("PAYOUT_DESTINATION_ENCRYPTION_KEY_PREVIOUS", None)
     ALGORITHM: str = "HS256"
@@ -181,6 +182,12 @@ class Settings(BaseSettings):
             if len(secret) < 32 or secret.lower() in WEAK_SECRET_VALUES or _contains_placeholder(secret):
                 raise ValueError(
                     "CRITICAL CONFIGURATION ERROR: A secure SECRET_KEY must be provided via environment variables in production (minimum 32 characters)."
+                )
+
+            data_enc_key = (self.DATA_ENCRYPTION_KEY or "").strip()
+            if data_enc_key and (len(data_enc_key) < 32 or _contains_placeholder(data_enc_key)):
+                raise ValueError(
+                    "CRITICAL CONFIGURATION ERROR: DATA_ENCRYPTION_KEY must be at least 32 non-placeholder characters when configured."
                 )
 
             payout_key = (self.PAYOUT_DESTINATION_ENCRYPTION_KEY or "").strip()

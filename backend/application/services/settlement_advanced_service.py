@@ -11,7 +11,7 @@ from sqlalchemy.exc import IntegrityError
 from fastapi import HTTPException, status
 
 from backend.domain.models import (
-    User, CustomerProfile, Ride, RideStop, Payment, PaymentEvent,
+    User, CustomerProfile, DriverProfile, UserSavedPhone, Ride, RideStop, Payment, PaymentEvent,
     Wallet, WalletTransaction, FareRule, FareEstimate, PromoCode,
     CustomerRidePass, SavedPaymentMethod, RideFareSplit, GiftCard,
     PaymentRefund, FareDispute, CorporateAccount, CorporateEmployee
@@ -27,6 +27,86 @@ from backend.integrations.payments.provider import get_payment_provider
 
 REFUND_IDEMPOTENCY_MIN_LEN = 8
 REFUND_IDEMPOTENCY_MAX_LEN = 128
+
+
+def _normalize_phone(phone: Optional[str]) -> str:
+    return "".join(ch for ch in (phone or "").strip() if ch.isdigit() or ch == "+")
+
+
+def _sanitize_csv_cell(value: Any) -> str:
+    text = "" if value is None else str(value)
+    if text and text[0] in ("=", "+", "-", "@", "\t", "\r"):
+        return "'" + text
+    return text
+
+
+async def _assert_ride_participant(
+    db: AsyncSession,
+    ride: Ride,
+    user_id: str,
+    role: Optional[str] = None,
+) -> str:
+    """Verify user_id is a participant (customer or assigned driver) or admin for ride."""
+    if not user_id:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Authentication required.",
+        )
+
+    resolved_role = (role or "").strip().lower()
+    if not resolved_role:
+        user_obj = await db.get(User, user_id)
+        resolved_role = (user_obj.role or "").strip().lower() if user_obj else ""
+
+    if resolved_role in ("admin", "superadmin", "super administrator"):
+        return resolved_role
+
+    cust_prof = (
+        await db.execute(select(CustomerProfile).where(CustomerProfile.user_id == user_id))
+    ).scalar_one_or_none()
+    if (cust_prof is not None and ride.customer_id == cust_prof.id) or ride.customer_id == user_id:
+        return resolved_role or "customer"
+
+    drv_prof = (
+        await db.execute(select(DriverProfile).where(DriverProfile.user_id == user_id))
+    ).scalar_one_or_none()
+    if ride.assigned_driver_id is not None and (
+        (drv_prof is not None and ride.assigned_driver_id == drv_prof.id)
+        or ride.assigned_driver_id == user_id
+    ):
+        return resolved_role or "driver"
+
+    raise HTTPException(
+        status_code=status.HTTP_403_FORBIDDEN,
+        detail="Ride participant access required.",
+    )
+
+
+async def _is_ride_customer(db: AsyncSession, ride: Ride, user_id: str) -> bool:
+    cust_prof = (
+        await db.execute(select(CustomerProfile).where(CustomerProfile.user_id == user_id))
+    ).scalar_one_or_none()
+    return bool(
+        (cust_prof is not None and ride.customer_id == cust_prof.id)
+        or ride.customer_id == user_id
+    )
+
+
+async def _caller_has_verified_phone(db: AsyncSession, caller: User, target_phone: str) -> bool:
+    norm_target = _normalize_phone(target_phone)
+    if not norm_target:
+        return False
+    if caller.is_verified and _normalize_phone(caller.phone_number) == norm_target:
+        return True
+    saved_phones = (
+        await db.execute(
+            select(UserSavedPhone).where(
+                UserSavedPhone.user_id == caller.id,
+                UserSavedPhone.is_verified == True,
+            )
+        )
+    ).scalars().all()
+    return any(_normalize_phone(sp.phone_number) == norm_target for sp in saved_phones)
 
 
 class SettlementAdvancedService:
@@ -226,6 +306,8 @@ class SettlementAdvancedService:
         if not ride:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Ride not found.")
 
+        await _assert_ride_participant(self.db, ride, user_id)
+
         split_stmt = select(RideFareSplit).where(RideFareSplit.ride_id == ride.id)
         split_res = await self.db.execute(split_stmt)
         splits = split_res.scalars().all()
@@ -255,6 +337,9 @@ class SettlementAdvancedService:
         action: str,  # ACCEPT or DECLINE
         payer_user_id: Optional[str] = None
     ) -> Dict[str, Any]:
+        if not payer_user_id:
+            raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Authenticated payer required to respond to split fare.")
+
         stmt = select(RideFareSplit).where(RideFareSplit.id == split_id).with_for_update()
         res = await self.db.execute(stmt)
         split = res.scalar_one_or_none()
@@ -264,9 +349,28 @@ class SettlementAdvancedService:
         if split.status != "PENDING":
             raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=f"Split invite already {split.status}.")
 
-        if action.upper() == "ACCEPT":
-            if not payer_user_id:
-                raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Authenticated payer required to accept split fare.")
+        caller = await self.db.get(User, payer_user_id)
+        if not caller:
+            raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Authenticated user not found.")
+
+        ride = await self.db.get(Ride, split.ride_id)
+        if not ride:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Ride not found.")
+
+        act = (action or "").strip().upper()
+        if act not in ("ACCEPT", "DECLINE"):
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Action must be ACCEPT or DECLINE.")
+
+        is_admin = (caller.role or "").strip().lower() in ("admin", "superadmin", "super administrator")
+        is_verified_payer = (split.payer_user_id == payer_user_id) or await _caller_has_verified_phone(self.db, caller, split.payer_phone)
+        is_customer_owner = (split.inviter_user_id == payer_user_id) or await _is_ride_customer(self.db, ride, payer_user_id)
+
+        if act == "ACCEPT":
+            if not (is_verified_payer or is_admin):
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="Access denied: Caller's verified phone does not match the split fare invitee.",
+                )
             await WalletService.debit_wallet(
                 session=self.db,
                 user_id=payer_user_id,
@@ -280,6 +384,11 @@ class SettlementAdvancedService:
             split.status = "ACCEPTED"
             split.payer_user_id = payer_user_id
         else:
+            if not (is_verified_payer or is_customer_owner or is_admin):
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="Access denied: You are not authorized to decline this split fare invite.",
+                )
             split.status = "DECLINED"
 
         await self.db.commit()
@@ -294,26 +403,109 @@ class SettlementAdvancedService:
         self,
         split_id: str,
         payment_method: str,  # WALLET or UPI
-        user_id: str
+        user_id: str,
+        payment_id: Optional[str] = None,
+        razorpay_order_id: Optional[str] = None,
+        razorpay_payment_id: Optional[str] = None,
+        razorpay_signature: Optional[str] = None,
     ) -> Dict[str, Any]:
-        stmt = select(RideFareSplit).where(RideFareSplit.id == split_id)
+        stmt = select(RideFareSplit).where(RideFareSplit.id == split_id).with_for_update()
         res = await self.db.execute(stmt)
         split = res.scalar_one_or_none()
         if not split:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Split record not found.")
 
-        if payment_method.upper() == "WALLET":
+        if split.status == "PAID":
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Split fare share is already paid.")
+        if split.status == "DECLINED":
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Cannot pay a declined split fare share.")
+
+        caller = await self.db.get(User, user_id)
+        if not caller:
+            raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Authenticated user not found.")
+
+        ride = await self.db.get(Ride, split.ride_id)
+        if not ride:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Ride not found.")
+
+        is_admin = (caller.role or "").strip().lower() in ("admin", "superadmin", "super administrator")
+        is_verified_payer = (split.payer_user_id == user_id) or await _caller_has_verified_phone(self.db, caller, split.payer_phone)
+        is_customer_owner = (split.inviter_user_id == user_id) or await _is_ride_customer(self.db, ride, user_id)
+
+        if not (is_verified_payer or is_customer_owner or is_admin):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Access denied: Caller's verified phone does not match split payer or ride customer.",
+            )
+
+        method = (payment_method or "").strip().upper()
+        if method == "WALLET":
             await WalletService.debit_wallet(
                 session=self.db,
                 user_id=user_id,
                 amount_cents=split.share_amount_cents,
                 source="RIDE_PAYMENT",
                 reference_id=split.ride_id,
-                description=f"Split fare share for Ride #{split.ride_id}"
+                description=f"Split fare share for Ride #{split.ride_id}",
+                idempotency_key=f"split_pay_{split.id}",
+            )
+        elif method == "UPI":
+            if razorpay_order_id and razorpay_payment_id and razorpay_signature:
+                verify_res = await PaymentService(self.db).verify_checkout_and_finalize_capture(
+                    actor_user_id=user_id,
+                    actor_role=caller.role,
+                    razorpay_order_id=razorpay_order_id,
+                    razorpay_payment_id=razorpay_payment_id,
+                    razorpay_signature=razorpay_signature,
+                    ride_id=split.ride_id,
+                )
+                if int(verify_res.get("amount_cents") or 0) < int(split.share_amount_cents or 0):
+                    raise HTTPException(
+                        status_code=status.HTTP_402_PAYMENT_REQUIRED,
+                        detail="Verified payment amount is less than the split share amount.",
+                    )
+            elif payment_id:
+                clean_pay_id = payment_id.strip()
+                pay_row = (
+                    await self.db.execute(
+                        select(Payment).where(
+                            or_(Payment.id == clean_pay_id, Payment.provider_payment_id == clean_pay_id)
+                        )
+                    )
+                ).scalar_one_or_none()
+                if not pay_row:
+                    raise HTTPException(
+                        status_code=status.HTTP_402_PAYMENT_REQUIRED,
+                        detail="Verified payment reference not found.",
+                    )
+                if not is_admin and pay_row.user_id not in (user_id, None) and pay_row.ride_id != split.ride_id:
+                    raise HTTPException(
+                        status_code=status.HTTP_403_FORBIDDEN,
+                        detail="Payment reference does not belong to this user or ride.",
+                    )
+                if (pay_row.status or "").strip().upper() not in ("CAPTURED", "PAID", "SETTLED"):
+                    raise HTTPException(
+                        status_code=status.HTTP_402_PAYMENT_REQUIRED,
+                        detail=f"Payment reference is not captured/verified (status: {pay_row.status}).",
+                    )
+                if int(pay_row.amount_cents or 0) < int(split.share_amount_cents or 0):
+                    raise HTTPException(
+                        status_code=status.HTTP_402_PAYMENT_REQUIRED,
+                        detail="Verified payment amount is less than the split share amount.",
+                    )
+            else:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="Direct UPI split-fare completion without verified payment reference or Razorpay verification is not permitted. Use WALLET or provide verified payment details.",
+                )
+        else:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"Unsupported split fare payment method '{payment_method}'.",
             )
 
         split.status = "PAID"
-        split.payment_method = payment_method.upper()
+        split.payment_method = method
         split.paid_at = datetime.now(timezone.utc)
         split.payer_user_id = user_id
 
@@ -641,6 +833,20 @@ class SettlementAdvancedService:
         amount_cents: int = 200000,
         method_id: Optional[str] = None
     ) -> Dict[str, Any]:
+        if threshold_cents < 0 or threshold_cents > 1000000:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Auto top-up threshold must be between 0 and 1,000,000 paise.")
+        if amount_cents < 10000 or amount_cents > 1000000:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Auto top-up amount must be between 10,000 and 1,000,000 paise.")
+        clean_method_id = (method_id or "").strip() or None
+        if clean_method_id:
+            saved_method = (
+                await self.db.execute(
+                    select(SavedPaymentMethod).where(SavedPaymentMethod.id == clean_method_id)
+                )
+            ).scalar_one_or_none()
+            if not saved_method or saved_method.user_id != user_id:
+                raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Invalid or unauthorized saved payment method.")
+
         stmt = select(Wallet).where(Wallet.user_id == user_id)
         res = await self.db.execute(stmt)
         wallet = res.scalar_one_or_none()
@@ -652,11 +858,14 @@ class SettlementAdvancedService:
         wallet.auto_topup_enabled = enabled
         wallet.auto_topup_threshold_cents = threshold_cents
         wallet.auto_topup_amount_cents = amount_cents
-        wallet.auto_topup_method_id = method_id
+        wallet.auto_topup_method_id = clean_method_id
 
         await self.db.commit()
         return {
             "auto_topup_enabled": wallet.auto_topup_enabled,
+            "threshold_cents": wallet.auto_topup_threshold_cents,
+            "amount_cents": wallet.auto_topup_amount_cents,
+            "method_id": wallet.auto_topup_method_id,
             "threshold_rupees": round(wallet.auto_topup_threshold_cents / 100, 2),
             "topup_amount_rupees": round(wallet.auto_topup_amount_cents / 100, 2),
             "status": "CONFIGURED"
@@ -708,13 +917,13 @@ class SettlementAdvancedService:
 
         for t in txs:
             writer.writerow([
-                t.id,
+                _sanitize_csv_cell(t.id),
                 t.created_at.strftime("%Y-%m-%d %H:%M:%S") if t.created_at else "",
-                t.transaction_type,
+                _sanitize_csv_cell(t.transaction_type),
                 f"{(t.amount_cents / 100):.2f}",
                 f"{(t.balance_after_cents / 100):.2f}",
-                t.source,
-                t.description
+                _sanitize_csv_cell(t.source),
+                _sanitize_csv_cell(t.description),
             ])
 
         return output.getvalue()
@@ -1188,12 +1397,15 @@ class SettlementAdvancedService:
     # -------------------------------------------------------------------------
     # Feature 96 & 97: Downloadable tax invoice & email delivery
     # -------------------------------------------------------------------------
-    async def generate_tax_invoice(self, ride_id: str) -> Dict[str, Any]:
+    async def generate_tax_invoice(self, ride_id: str, user_id: Optional[str] = None) -> Dict[str, Any]:
         stmt = select(Ride).where(Ride.id == ride_id)
         res = await self.db.execute(stmt)
         ride = res.scalar_one_or_none()
         if not ride:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Ride not found.")
+
+        if user_id is not None:
+            await _assert_ride_participant(self.db, ride, user_id)
 
         invoice_num = ride.invoice_number or f"INV-GC-2026-{ride.id[:6].upper()}"
         if not ride.invoice_number:
@@ -1231,8 +1443,8 @@ class SettlementAdvancedService:
             "compliance_note": "Tax invoice issued electronically under Rule 54 of the CGST Rules, 2017."
         }
 
-    async def send_invoice_email(self, ride_id: str, target_email: str) -> Dict[str, Any]:
-        invoice = await self.generate_tax_invoice(ride_id)
+    async def send_invoice_email(self, ride_id: str, target_email: str, user_id: Optional[str] = None) -> Dict[str, Any]:
+        invoice = await self.generate_tax_invoice(ride_id, user_id=user_id)
         # Log delivery status
         return {
             "status": "SENT",
@@ -1352,13 +1564,26 @@ class SettlementAdvancedService:
         customer_id: str,
         dispute_reason: str,
         claimed_amount_cents: int,
-        customer_comment: str
+        customer_comment: str,
+        user_id: Optional[str] = None,
     ) -> Dict[str, Any]:
         stmt = select(Ride).where(Ride.id == ride_id)
         res = await self.db.execute(stmt)
         ride = res.scalar_one_or_none()
         if not ride:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Ride not found.")
+
+        if user_id is not None:
+            resolved_role = await _assert_ride_participant(self.db, ride, user_id)
+            if resolved_role not in ("admin", "superadmin", "super administrator"):
+                if not await _is_ride_customer(self.db, ride, user_id):
+                    raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Only the ride customer can submit a fare dispute.")
+        elif ride.customer_id != customer_id:
+            cust_prof = (
+                await self.db.execute(select(CustomerProfile).where(CustomerProfile.user_id == customer_id))
+            ).scalar_one_or_none()
+            if not cust_prof or ride.customer_id != cust_prof.id:
+                raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Only the ride customer can submit a fare dispute.")
 
         dispute = FareDispute(
             ride_id=ride.id,

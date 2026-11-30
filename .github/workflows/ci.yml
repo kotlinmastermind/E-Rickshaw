@@ -120,8 +120,10 @@ jobs:
         run: |
           alembic heads
           alembic upgrade head
+          alembic check
           alembic downgrade -1
           alembic upgrade head
+          alembic check
 
       - name: Run PostgreSQL financial concurrency integration tests
         env:
@@ -150,6 +152,8 @@ jobs:
           PYTHONFAULTHANDLER: "1"
         run: |
           pytest backend/tests -rs -v --tb=short \
+            --ignore=backend/tests/integration/test_postgres_financial_concurrency.py \
+            --ignore=backend/tests/integration/test_redis_distributed_lock.py \
             --timeout=180 \
             --timeout-method=thread \
             -o faulthandler_timeout=120 \
@@ -180,17 +184,38 @@ jobs:
             exit 1
           fi
 
+      - name: Materialize google-services.json for Android builds
+        env:
+          CUSTOMER_GOOGLE_SERVICES_JSON: ${{ secrets.CUSTOMER_GOOGLE_SERVICES_JSON }}
+          DRIVER_GOOGLE_SERVICES_JSON: ${{ secrets.DRIVER_GOOGLE_SERVICES_JSON }}
+        run: |
+          if [ ! -f apps/customer-android/google-services.json ]; then
+            if [ -n "$CUSTOMER_GOOGLE_SERVICES_JSON" ]; then
+              printf '%s' "$CUSTOMER_GOOGLE_SERVICES_JSON" > apps/customer-android/google-services.json
+            else
+              cp apps/customer-android/google-services.json.example apps/customer-android/google-services.json
+            fi
+          fi
+          if [ ! -f apps/driver-android/google-services.json ]; then
+            if [ -n "$DRIVER_GOOGLE_SERVICES_JSON" ]; then
+              printf '%s' "$DRIVER_GOOGLE_SERVICES_JSON" > apps/driver-android/google-services.json
+            else
+              cp apps/driver-android/google-services.json.example apps/driver-android/google-services.json
+            fi
+          fi
+
       - name: Compile, assemble, test, and lint Customer and Driver Android variants
         env:
           MAPBOX_DOWNLOADS_TOKEN: ${{ secrets.MAPBOX_DOWNLOADS_TOKEN }}
+          MAPBOX_PUBLIC_TOKEN: ${{ secrets.MAPBOX_PUBLIC_TOKEN }}
         run: |
           ./gradlew \
             :apps:customer-android:assembleDevDebug \
-            :apps:driver-android:assembleDebug \
+            :apps:driver-android:assembleDevDebug \
             :apps:customer-android:testDevDebugUnitTest \
-            :apps:driver-android:testDebugUnitTest \
+            :apps:driver-android:testDevDebugUnitTest \
             :apps:customer-android:lintDevDebug \
-            :apps:driver-android:lintDebug \
+            :apps:driver-android:lintDevDebug \
             --no-daemon
 
       - name: Verify Android ProGuard and FCM release config

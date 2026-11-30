@@ -3,6 +3,8 @@
 -keepclassmembers class * {
     @com.google.gson.annotations.SerializedName <fields>;
 }
+-keep class com.google.gson.reflect.TypeToken { *; }
+-keep class * extends com.google.gson.reflect.TypeToken { *; }
 
 # Razorpay SDK rules
 -keepclassmembers class * {
@@ -12,6 +14,7 @@
 -keepattributes *Annotation*
 -dontwarn com.razorpay.**
 -keep class com.razorpay.** {*;}
+-keep class * implements com.razorpay.PaymentResultWithDataListener { *; }
 
 # Firebase Messaging / Mapbox / OkHttp / Retrofit
 -keep class com.google.firebase.messaging.** { *; }
@@ -22,4 +25,3 @@
 -keepclasseswithmembers class * {
     @retrofit2.http.* <methods>;
 }
--optimizations !method/inlining/*

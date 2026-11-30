@@ -19,6 +19,7 @@ from backend.domain.models import (
     DriverBatteryOptimizationSetting, User
 )
 from backend.integrations.maps.provider import get_maps_provider
+from backend.application.services.road_eta_service import road_eta_service
 
 
 def point_in_polygon(latitude: float, longitude: float, points: List[Dict[str, float]]) -> bool:
@@ -90,11 +91,29 @@ class LocationOpsService:
         valid_issues = {"ACCURATE", "WRONG_ADDRESS", "PIN_OFFSET", "DUPLICATE_RESULT", "NO_MATCH", "INCORRECT_LOCALITY"}
         if issue not in valid_issues:
             raise HTTPException(422, f"Invalid issue code. Must be one of {valid_issues}.")
-        
+
+        provider_mode = str(values.get("provider_mode") or "MAPBOX_GEOCODING").strip()[:32]
+        coordinates_verified = bool(values.get("coordinates_verified", False))
+
+        row = AddressQualityFeedback(
+            user_id=user_id,
+            rating=rating,
+            issue_code=issue,
+            provider_mode=provider_mode,
+            coordinates_verified=coordinates_verified,
+        )
+        self.db.add(row)
+        await self.db.commit()
+        await self.db.refresh(row)
+
         return {
             "recorded": True,
+            "id": row.id,
             "rating": rating,
             "issue_code": issue,
+            "provider_mode": provider_mode,
+            "coordinates_verified": coordinates_verified,
+            "created_at": row.created_at.isoformat() if row.created_at else None,
             "message": "Thank you for improving address accuracy. Your feedback was logged without persisting raw search coordinates."
         }
 
@@ -503,34 +522,41 @@ class LocationOpsService:
     # 435. TRAFFIC-AWARE ETA REFRESH
     # =========================================================================
     async def refresh_traffic_aware_eta(self, origin_lat: float, origin_lng: float, dest_lat: float, dest_lng: float, ride_id: Optional[str] = None) -> Dict[str, Any]:
-        dist = distance_km(origin_lat, origin_lng, dest_lat, dest_lng)
-        dist_road = max(dist * 1.28, 0.5)
+        eta_info = await road_eta_service.compute_pickup_eta(
+            driver_lat=origin_lat,
+            driver_lng=origin_lng,
+            pickup_lat=dest_lat,
+            pickup_lng=dest_lng,
+        )
+        dist_road = round(float(eta_info.get("distance_km", 0.5)), 2)
+        congested_minutes = round(max(float(eta_info.get("duration_minutes", 3.0)), 1.0), 1)
+        provider = str(eta_info.get("provider") or "LOCAL_CALIBRATED_FALLBACK")
 
-        # Hour-of-day dynamic congestion factor
-        current_hour = datetime.now(timezone.utc).hour
-        is_rush_hour = (2 <= current_hour <= 5) or (12 <= current_hour <= 16) # UTC mapped to IST (8-11am & 5-9pm)
-        congestion_multiplier = 1.45 if is_rush_hour else 1.15
-        
-        base_travel_minutes = (dist_road / 28.0) * 60.0
-        congested_minutes = round(base_travel_minutes * congestion_multiplier + 2.0, 1)
-        delay_minutes = round(congested_minutes - base_travel_minutes, 1)
+        free_flow_minutes = max((dist_road / 28.0) * 60.0, 1.0)
+        delay_minutes = round(max(0.0, congested_minutes - free_flow_minutes), 1)
+        congestion_multiplier = round(max(1.0, congested_minutes / free_flow_minutes), 2)
+        if congestion_multiplier >= 1.4:
+            congestion_status = "HEAVY"
+        elif congestion_multiplier >= 1.15:
+            congestion_status = "MODERATE"
+        else:
+            congestion_status = "SMOOTH"
 
-        congestion_status = "HEAVY" if congestion_multiplier >= 1.4 else "MODERATE"
-        
         now = datetime.now(timezone.utc)
         arrival_time = now + timedelta(minutes=congested_minutes)
 
         return {
             "ride_id": ride_id,
-            "distance_km": round(dist_road, 2),
+            "distance_km": dist_road,
             "estimated_duration_minutes": congested_minutes,
-            "traffic_delay_minutes": max(0.0, delay_minutes),
+            "traffic_delay_minutes": delay_minutes,
             "congestion_level": congestion_status,
             "congestion_multiplier": congestion_multiplier,
             "estimated_arrival_iso": arrival_time.isoformat(),
             "last_refreshed_at": now.isoformat(),
             "recommended_next_refresh_seconds": 15,
-            "traffic_source": "TELEMETRY_STREAM_GNSS"
+            "traffic_source": provider,
+            "is_road_network_routed": bool(eta_info.get("is_road_network_routed", False)),
         }
 
     # =========================================================================

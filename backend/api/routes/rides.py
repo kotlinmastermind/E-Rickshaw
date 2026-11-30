@@ -14,6 +14,7 @@ from backend.application.services.ride_service import RideService
 from backend.application.services.dispatch_advanced_service import DispatchAdvancedService
 from backend.application.services.booking_advanced_service import BookingAdvancedService
 from backend.application.services.driver_trip_operations_service import DriverTripOperationsService
+from backend.application.services.settlement_advanced_service import _assert_ride_participant
 from backend.domain.state_machine.ride_state_machine import ACTIVE_RIDE_STATUSES
 
 router = APIRouter(prefix="/rides", tags=["Ride Lifecycle & Booking"])
@@ -602,17 +603,7 @@ async def get_ride_stops(
     db: AsyncSession = Depends(get_db)
 ):
     ride = await RideService(db).get_ride_by_id(ride_id)
-    if user.role != "admin":
-        if user.role == "driver":
-            driver_result = await db.execute(select(DriverProfile).where(DriverProfile.user_id == user.id))
-            driver = driver_result.scalar_one_or_none()
-            if driver is None or ride.assigned_driver_id != driver.id:
-                raise HTTPException(status_code=403, detail="Only trip participants can view stops.")
-        else:
-            customer_result = await db.execute(select(CustomerProfile).where(CustomerProfile.user_id == user.id))
-            customer = customer_result.scalar_one_or_none()
-            if customer is None or ride.customer_id != customer.id:
-                raise HTTPException(status_code=403, detail="Only trip participants can view stops.")
+    await _assert_ride_participant(db, ride, user.id, role=user.role)
     stmt = select(RideStop).where(RideStop.ride_id == ride_id).order_by(RideStop.sequence_order.asc())
     res = await db.execute(stmt)
     stops = res.scalars().all()
@@ -982,17 +973,7 @@ async def get_ride_details(
 ):
     service = RideService(db)
     ride = await service.get_ride_by_id(ride_id)
-    if user.role != "admin":
-        if user.role == "driver":
-            driver_result = await db.execute(select(DriverProfile).where(DriverProfile.user_id == user.id))
-            driver = driver_result.scalar_one_or_none()
-            if driver is None or ride.assigned_driver_id != driver.id:
-                raise HTTPException(status_code=403, detail="Only trip participants can view ride details.")
-        else:
-            customer_result = await db.execute(select(CustomerProfile).where(CustomerProfile.user_id == user.id))
-            customer = customer_result.scalar_one_or_none()
-            if customer is None or ride.customer_id != customer.id:
-                raise HTTPException(status_code=403, detail="Only trip participants can view ride details.")
+    await _assert_ride_participant(db, ride, user.id, role=user.role)
     
     driver_info = None
     if ride.driver:
@@ -1245,6 +1226,10 @@ class SplitFareRespondRequest(BaseModel):
 
 class SplitFarePayRequest(BaseModel):
     payment_method: str = "WALLET"  # WALLET or UPI
+    payment_id: Optional[str] = None
+    razorpay_order_id: Optional[str] = None
+    razorpay_payment_id: Optional[str] = None
+    razorpay_signature: Optional[str] = None
 
 class SendInvoiceEmailRequest(BaseModel):
     recipient_email: str
@@ -1262,6 +1247,7 @@ async def get_ride_fare_breakdown(
 ):
     service = RideService(db)
     ride = await service.get_ride_by_id(ride_id)
+    await _assert_ride_participant(db, ride, user.id, role=user.role)
     fare = ride.final_fare_cents or ride.estimated_fare_cents
     return {
         "ride_id": ride.id,
@@ -1287,6 +1273,7 @@ async def get_route_change_explanation(
 ):
     service = RideService(db)
     ride = await service.get_ride_by_id(ride_id)
+    await _assert_ride_participant(db, ride, user.id, role=user.role)
     return {
         "ride_id": ride.id,
         "original_fare_rupees": round((ride.original_fare_cents or ride.estimated_fare_cents) / 100, 2),
@@ -1349,7 +1336,11 @@ async def pay_split_share(
     return await service.pay_split_fare_share(
         split_id=split_id,
         payment_method=payload.payment_method,
-        user_id=user.id
+        user_id=user.id,
+        payment_id=payload.payment_id,
+        razorpay_order_id=payload.razorpay_order_id,
+        razorpay_payment_id=payload.razorpay_payment_id,
+        razorpay_signature=payload.razorpay_signature,
     )
 
 @router.get("/{ride_id}/tax-invoice")
@@ -1360,7 +1351,7 @@ async def get_tax_invoice(
 ):
     from backend.application.services.settlement_advanced_service import SettlementAdvancedService
     service = SettlementAdvancedService(db)
-    return await service.generate_tax_invoice(ride_id)
+    return await service.generate_tax_invoice(ride_id, user_id=user.id)
 
 @router.post("/{ride_id}/send-invoice-email")
 async def send_invoice_email(
@@ -1373,7 +1364,8 @@ async def send_invoice_email(
     service = SettlementAdvancedService(db)
     return await service.send_invoice_email(
         ride_id=ride_id,
-        target_email=payload.recipient_email
+        target_email=payload.recipient_email,
+        user_id=user.id,
     )
 
 @router.post("/{ride_id}/disputes")
@@ -1395,7 +1387,8 @@ async def submit_dispute(
         customer_id=customer_id,
         dispute_reason=payload.dispute_reason,
         claimed_amount_cents=payload.claimed_amount_cents,
-        customer_comment=payload.customer_comment
+        customer_comment=payload.customer_comment,
+        user_id=user.id,
     )
 
 @router.get("/disputes/my")

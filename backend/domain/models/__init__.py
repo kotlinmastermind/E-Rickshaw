@@ -82,6 +82,7 @@ from backend.domain.models.models import (
     MapApiUsageLog,
     LocationSharingSession,
     EmergencyLocationEvent,
+    VerifiedPlace,
 )
 
 from backend.domain.models.extended_models import *
@@ -238,4 +239,5 @@ __all__ = [
     "PaymentReconciliationAnomaly",
     "CustomerKycDocument",
     "CustomerKycAuditLog",
+    "VerifiedPlace",
 ]

@@ -7,6 +7,7 @@ from typing import Dict, Any, Optional
 import httpx
 from fastapi import HTTPException, status
 from backend.core.config import settings
+from backend.infrastructure.http.client import get_http_client
 
 logger = logging.getLogger("sms_provider")
 
@@ -14,7 +15,8 @@ logger = logging.getLogger("sms_provider")
 def normalize_e164_phone(phone: str) -> str:
     """
     Normalizes any input phone number into standard international E.164 format.
-    Defaults 10-digit Indian numbers to +91 country code prefix.
+    Defaults 10-digit Indian numbers and 11-digit 0-prefixed Indian trunk numbers
+    to +91 country code prefix.
     """
     if not phone:
         return ""
@@ -25,6 +27,8 @@ def normalize_e164_phone(phone: str) -> str:
         return clean
     if len(clean) == 10:
         return f"+91{clean}"
+    if len(clean) == 11 and clean.startswith("0") and clean[1] in "6789":
+        return f"+91{clean[1:]}"
     if len(clean) == 12 and clean.startswith("91"):
         return f"+{clean}"
     return f"+{clean}"
@@ -85,58 +89,58 @@ class TwilioVerifyProvider(SMSProvider):
         }
 
         auth = (self.account_sid, self.auth_token)
-        async with httpx.AsyncClient(timeout=15.0) as client:
-            try:
-                response = await client.post(url, data=data, auth=auth)
-            except httpx.RequestError as exc:
-                logger.error(f"[TWILIO_VERIFY] Network error communicating with Twilio: {exc}")
-                raise HTTPException(
-                    status_code=status.HTTP_502_BAD_GATEWAY,
-                    detail="Failed to connect to Twilio SMS gateway. Please check network connectivity."
-                )
-
-            if response.status_code in (200, 201):
-                resp_json = response.json()
-                logger.info(f"[TWILIO_VERIFY] Verification dispatched to {e164_phone[-4:].rjust(len(e164_phone), '*')}: {resp_json.get('sid')}")
-                return {
-                    "success": True,
-                    "status": resp_json.get("status", "pending"),
-                    "to": e164_phone,
-                    "sid": resp_json.get("sid")
-                }
-
-            # Handle Twilio Errors
-            resp_data = {}
-            try:
-                resp_data = response.json()
-            except Exception:
-                pass
-
-            err_code = resp_data.get("code")
-            err_msg = resp_data.get("message", response.text)
-            logger.warning(f"[TWILIO_VERIFY_ERROR] HTTP {response.status_code} (Twilio Code {err_code}): {err_msg}")
-
-            if response.status_code == 429 or err_code == 60203:
-                raise HTTPException(
-                    status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-                    detail="Max send attempts reached for this phone number. Please wait before trying again."
-                )
-            if response.status_code == 400 and (err_code == 60200 or "Invalid parameter `To`" in err_msg):
-                raise HTTPException(
-                    status_code=status.HTTP_400_BAD_REQUEST,
-                    detail=f"The phone number {e164_phone} is not a valid mobile phone number."
-                )
-
-            if response.status_code in (401, 403):
-                raise HTTPException(
-                    status_code=status.HTTP_502_BAD_GATEWAY,
-                    detail="SMS verification service authentication failed."
-                )
-
+        client = get_http_client()
+        try:
+            response = await client.post(url, data=data, auth=auth, timeout=15.0)
+        except httpx.RequestError as exc:
+            logger.error(f"[TWILIO_VERIFY] Network error communicating with Twilio: {exc}")
             raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST if 400 <= response.status_code < 500 else status.HTTP_502_BAD_GATEWAY,
-                detail="Unable to send verification code. Please check the phone number or try again later."
+                status_code=status.HTTP_502_BAD_GATEWAY,
+                detail="Failed to connect to Twilio SMS gateway. Please check network connectivity."
             )
+
+        if response.status_code in (200, 201):
+            resp_json = response.json()
+            logger.info(f"[TWILIO_VERIFY] Verification dispatched to {e164_phone[-4:].rjust(len(e164_phone), '*')}: {resp_json.get('sid')}")
+            return {
+                "success": True,
+                "status": resp_json.get("status", "pending"),
+                "to": e164_phone,
+                "sid": resp_json.get("sid")
+            }
+
+        # Handle Twilio Errors
+        resp_data = {}
+        try:
+            resp_data = response.json()
+        except Exception:
+            pass
+
+        err_code = resp_data.get("code")
+        err_msg = resp_data.get("message", response.text)
+        logger.warning(f"[TWILIO_VERIFY_ERROR] HTTP {response.status_code} (Twilio Code {err_code}): {err_msg}")
+
+        if response.status_code == 429 or err_code == 60203:
+            raise HTTPException(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                detail="Max send attempts reached for this phone number. Please wait before trying again."
+            )
+        if response.status_code == 400 and (err_code == 60200 or "Invalid parameter `To`" in err_msg):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"The phone number {e164_phone} is not a valid mobile phone number."
+            )
+
+        if response.status_code in (401, 403):
+            raise HTTPException(
+                status_code=status.HTTP_502_BAD_GATEWAY,
+                detail="SMS verification service authentication failed."
+            )
+
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST if 400 <= response.status_code < 500 else status.HTTP_502_BAD_GATEWAY,
+            detail="Unable to send verification code. Please check the phone number or try again later."
+        )
 
     async def verify_otp(self, phone_number: str, otp_code: str) -> bool:
         """
@@ -157,61 +161,61 @@ class TwilioVerifyProvider(SMSProvider):
         }
 
         auth = (self.account_sid, self.auth_token)
-        async with httpx.AsyncClient(timeout=15.0) as client:
-            try:
-                response = await client.post(url, data=data, auth=auth)
-            except httpx.RequestError as exc:
-                logger.error(f"[TWILIO_VERIFY_CHECK] Network error contacting Twilio: {exc}")
-                raise HTTPException(
-                    status_code=status.HTTP_502_BAD_GATEWAY,
-                    detail="Failed to connect to Twilio verification service."
-                )
-
-            if response.status_code == 200:
-                resp_json = response.json()
-                is_approved = resp_json.get("status") == "approved" and resp_json.get("valid") is True
-                if is_approved:
-                    logger.info(f"[TWILIO_VERIFY_APPROVED] Successfully verified {e164_phone[-4:].rjust(len(e164_phone), '*')}")
-                    return True
-                logger.warning(f"[TWILIO_VERIFY_REJECTED] Code check failed for {e164_phone[-4:].rjust(len(e164_phone), '*')}: status={resp_json.get('status')}")
-                return False
-
-            if response.status_code == 404:
-                # Expired or no pending verification found
-                masked = e164_phone[-4:].rjust(len(e164_phone), "*") if len(e164_phone) >= 4 else "***"
-                logger.warning(f"[TWILIO_VERIFY_EXPIRED] No pending verification for {masked}")
-                return False
-
-            resp_data = {}
-            try:
-                resp_data = response.json()
-            except Exception:
-                pass
-            err_code = resp_data.get("code")
-            # Distinguish an invalid/expired user code from provider outages and
-            # throttling. Returning False for a 5xx incorrectly tells users their
-            # correct OTP is invalid and can trigger unnecessary repeated checks.
-            logger.warning(
-                "[TWILIO_VERIFY_CHECK_ERROR] HTTP %s Code %s",
-                response.status_code,
-                err_code,
+        client = get_http_client()
+        try:
+            response = await client.post(url, data=data, auth=auth, timeout=15.0)
+        except httpx.RequestError as exc:
+            logger.error(f"[TWILIO_VERIFY_CHECK] Network error contacting Twilio: {exc}")
+            raise HTTPException(
+                status_code=status.HTTP_502_BAD_GATEWAY,
+                detail="Failed to connect to Twilio verification service."
             )
-            if response.status_code == 429 or err_code in (60202, 60203):
-                raise HTTPException(
-                    status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-                    detail="Too many verification attempts. Please wait before trying again.",
-                )
-            if response.status_code in (401, 403) or response.status_code >= 500:
-                raise HTTPException(
-                    status_code=status.HTTP_502_BAD_GATEWAY,
-                    detail="Verification service is temporarily unavailable. Please try again shortly.",
-                )
-            if response.status_code == 400 and err_code == 60200:
-                raise HTTPException(
-                    status_code=status.HTTP_400_BAD_REQUEST,
-                    detail="The verification request is invalid. Please request a new code.",
-                )
+
+        if response.status_code == 200:
+            resp_json = response.json()
+            is_approved = resp_json.get("status") == "approved" and resp_json.get("valid") is True
+            if is_approved:
+                logger.info(f"[TWILIO_VERIFY_APPROVED] Successfully verified {e164_phone[-4:].rjust(len(e164_phone), '*')}")
+                return True
+            logger.warning(f"[TWILIO_VERIFY_REJECTED] Code check failed for {e164_phone[-4:].rjust(len(e164_phone), '*')}: status={resp_json.get('status')}")
             return False
+
+        if response.status_code == 404:
+            # Expired or no pending verification found
+            masked = e164_phone[-4:].rjust(len(e164_phone), "*") if len(e164_phone) >= 4 else "***"
+            logger.warning(f"[TWILIO_VERIFY_EXPIRED] No pending verification for {masked}")
+            return False
+
+        resp_data = {}
+        try:
+            resp_data = response.json()
+        except Exception:
+            pass
+        err_code = resp_data.get("code")
+        # Distinguish an invalid/expired user code from provider outages and
+        # throttling. Returning False for a 5xx incorrectly tells users their
+        # correct OTP is invalid and can trigger unnecessary repeated checks.
+        logger.warning(
+            "[TWILIO_VERIFY_CHECK_ERROR] HTTP %s Code %s",
+            response.status_code,
+            err_code,
+        )
+        if response.status_code == 429 or err_code in (60202, 60203):
+            raise HTTPException(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                detail="Too many verification attempts. Please wait before trying again.",
+            )
+        if response.status_code in (401, 403) or response.status_code >= 500:
+            raise HTTPException(
+                status_code=status.HTTP_502_BAD_GATEWAY,
+                detail="Verification service is temporarily unavailable. Please try again shortly.",
+            )
+        if response.status_code == 400 and err_code == 60200:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="The verification request is invalid. Please request a new code.",
+            )
+        return False
 
 
 _sms_provider_instance: Optional[SMSProvider] = None

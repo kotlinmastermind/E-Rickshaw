@@ -35,27 +35,33 @@ async def get_current_user(
     if token_type != "access":
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid token type for API access. Access token required.")
 
-    # High-performance distributed revocation check via Redis
+    # High-performance distributed revocation check via Redis (single multi-key EXISTS RTT)
     from backend.infrastructure.cache.redis_client import redis_client
-    if await redis_client.exists(f"revoked_session:{session_id}") or await redis_client.exists(f"revoked_user:{user_id}"):
+    if await redis_client.exists(f"revoked_session:{session_id}", f"revoked_user:{user_id}"):
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Session has been revoked.")
 
-    # Validate active unrevoked, unexpired session in DB
+    # Validate active unrevoked, unexpired session and active user in a single JOIN query
     now = datetime.now(timezone.utc)
-    session_stmt = select(Session).where(Session.id == session_id, Session.is_revoked == False)
-    session_res = await db.execute(session_stmt)
-    active_session = session_res.scalar_one_or_none()
-    if not active_session:
+    auth_stmt = (
+        select(Session, User)
+        .join(User, User.id == Session.user_id)
+        .where(
+            Session.id == session_id,
+            Session.user_id == user_id,
+            Session.is_revoked == False,
+        )
+    )
+    row = (await db.execute(auth_stmt)).first()
+    if not row:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Session has expired or was revoked.")
+
+    active_session, user = row
     if active_session.expires_at:
         exp = active_session.expires_at if active_session.expires_at.tzinfo else active_session.expires_at.replace(tzinfo=timezone.utc)
         if exp <= now:
             raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Session has expired or was revoked.")
 
-    user_stmt = select(User).where(User.id == user_id, User.is_active == True)
-    user_res = await db.execute(user_stmt)
-    user = user_res.scalar_one_or_none()
-    if not user:
+    if not user or not user.is_active:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="User account is inactive or not found.")
 
     if request is not None:

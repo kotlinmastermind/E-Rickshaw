@@ -12,6 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.infrastructure.cache.redis_client import redis_client
 from backend.infrastructure.security.crypto import hash_secret
+from backend.integrations.sms.provider import normalize_e164_phone
 
 logger = logging.getLogger("security.lockout")
 
@@ -31,11 +32,14 @@ def get_lockout_duration(tier: int) -> int:
 
 def normalize_auth_identifier(ident: str) -> str:
     """Consistently normalizes email, username, or phone number for lockout tracking."""
-    raw = ident.strip().lower()
-    digits = "".join(filter(str.isdigit, raw))
-    if len(digits) >= 10:
-        return f"+91{digits[-10:]}"
-    return raw
+    raw = (ident or "").strip()
+    if not raw:
+        return ""
+    lower = raw.lower()
+    if "@" in lower or any(ch.isalpha() for ch in lower):
+        return lower
+    norm_phone = normalize_e164_phone(raw)
+    return norm_phone or lower
 
 
 def get_lockout_keys(identifier: str) -> Dict[str, str]:
@@ -236,9 +240,11 @@ async def reset_account_lockout(identifier: str, db: Optional[AsyncSession] = No
 
     # 1. Clear Redis
     try:
-        await redis_client.delete(keys["attempts_key"])
-        await redis_client.delete(keys["lockout_key"])
-        await redis_client.delete(keys["tier_key"])
+        await redis_client.delete_many(
+            keys["attempts_key"],
+            keys["lockout_key"],
+            keys["tier_key"],
+        )
     except Exception as e:
         logger.warning(f"Redis cleanup failed on successful login: {e}")
 

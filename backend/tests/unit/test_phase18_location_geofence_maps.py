@@ -44,6 +44,16 @@ async def test_part18_map_provider_and_pin_snapping(db_session):
     )
     assert feedback["recorded"] is True
     assert feedback["rating"] == 5
+    assert feedback["id"] is not None
+
+    from sqlalchemy import select
+    persisted_fb = (await db_session.execute(
+        select(AddressQualityFeedback).where(AddressQualityFeedback.id == feedback["id"])
+    )).scalar_one_or_none()
+    assert persisted_fb is not None
+    assert persisted_fb.user_id == customer.id
+    assert persisted_fb.issue_code == "ACCURATE"
+    assert persisted_fb.coordinates_verified is True
 
     # 428. Place selection coordinate verification
     # Within India territory
@@ -141,9 +151,24 @@ async def test_part18_routing_eta_and_restrictions(db_session):
     assert "SMOOTHEST" in tags
     assert "LOW_EMISSION" in tags
 
-    # 435. Traffic-aware ETA refresh
-    eta = await service.refresh_traffic_aware_eta(28.6139, 77.2090, 28.5355, 77.3910)
-    assert eta["estimated_duration_minutes"] > 0
+    # 435. Traffic-aware ETA refresh (via RoadETAService / MapboxService)
+    from unittest.mock import AsyncMock, patch
+    with patch(
+        "backend.application.services.location_ops_service.road_eta_service.compute_pickup_eta",
+        new=AsyncMock(return_value={
+            "distance_km": 18.4,
+            "duration_minutes": 42.5,
+            "duration_seconds": 2550,
+            "provider": "MAPBOX_DIRECTIONS_API",
+            "is_road_network_routed": True,
+            "is_approximate_fallback": False,
+        }),
+    ):
+        eta = await service.refresh_traffic_aware_eta(28.6139, 77.2090, 28.5355, 77.3910)
+    assert eta["distance_km"] == 18.4
+    assert eta["estimated_duration_minutes"] == 42.5
+    assert eta["traffic_source"] == "MAPBOX_DIRECTIONS_API"
+    assert eta["is_road_network_routed"] is True
     assert "congestion_level" in eta
     assert "estimated_arrival_iso" in eta
 

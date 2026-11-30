@@ -8,10 +8,12 @@ import uuid
 from typing import Optional
 from fastapi import FastAPI, Request, status, WebSocket, Query
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import JSONResponse, HTMLResponse, FileResponse
 from fastapi.staticfiles import StaticFiles
 from backend.core.config import settings
 from backend.infrastructure.database.session import init_db, async_session_maker
+from backend.infrastructure.http.client import close_http_client
 from backend.domain.models import VehicleCategory, FareRule, User, AdminRole, AdminUserRole
 from backend.domain.models.extended_models import AdministrativeAuditLog
 from backend.infrastructure.security.crypto import hash_password, validate_password_strength
@@ -257,6 +259,7 @@ async def lifespan(app: FastAPI):
                 await t
             except asyncio.CancelledError:
                 pass
+        await close_http_client()
 
 app = FastAPI(
     title=settings.PROJECT_NAME,
@@ -264,6 +267,9 @@ app = FastAPI(
     description="Production-grade API for VAISENTRA MOBILITY.",
     lifespan=lifespan
 )
+
+# Response compression for payloads >= 1000 bytes
+app.add_middleware(GZipMiddleware, minimum_size=1000)
 
 # CORS Configuration — strict explicit origin allowlist in production
 _is_prod_env = settings.ENVIRONMENT == "production"

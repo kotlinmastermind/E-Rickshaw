@@ -10,6 +10,8 @@ jobs:
   ping:
     runs-on: ubuntu-latest
     steps:
-      - name: Ping Render Backend Health Endpoint
+      - name: Ping Backend Health Endpoint
+        env:
+          HEALTHCHECK_URL: ${{ vars.BACKEND_HEALTHCHECK_URL || 'https://api.vaisentratechnologies.in/health/live' }}
         run: |
-          curl -f -s -m 60 https://e-rickshaw-z32z.onrender.com/health/live || echo "Server is waking up"
+          curl -f -s -S -m 60 --retry 3 --retry-all-errors "$HEALTHCHECK_URL"

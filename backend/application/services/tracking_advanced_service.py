@@ -14,6 +14,7 @@ from backend.domain.models import (
     Ride, DriverProfile, DriverLocation, Vehicle, CustomerProfile,
     RideChat, RideChatMessage, User, TripShareLink, LostItemReport
 )
+from backend.application.services.settlement_advanced_service import _assert_ride_participant
 
 class TrackingAdvancedService:
     def __init__(self, db: AsyncSession):
@@ -249,8 +250,11 @@ class TrackingAdvancedService:
         if not ride:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Ride not found")
 
+        await _assert_ride_participant(self.db, ride, user_id)
+
+        clamped_expiry_hours = max(1, min(24, int(expiry_hours)))
         token = f"trk_{secrets.token_urlsafe(16)}"
-        expires_at = datetime.now(timezone.utc) + timedelta(hours=expiry_hours)
+        expires_at = datetime.now(timezone.utc) + timedelta(hours=clamped_expiry_hours)
 
         share_link = TripShareLink(
             ride_id=ride.id,
@@ -616,6 +620,8 @@ class TrackingAdvancedService:
         if not ride:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Ride not found")
 
+        await _assert_ride_participant(self.db, ride, customer_user_id)
+
         stmt = select(CustomerProfile).where(CustomerProfile.user_id == customer_user_id)
         res = await self.db.execute(stmt)
         cust = res.scalars().first()
@@ -651,6 +657,8 @@ class TrackingAdvancedService:
         ride = await self.db.get(Ride, ride_id)
         if not ride:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Ride not found")
+
+        await _assert_ride_participant(self.db, ride, user_id)
 
         # Check 72-hour grace period for post-trip contact
         now_utc = datetime.now(timezone.utc)
