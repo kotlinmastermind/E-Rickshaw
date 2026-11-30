@@ -194,6 +194,7 @@ class AuthService:
         user = res.scalars().first()
 
         is_new_user = False
+        requires_driver_onboarding = False
 
         if not user:
             if target_role == "driver":
@@ -239,6 +240,16 @@ class AuthService:
             if full_name and full_name.strip() and user.full_name in ("Valued Customer", "Driver Partner", None, ""):
                 user.full_name = full_name.strip()
 
+        if target_role == "driver":
+            driver_profile_res = await self.db.execute(
+                select(DriverProfile).where(DriverProfile.user_id == user.id)
+            )
+            driver_profile = driver_profile_res.scalar_one_or_none()
+            requires_driver_onboarding = bool(
+                driver_profile
+                and (driver_profile.onboarding_step or "").strip().upper() == "DOCUMENTS_PENDING"
+            )
+
         # Clear lockout tier upon successful verification
         try:
             await reset_account_lockout(norm_phone, db=self.db)
@@ -256,6 +267,7 @@ class AuthService:
             "token_type": "bearer",
             "expires_in": settings.ACCESS_TOKEN_EXPIRE_MINUTES * 60,
             "is_new_user": is_new_user,
+            "requires_driver_onboarding": requires_driver_onboarding,
             "user": {
                 "id": user.id,
                 "phone_number": user.phone_number,
