@@ -112,7 +112,8 @@ async def test_driver_registration_and_training_workflow(db_session):
         license_number=f"DL-WF-{suffix}",
         vehicle_type=category.code
     )
-    assert "access_token" in reg_res
+    assert "access_token" not in reg_res
+    assert reg_res["phone_verification_required"] is True
     user_id = reg_res["user"]["id"]
 
     driver_prof = (await db_session.execute(select(DriverProfile).where(DriverProfile.user_id == user_id))).scalar_one_or_none()
