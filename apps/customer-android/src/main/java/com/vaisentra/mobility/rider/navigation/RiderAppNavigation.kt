@@ -101,9 +101,14 @@ fun RiderAppNavigation() {
         }
     }
 
-    // Prevent back navigation from OTP/onboarding verification screens back to phone entry
-    BackHandler(enabled = currentRoute in setOf("auth_otp", "auth_kyc", "auth_biometric")) {
-        // Intentionally consumed: user must complete verification or use explicit UI controls
+    // Keep system Back consistent with the OTP screen's explicit Back action.
+    BackHandler(enabled = currentRoute == "auth_otp") {
+        navigateTo("auth_phone")
+    }
+
+    // KYC and biometric enrollment remain non-dismissible through system Back.
+    BackHandler(enabled = currentRoute in setOf("auth_kyc", "auth_biometric")) {
+        // Intentionally consumed while these enrollment steps are active.
     }
 
     val isAuthOrRootRoute = currentRoute in setOf(
