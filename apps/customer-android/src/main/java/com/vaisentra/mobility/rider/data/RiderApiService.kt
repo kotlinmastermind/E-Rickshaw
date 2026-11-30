@@ -8,7 +8,7 @@ interface RiderApiService {
 
     // --- Authentication & KYC ---
     @POST("api/v1/auth/otp/send")
-    suspend fun sendOtp(@Body request: OtpSendRequest): Response<Map<String, Any>>
+    suspend fun sendOtp(@Body request: OtpSendRequest, @Header("Idempotency-Key") idempotencyKey: String): Response<Map<String, Any>>
 
     @POST("api/v1/auth/otp/verify")
     suspend fun verifyOtp(@Body request: OtpVerifyRequest): Response<TokenResponse>
