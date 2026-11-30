@@ -758,6 +758,12 @@ class AuthService:
                 status_code=400,
                 detail="Unsupported login type. Supported types: OTP, PASSWORD."
             )
+        if (user.role or "").strip().lower() == "driver" and not user.is_verified:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Verify your mobile number with OTP before signing in with your password.",
+                headers={"X-Error-Code": "DRIVER_PHONE_NOT_VERIFIED"},
+            )
         if not password:
             raise HTTPException(status_code=400, detail="Password is required for password login.")
         if not user.password_hash or not await verify_password_async(password, user.password_hash):
