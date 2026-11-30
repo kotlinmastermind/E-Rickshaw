@@ -183,3 +183,24 @@ async def test_otp_per_phone_rate_limit_and_trunk_normalization(db_session, monk
         assert r2.status_code == 200
         assert r3.status_code == 429
         assert "Retry-After" in r3.headers
+
+@pytest.mark.asyncio
+async def test_android_otp_send_route_honors_idempotency_key_for_driver_role(db_session, monkeypatch):
+    provider = AsyncMock()
+    provider.send_verification_otp = AsyncMock(return_value={"success": True, "status": "pending"})
+    monkeypatch.setattr(auth_service, "get_sms_provider", lambda: provider)
+
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as ac:
+        headers = {"Idempotency-Key": "otp_driver_android-test-001"}
+        payload = {"phone_number": "+919876500019", "role": "driver"}
+
+        first = await ac.post("/api/v1/auth/otp/send", json=payload, headers=headers)
+        assert first.status_code == 200, first.text
+
+        retry = await ac.post("/api/v1/auth/otp/send", json=payload, headers=headers)
+        assert retry.status_code == 200, retry.text
+        assert retry.json() == first.json()
+
+    provider.send_verification_otp.assert_awaited_once_with("+919876500019")
+
