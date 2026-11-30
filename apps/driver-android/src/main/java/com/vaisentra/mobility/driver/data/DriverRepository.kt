@@ -370,8 +370,10 @@ object DriverRepository {
         return try {
             val digits = phone.filter { it.isDigit() }
             val normalizedPhone = if (phone.startsWith("+")) phone else if (digits.length == 10) "+91$digits" else "+$digits"
+            val idempotencyKey = "otp_driver_" + java.util.UUID.randomUUID().toString()
             val res = DriverNetworkClient.apiService.sendOtp(
-                OtpSendRequest(phoneNumber = normalizedPhone, role = "driver")
+                OtpSendRequest(phoneNumber = normalizedPhone, role = "driver"),
+                idempotencyKey
             )
             if (res.isSuccessful) {
                 Result.success(true)
