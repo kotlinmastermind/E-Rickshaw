@@ -366,15 +366,6 @@ object DriverRepository {
     @Volatile
     var pendingAuthPhone: String = ""
 
-    @Volatile
-    private var pendingDriverRegistrationVerification: Boolean = false
-
-    fun consumePendingDriverRegistrationVerification(): Boolean {
-        val pending = pendingDriverRegistrationVerification
-        pendingDriverRegistrationVerification = false
-        return pending
-    }
-
     suspend fun requestOtp(phone: String): Result<Boolean> {
         return try {
             val digits = phone.filter { it.isDigit() }
@@ -484,7 +475,6 @@ object DriverRepository {
             )
             if (res.isSuccessful) {
                 pendingAuthPhone = normPhone
-                pendingDriverRegistrationVerification = true
                 val otpResult = requestOtp(normPhone)
                 if (otpResult.isSuccess) {
                     Result.success(true)
