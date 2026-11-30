@@ -366,6 +366,15 @@ object DriverRepository {
     @Volatile
     var pendingAuthPhone: String = ""
 
+    @Volatile
+    private var pendingDriverRegistrationVerification: Boolean = false
+
+    fun consumePendingDriverRegistrationVerification(): Boolean {
+        val pending = pendingDriverRegistrationVerification
+        pendingDriverRegistrationVerification = false
+        return pending
+    }
+
     suspend fun requestOtp(phone: String): Result<Boolean> {
         return try {
             val digits = phone.filter { it.isDigit() }
@@ -473,22 +482,20 @@ object DriverRepository {
                     vehicleType = vehicleType
                 )
             )
-            val body = res.body()
-            val token = body?.accessToken
-            if (res.isSuccessful && !token.isNullOrBlank()) {
-                DriverNetworkClient.setAuthToken(token, body.refreshToken)
-            com.vaisentra.mobility.driver.fcm.DriverFcmManager.syncTokenIfAuthenticated(force = true)
-                scope.launch {
-                    launch { fetchDriverProfile() }
-                    launch { fetchDriverVehicles() }
-                    launch { fetchEarningsSummary() }
-                    launch { fetchDriverDocuments() }
-                    launch { fetchPerformanceScorecard() }
-                    launch { fetchDailyTargets() }
-                    launch { fetchActiveRide() }
-                    launch { fetchUnreadNotificationsCount() }
+            if (res.isSuccessful) {
+                pendingAuthPhone = normPhone
+                val otpResult = requestOtp(normPhone)
+                if (otpResult.isSuccess) {
+                    pendingDriverRegistrationVerification = true
+                    Result.success(true)
+                } else {
+                    Result.failure(
+                        IllegalStateException(
+                            "Registration was saved, but the verification SMS could not be sent. Return to sign-in and request an OTP. " +
+                                (otpResult.exceptionOrNull()?.message ?: "")
+                        )
+                    )
                 }
-                Result.success(true)
             } else {
                 val errMsg = res.errorBody()?.string() ?: "Registration failed: HTTP ${res.code()}"
                 Log.w(TAG, "registerDriver failed: $errMsg")
