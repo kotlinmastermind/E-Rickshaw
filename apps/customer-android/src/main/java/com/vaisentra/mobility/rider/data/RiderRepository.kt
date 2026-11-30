@@ -178,7 +178,8 @@ object RiderRepository {
 
     suspend fun requestOtp(phone: String): Result<Boolean> {
         return try {
-            val res = NetworkClient.apiService.sendOtp(OtpSendRequest(phone))
+            val idempotencyKey = "otp_customer_" + java.util.UUID.randomUUID().toString()
+            val res = NetworkClient.apiService.sendOtp(OtpSendRequest(phone), idempotencyKey)
             if (res.isSuccessful) {
                 Result.success(true)
             } else {
