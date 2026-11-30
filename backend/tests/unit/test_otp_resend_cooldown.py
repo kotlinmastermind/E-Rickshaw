@@ -228,6 +228,15 @@ async def test_driver_otp_response_restores_document_onboarding_after_process_re
     )
     assert "access_token" not in registration
 
+    with pytest.raises(HTTPException) as login_error:
+        await AuthService(db_session).unified_login_authentication(
+            login_type="PASSWORD",
+            identifier=phone,
+            password="SecurePassword123!",
+        )
+    assert login_error.value.status_code == 403
+    assert login_error.value.headers["X-Error-Code"] == "DRIVER_PHONE_NOT_VERIFIED"
+
     provider = AsyncMock()
     provider.verify_otp = AsyncMock(return_value=True)
     monkeypatch.setattr(auth_service, "get_sms_provider", lambda: provider)
