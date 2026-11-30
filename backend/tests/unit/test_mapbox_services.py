@@ -725,6 +725,10 @@ async def test_map_search_cache_isolated_between_search_box_sessions(monkeypatch
         cache[key] = value
         return True
 
+    async def fake_get(_key):
+        return None
+
+    monkeypatch.setattr(redis_client, "get", fake_get)
     monkeypatch.setattr(redis_client, "get_json", fake_get_json)
     monkeypatch.setattr(redis_client, "set_json", fake_set_json)
 
