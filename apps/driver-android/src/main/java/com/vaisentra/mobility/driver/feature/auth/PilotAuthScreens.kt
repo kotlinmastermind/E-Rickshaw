@@ -595,7 +595,7 @@ fun PilotOtpScreen(onNavigate: (String) -> Unit) {
                 val res = DriverRepository.verifyOtp(targetPhone, code)
                 isVerifying = false
                 if (res.isSuccess) {
-                    if (DriverRepository.consumePendingDriverRegistrationVerification()) {
+                    if (tokenResp?.requiresDriverOnboarding == true) {
                         DriverDialogController.showToast("Mobile verified. Upload your documents for Admin review.")
                         onNavigate("documents")
                     } else {
