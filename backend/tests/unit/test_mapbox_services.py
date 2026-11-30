@@ -43,6 +43,7 @@ from backend.infrastructure.security.crypto import create_jwt_token, hash_secret
 from backend.integrations.maps.mapbox_service import MapboxService
 from backend.integrations.maps.provider import MapboxProvider
 from backend.main import app
+from backend.infrastructure.cache.redis_client import redis_client
 
 
 def _mock_httpx_response(status_code: int, payload: dict):
@@ -711,3 +712,72 @@ async def test_location_search_admin_places_emergency_ping_and_restriction_route
         clear_data = clear_resp.json()
         assert clear_data["status"] == "REPORTED_CLEARED"
         assert clear_data["is_active"] is False
+
+
+@pytest.mark.asyncio
+async def test_map_search_cache_isolated_between_search_box_sessions(monkeypatch):
+    cache = {}
+
+    async def fake_get_json(key):
+        return cache.get(key)
+
+    async def fake_set_json(key, value, ex=None):
+        cache[key] = value
+        return True
+
+    monkeypatch.setattr(redis_client, "get_json", fake_get_json)
+    monkeypatch.setattr(redis_client, "set_json", fake_set_json)
+
+    mock_mapbox = MagicMock(spec=MapboxService)
+    mock_mapbox.has_valid_token.return_value = True
+    mock_mapbox.search_box_suggest = AsyncMock(
+        side_effect=[
+            [{
+                "id": "suggestion-session-a",
+                "mapbox_id": "suggestion-session-a",
+                "name": "Patna Junction",
+                "full_address": "Patna Junction, Patna, Bihar, India",
+                "latitude": None,
+                "longitude": None,
+                "place_type": "TRANSIT",
+                "provider": "MAPBOX_SEARCH_BOX_V1",
+                "is_verified": False,
+                "requires_retrieve": True,
+            }],
+            [{
+                "id": "suggestion-session-b",
+                "mapbox_id": "suggestion-session-b",
+                "name": "Patna Junction",
+                "full_address": "Patna Junction, Patna, Bihar, India",
+                "latitude": None,
+                "longitude": None,
+                "place_type": "TRANSIT",
+                "provider": "MAPBOX_SEARCH_BOX_V1",
+                "is_verified": False,
+                "requires_retrieve": True,
+            }],
+        ]
+    )
+    mock_mapbox.geocode_forward = AsyncMock(return_value=[])
+    mock_mapbox.fallback_open_geocode = AsyncMock(return_value=[])
+
+    service = MapSearchService(mapbox=mock_mapbox)
+    first = await service.suggest_places(
+        query="Patna Junction",
+        session_token="session-token-a",
+        limit=8,
+        db=None,
+    )
+    second = await service.suggest_places(
+        query="Patna Junction",
+        session_token="session-token-b",
+        limit=8,
+        db=None,
+    )
+
+    assert first[0]["mapbox_id"] == "suggestion-session-a"
+    assert second[0]["mapbox_id"] == "suggestion-session-b"
+    assert mock_mapbox.search_box_suggest.await_count == 2
+    assert mock_mapbox.search_box_suggest.await_args_list[0].kwargs["session_token"] == "session-token-a"
+    assert mock_mapbox.search_box_suggest.await_args_list[1].kwargs["session_token"] == "session-token-b"
+    assert len(cache) == 2
