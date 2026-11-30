@@ -152,10 +152,6 @@
             }
         }
 
-        .leaflet-route-animated {
-            stroke-dasharray: 8, 8;
-            animation: dash 1.5s linear infinite;
-        }
     </style>
 </head>
 
@@ -383,7 +379,7 @@
                 </div>
             </div>
 
-            <!-- Leaflet Full-Screen Map Container -->
+            <!-- Mapbox GL JS Full-Screen Map Container -->
             <div id="command-map" class="flex-1 w-full h-full z-0"></div>
 
             <!-- Floating Map Filter & Corridor Navigation Overlay -->
@@ -2493,7 +2489,7 @@
         document.addEventListener('DOMContentLoaded', () => {
             lucide.createIcons();
             updateAdminProfileBadge();
-            initLeafletMap();
+            initMapboxMap();
             loadInitialData();
             // WebSocket starts only after an authenticated admin session is available.
             // Regular sync heartbeat every 5 seconds
@@ -2795,7 +2791,7 @@
         }
 
         // Initialize Mapbox GL JS using the backend-provided public token.
-        async function initLeafletMap() {
+        async function initMapboxMap() {
             const container = document.getElementById('command-map');
             if (!container || typeof mapboxgl === 'undefined') {
                 showMapError('Mapbox GL JS could not be loaded. Check the browser network/CDN connection.');
