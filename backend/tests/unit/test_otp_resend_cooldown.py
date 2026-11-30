@@ -204,3 +204,38 @@ async def test_android_otp_send_route_honors_idempotency_key_for_driver_role(db_
 
     provider.send_verification_otp.assert_awaited_once_with("+919876500019")
 
+
+
+@pytest.mark.asyncio
+async def test_driver_otp_response_restores_document_onboarding_after_process_restart(db_session, monkeypatch):
+    suffix = "8" + str(__import__("uuid").uuid4().int % 1000000000).zfill(9)
+    phone = "+91" + suffix
+    category = __import__("backend.domain.models", fromlist=["VehicleCategory"]).VehicleCategory(
+        code="OTP_RESTART_" + suffix,
+        name="OTP Restart Test Category",
+        is_active=True,
+    )
+    db_session.add(category)
+    await db_session.flush()
+
+    service = AuthService(db_session)
+    registration = await service.register_driver_account(
+        phone_number=phone,
+        full_name="OTP Restart Driver",
+        password="SecurePassword123!",
+        license_number="DL-OTP-" + suffix,
+        vehicle_type=category.code,
+    )
+    assert "access_token" not in registration
+
+    provider = AsyncMock()
+    provider.verify_otp = AsyncMock(return_value=True)
+    monkeypatch.setattr(auth_service, "get_sms_provider", lambda: provider)
+
+    # A new service instance models a fresh app/backend request; onboarding comes from DB, not Android memory.
+    verified = await AuthService(db_session).verify_otp(phone, "123456", role="driver")
+
+    assert verified["requires_driver_onboarding"] is True
+    assert verified["is_new_user"] is False
+    assert verified["access_token"]
+    provider.verify_otp.assert_awaited_once_with(phone, "123456")
