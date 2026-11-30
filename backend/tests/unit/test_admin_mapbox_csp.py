@@ -1,0 +1,62 @@
+import pytest
+from httpx import AsyncClient, ASGITransport
+
+from backend.main import ADMIN_CSP_HEADER, app
+from backend.core.config import settings
+
+
+def _parse_csp(header: str) -> dict[str, list[str]]:
+    directives: dict[str, list[str]] = {}
+    for part in header.split(";"):
+        tokens = part.strip().split()
+        if tokens:
+            directives[tokens[0]] = tokens[1:]
+    return directives
+
+
+def test_admin_csp_header_allows_mapbox_gl_without_unsafe_eval_or_wildcards():
+    directives = _parse_csp(ADMIN_CSP_HEADER)
+
+    assert "https://api.mapbox.com" in directives["script-src"]
+    assert "https://api.mapbox.com" in directives["style-src"]
+    assert "blob:" in directives["worker-src"]
+    assert "blob:" in directives["child-src"]
+    assert "'none'" in directives["frame-ancestors"]
+    assert "'self'" in directives["base-uri"]
+
+    for values in directives.values():
+        assert "'unsafe-eval'" not in values
+        assert "*" not in values
+
+
+@pytest.mark.asyncio
+async def test_admin_html_serves_mapbox_csp_and_security_headers():
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        response = await client.get("/admin")
+
+    assert response.status_code == 200
+    assert response.headers.get("x-content-type-options") == "nosniff"
+    assert response.headers.get("x-frame-options") == "DENY"
+
+    csp = response.headers.get("content-security-policy", "")
+    directives = _parse_csp(csp)
+    assert "https://api.mapbox.com" in directives.get("script-src", [])
+    assert "https://api.mapbox.com" in directives.get("style-src", [])
+    assert "blob:" in directives.get("worker-src", [])
+    assert "blob:" in directives.get("child-src", [])
+
+
+@pytest.mark.asyncio
+async def test_location_config_exposes_only_public_mapbox_token(monkeypatch):
+    monkeypatch.setattr(settings, "MAPBOX_PUBLIC_TOKEN", "pk.test_public_token_only")
+    monkeypatch.setattr(settings, "MAPBOX_SECRET_TOKEN", "sk.test_secret_token_never_expose")
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        response = await client.get("/api/v1/location/config")
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["mapbox_public_token"] == "pk.test_public_token_only"
+    serialized = response.text
+    assert "sk." not in serialized
+    assert "MAPBOX_DOWNLOADS_TOKEN" not in serialized
