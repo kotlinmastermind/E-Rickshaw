@@ -1,6 +1,19 @@
+import java.util.Properties
+
+val localProps = Properties().apply {
+    val f = rootProject.file("local.properties")
+    if (f.exists()) f.inputStream().use { load(it) }
+}
+val mapboxPublicToken: String = (
+    localProps.getProperty("MAPBOX_PUBLIC_TOKEN")
+        ?: System.getenv("MAPBOX_PUBLIC_TOKEN")
+        ?: ""
+).trim()
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.android)
+    
 }
 
 android {
@@ -13,6 +26,7 @@ android {
         targetSdk = 34
         versionCode = 1
         versionName = "1.0.0"
+        resValue("string", "mapbox_access_token", mapboxPublicToken)
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {

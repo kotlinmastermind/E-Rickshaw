@@ -80,7 +80,15 @@ fun RiderAppNavigation() {
     }
 
     fun navigateTo(route: String) {
-        backStack.add(route)
+        if (route == "map_home") {
+            backStack.clear()
+            backStack.add("map_home")
+            currentRoute = "map_home"
+            return
+        }
+        if (backStack.lastOrNull() != route) {
+            backStack.add(route)
+        }
         currentRoute = route
     }
 
@@ -93,8 +101,15 @@ fun RiderAppNavigation() {
         }
     }
 
-    val isAuthOrRootRoute = currentRoute in listOf("splash", "app_lock", "auth_phone", "map_home")
-    BackHandler(enabled = backStack.size > 1 && !isAuthOrRootRoute) {
+    // Prevent back navigation from OTP/onboarding verification screens back to phone entry
+    BackHandler(enabled = currentRoute in setOf("auth_otp", "auth_kyc", "auth_biometric")) {
+        // Intentionally consumed: user must complete verification or use explicit UI controls
+    }
+
+    val isAuthOrRootRoute = currentRoute in setOf(
+        "splash", "app_lock", "auth_phone", "auth_otp", "auth_kyc", "auth_biometric", "map_home"
+    )
+    BackHandler(enabled = !isAuthOrRootRoute) {
         navigateBack()
     }
 

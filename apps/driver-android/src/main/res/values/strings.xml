@@ -1,7 +1,6 @@
 <resources>
     <string name="app_name">DriverGo</string>
     <string name="brand_subtitle">Pilot Cockpit &amp; Fleet Operations</string>
-    <string name="mapbox_access_token">pk.eyJ1Ijoia290bGlubWFzdGVybWluZCIsImEiOiJjbXZ5c205bWswZnV4MnhzOXNzdm02bDB0In0.XZPhcU3_Et2F5raRUkVtxQ</string>
     <string name="lets_hit_the_road">Let’s hit the road.</string>
     <string name="login_with_mobile">Login with your mobile number.</string>
     <string name="mobile_number_label">Mobile number</string>

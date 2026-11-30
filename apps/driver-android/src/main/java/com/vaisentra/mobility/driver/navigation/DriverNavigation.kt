@@ -1,5 +1,6 @@
 package com.vaisentra.mobility.driver.navigation
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -212,6 +213,15 @@ class DriverWorkflowRouter(
     val navController: NavHostController
 ) {
     fun navigateTo(screen: DriverScreen) {
+        if (screen == DriverScreen.DUTY_DASHBOARD) {
+            navController.navigate(DriverScreen.DUTY_DASHBOARD.name) {
+                popUpTo(0) {
+                    inclusive = true
+                }
+                launchSingleTop = true
+            }
+            return
+        }
         navController.navigate(screen.name) {
             launchSingleTop = true
         }
@@ -310,6 +320,11 @@ fun DriverNavigation() {
     // Active screen route tracking
     val currentBackStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = currentBackStackEntry?.destination?.route ?: startDestination
+
+    // Prevent back navigation from OTP screen back to login after pressing Next
+    BackHandler(enabled = currentRoute == DriverScreen.PILOT_OTP.name) {
+        // Intentionally consumed; use explicit "Change number" action if needed
+    }
 
     fun showToast(msg: String) {
         DriverDialogController.showToast(msg)
