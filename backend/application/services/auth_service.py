@@ -683,27 +683,11 @@ class AuthService:
 
         self.db.add(DriverAvailability(driver_id=driver_prof.id, is_online=False, is_busy=False))
 
-        session_id = str(uuid.uuid4())
-        access_token = create_jwt_token(user_id=user.id, role=user.role, session_id=session_id, token_type="access")
-        refresh_token = create_jwt_token(user_id=user.id, role=user.role, session_id=session_id, token_type="refresh")
-        session = Session(
-            id=session_id,
-            user_id=user.id,
-            token_hash=hash_secret(refresh_token),
-            ip_address=ip_address,
-            user_agent=user_agent,
-            is_revoked=False,
-            expires_at=datetime.now(timezone.utc) + timedelta(days=7)
-        )
-        self.db.add(session)
         await self.db.commit()
 
         return {
             "message": "Driver registration submitted. Upload the required documents; vehicle onboarding and assignment are completed through fleet review.",
-            "access_token": access_token,
-            "refresh_token": refresh_token,
-            "token_type": "bearer",
-            "expires_in": settings.ACCESS_TOKEN_EXPIRE_MINUTES * 60,
+            "phone_verification_required": True,
             "user": {
                 "id": user.id,
                 "phone_number": user.phone_number,
