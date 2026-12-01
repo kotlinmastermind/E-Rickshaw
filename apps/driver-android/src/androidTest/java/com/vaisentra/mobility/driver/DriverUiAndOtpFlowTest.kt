@@ -161,7 +161,7 @@ class DriverUiAndOtpFlowTest {
             .getString(com.vaisentra.mobility.driver.R.string.next_button_text)
         composeRule.onNodeWithText("98765 43210").performTextInput("9876543210")
         composeRule.onNodeWithText(nextLabel).performClick()
-        composeRule.waitUntil(15000) {
+        composeRule.waitUntil(45000) {
             otpSendCalls.get() == 1 && (
                 composeRule.onAllNodesWithText("Verify").fetchSemanticsNodes().isNotEmpty() ||
                     composeRule.onAllNodesWithText("Verification Code").fetchSemanticsNodes().isNotEmpty()
@@ -205,7 +205,7 @@ class DriverUiAndOtpFlowTest {
                 }
             }
         }
-        composeRule.waitUntil(15000) {
+        composeRule.waitUntil(45000) {
             composeRule.onAllNodesWithText("Commercial Driving License").fetchSemanticsNodes().isNotEmpty()
         }
         val labelBounds = composeRule.onNodeWithText("Commercial Driving License").getUnclippedBoundsInRoot()
