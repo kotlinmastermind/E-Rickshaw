@@ -327,6 +327,22 @@ fun DriverNavigation() {
     val currentBackStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = currentBackStackEntry?.destination?.route ?: startDestination
 
+    // Restore the persisted OTP stage if Navigation Compose restored an older login back stack.
+    LaunchedEffect(currentRoute) {
+        val pendingPhone = DriverRepository.pendingOtpPhone
+        if (
+            !DriverNetworkClient.isAuthenticated() &&
+            pendingPhone.isNotBlank() &&
+            currentRoute != DriverScreen.PILOT_OTP.name
+        ) {
+            DriverRepository.pendingAuthPhone = pendingPhone
+            navController.navigate(DriverScreen.PILOT_OTP.name) {
+                popUpTo(0) { inclusive = true }
+                launchSingleTop = true
+            }
+        }
+    }
+
     // OTP is a locked authentication stage. Complete verification before leaving it.
     BackHandler(enabled = currentRoute == DriverScreen.PILOT_OTP.name) {
         // Intentionally consume system Back; no Change Number action is exposed.
