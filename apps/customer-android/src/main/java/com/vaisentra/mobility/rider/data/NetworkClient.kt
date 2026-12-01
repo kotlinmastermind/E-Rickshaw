@@ -198,11 +198,16 @@ object NetworkClient {
     fun clearAuthToken() {
         authToken = null
         refreshToken = null
+        pendingOtpPhone = null
+        pendingOtpCooldownUntilMs = 0L
         sharedPrefs?.edit {
             remove(KEY_TOKEN)
             remove(KEY_TOKEN_ENC)
             remove(KEY_REFRESH_TOKEN)
             remove(KEY_REFRESH_TOKEN_ENC)
+            remove(KEY_PENDING_OTP_PHONE)
+            remove(KEY_PENDING_OTP_PHONE_ENC)
+            remove(KEY_PENDING_OTP_COOLDOWN_UNTIL_MS)
         }
     }
 
