@@ -188,6 +188,13 @@ object NetworkClient {
         return ((remainingMs + 999L) / 1000L).toInt()
     }
 
+    /** Re-read persisted pending state to exercise process-restart restoration in tests. */
+    internal fun reloadPendingOtpStateForTesting() {
+        val prefs = sharedPrefs ?: return
+        pendingOtpPhone = readTokenFromPrefs(prefs, KEY_PENDING_OTP_PHONE_ENC, KEY_PENDING_OTP_PHONE)
+        pendingOtpCooldownUntilMs = prefs.getLong(KEY_PENDING_OTP_COOLDOWN_UNTIL_MS, 0L)
+    }
+
     fun clearAuthToken() {
         authToken = null
         refreshToken = null
