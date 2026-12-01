@@ -592,7 +592,7 @@ fun PilotOtpScreen(onNavigate: (String) -> Unit) {
     val scope = rememberCoroutineScope()
     val targetPhone = DriverRepository.pendingAuthPhone
     var secondsRemaining by rememberSaveable(targetPhone) {
-        mutableIntStateOf(DriverRepository.getOtpCooldownRemainingSeconds(targetPhone).takeIf { it > 0 } ?: 60)
+        mutableIntStateOf(DriverRepository.getOtpCooldownRemainingSeconds(targetPhone))
     }
     var isVerifying by remember { mutableStateOf(false) }
 
