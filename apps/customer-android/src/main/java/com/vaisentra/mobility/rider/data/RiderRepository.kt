@@ -71,19 +71,18 @@ object RiderRepository {
         val normalized = normalizeIndianPhone(phone)
         if (normalized.isBlank()) return 0
         val deadline = otpCooldownEndElapsedMs[normalized]
-        val inMemoryRemaining = if (deadline == null) {
-            0
-        } else {
+        if (deadline != null) {
             val remainingMs = deadline - monotonicClockMs()
-            if (remainingMs <= 0L) {
-                otpCooldownEndElapsedMs.remove(normalized)
-                0
-            } else {
-                ((remainingMs + 999L) / 1000L).toInt().coerceAtLeast(1)
+            if (remainingMs > 0L) {
+                return ((remainingMs + 999L) / 1000L).toInt().coerceAtLeast(1)
             }
+            otpCooldownEndElapsedMs.remove(normalized)
+            NetworkClient.savePendingOtpCooldownSeconds(normalized, 0)
+            return 0
         }
-        val persistedRemaining = NetworkClient.getPendingOtpCooldownRemainingSeconds(normalized)
-        return maxOf(inMemoryRemaining, persistedRemaining)
+        // No in-memory deadline means this is a restored process; use the persisted
+        // server cooldown deadline until the next OTP request establishes a new timer.
+        return NetworkClient.getPendingOtpCooldownRemainingSeconds(normalized)
     }
 
     fun isOtpCooldownActive(phone: String): Boolean = getOtpCooldownRemainingSeconds(phone) > 0
