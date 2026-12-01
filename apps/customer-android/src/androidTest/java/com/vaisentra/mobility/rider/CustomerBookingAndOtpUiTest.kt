@@ -169,7 +169,6 @@ class CustomerBookingAndOtpUiTest {
     }
 
     @Test
-    fun destinationSearch_opensBottomUpVehicleSelectionSheet_withHorizontalNonClippedText() {    @Test
     fun compactCustomerProfile_keepsContactRowsHorizontalAndWithinBounds() {
         composeRule.setContent {
             RiderGoTheme {
@@ -189,7 +188,8 @@ class CustomerBookingAndOtpUiTest {
         assertTrue(valueBounds.right <= rootBounds.right + 1.dp)
     }
 
-
+    @Test
+    fun destinationSearch_opensBottomUpVehicleSelectionSheet_withHorizontalNonClippedText() {
         RiderRepository.updatePickupLocation(25.6093, 85.1376, "Patna Junction")
         composeRule.setContent {
             RiderGoTheme {
