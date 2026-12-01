@@ -66,13 +66,19 @@ private val TOP_LEVEL_TAB_ROUTES = setOf(
     "account_hub"
 )
 
+internal fun resolveCustomerStartDestination(): String = when {
+    NetworkClient.isAuthenticated() -> "map_home"
+    RiderRepository.pendingOtpPhone.isNotBlank() -> "auth_otp"
+    else -> "splash"
+}
+
 @Composable
 fun RiderAppNavigation() {
     val navController = rememberNavController()
-    val startDestination = remember {
-        if (NetworkClient.isAuthenticated()) "map_home" else "splash"
+    val startDestination = remember { resolveCustomerStartDestination() }
+    var authPhone by rememberSaveable {
+        mutableStateOf(RiderRepository.pendingOtpPhone)
     }
-    var authPhone by rememberSaveable { mutableStateOf("") }
     var sessionChecked by rememberSaveable { mutableStateOf(!NetworkClient.isAuthenticated()) }
     val pendingNotificationRoute by RiderFcmManager.pendingNotificationRoute.collectAsState()
 
@@ -247,7 +253,6 @@ fun RiderAppNavigation() {
                 composable("auth_otp") {
                     OtpVerifyScreen(
                         phone = authPhone,
-                        onBack = { navigateBack() },
                         onNavigate = { target ->
                             if (target == "map_home") {
                                 navController.navigate("map_home") {
