@@ -1,8 +1,12 @@
 package com.vaisentra.mobility.rider.data
 
-import android.util.Base64
+import android.content.Context
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyProperties
 import android.util.Log
 import androidx.core.content.edit
+import okhttp3.Cache
+import okhttp3.ConnectionPool
 import okhttp3.Interceptor
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -12,14 +16,31 @@ import okhttp3.logging.HttpLoggingInterceptor
 import org.json.JSONObject
 import retrofit2.Retrofit
 import retrofit2.converter.gson.GsonConverterFactory
+import java.io.File
+import java.security.KeyStore
 import java.util.concurrent.TimeUnit
-
+import java.util.concurrent.atomic.AtomicBoolean
+import javax.crypto.Cipher
+import javax.crypto.KeyGenerator
+import javax.crypto.SecretKey
+import javax.crypto.spec.GCMParameterSpec
 
 object NetworkClient {
     private const val TAG = "RiderNetworkClient"
     private const val PREF_NAME = "ridergo_secure_prefs"
     private const val KEY_TOKEN = "access_token"
     private const val KEY_REFRESH_TOKEN = "refresh_token"
+    private const val KEY_TOKEN_ENC = "access_token_enc"
+    private const val KEY_REFRESH_TOKEN_ENC = "refresh_token_enc"
+    private const val KEYSTORE_PROVIDER = "AndroidKeyStore"
+    private const val KEYSTORE_ALIAS = "ridergo_auth_token_aes_key"
+    private const val AES_GCM_TRANSFORMATION = "AES/GCM/NoPadding"
+    private const val GCM_TAG_BITS = 128
+    private const val ENC_PREFIX = "v1:"
+
+    private val initialized = AtomicBoolean(false)
+    @Volatile
+    private var appContext: Context? = null
     private var sharedPrefs: android.content.SharedPreferences? = null
     var onAuthExpired: (() -> Unit)? = null
 
@@ -34,15 +55,21 @@ object NetworkClient {
         })
     }
 
-    fun init(context: android.content.Context) {
-        sharedPrefs = context.applicationContext.getSharedPreferences(PREF_NAME, android.content.Context.MODE_PRIVATE)
+    fun init(context: Context) {
+        if (!initialized.compareAndSet(false, true)) return
+        val appCtx = context.applicationContext
+        appContext = appCtx
+        val prefs = appCtx.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+        sharedPrefs = prefs
+
         mapboxPublicToken = try {
-            context.applicationContext.getString(com.vaisentra.mobility.rider.R.string.mapbox_access_token).trim()
+            appCtx.getString(com.vaisentra.mobility.rider.R.string.mapbox_access_token).trim()
         } catch (_: Exception) {
             ""
         }
-        authToken = sharedPrefs?.getString(KEY_TOKEN, null)
-        refreshToken = sharedPrefs?.getString(KEY_REFRESH_TOKEN, null)
+
+        authToken = readTokenFromPrefs(prefs, KEY_TOKEN_ENC, KEY_TOKEN)
+        refreshToken = readTokenFromPrefs(prefs, KEY_REFRESH_TOKEN_ENC, KEY_REFRESH_TOKEN)
 
         if (authToken != null && isTokenExpired(authToken)) {
             val currentRefresh = refreshToken
@@ -51,6 +78,7 @@ object NetworkClient {
             }
         }
     }
+
     // Default from BuildConfig environment flavor (configurable at runtime)
     @Volatile
     var baseUrl: String = com.vaisentra.mobility.rider.BuildConfig.API_BASE_URL
@@ -69,10 +97,16 @@ object NetworkClient {
     fun setAuthToken(token: String, refresh: String? = null) {
         require(token.isNotBlank()) { "Access token cannot be empty" }
         authToken = token
-        sharedPrefs?.edit { putString(KEY_TOKEN, token) }
-        if (!refresh.isNullOrBlank()) {
-            refreshToken = refresh
-            sharedPrefs?.edit { putString(KEY_REFRESH_TOKEN, refresh) }
+        sharedPrefs?.let { prefs ->
+            writeTokenToPrefs(prefs, KEY_TOKEN_ENC, KEY_TOKEN, token)
+            if (!refresh.isNullOrBlank()) {
+                refreshToken = refresh
+                writeTokenToPrefs(prefs, KEY_REFRESH_TOKEN_ENC, KEY_REFRESH_TOKEN, refresh)
+            }
+        } ?: run {
+            if (!refresh.isNullOrBlank()) {
+                refreshToken = refresh
+            }
         }
     }
 
@@ -81,23 +115,178 @@ object NetworkClient {
         refreshToken = null
         sharedPrefs?.edit {
             remove(KEY_TOKEN)
+            remove(KEY_TOKEN_ENC)
             remove(KEY_REFRESH_TOKEN)
+            remove(KEY_REFRESH_TOKEN_ENC)
         }
+    }
+
+    private fun readTokenFromPrefs(
+        prefs: android.content.SharedPreferences,
+        encKey: String,
+        legacyKey: String
+    ): String? {
+        val encrypted = prefs.getString(encKey, null)
+        if (!encrypted.isNullOrBlank()) {
+            val decrypted = decryptToken(encrypted)
+            if (!decrypted.isNullOrBlank()) {
+                return decrypted
+            }
+            prefs.edit { remove(encKey) }
+        }
+        val legacy = prefs.getString(legacyKey, null)
+        if (!legacy.isNullOrBlank()) {
+            writeTokenToPrefs(prefs, encKey, legacyKey, legacy)
+            return legacy
+        }
+        return null
+    }
+
+    private fun writeTokenToPrefs(
+        prefs: android.content.SharedPreferences,
+        encKey: String,
+        legacyKey: String,
+        plainToken: String
+    ) {
+        val encrypted = encryptToken(plainToken)
+        prefs.edit {
+            if (encrypted != null) {
+                putString(encKey, encrypted)
+                remove(legacyKey)
+            } else {
+                // Safe fallback when AndroidKeyStore is unavailable (e.g., JVM unit tests)
+                putString(legacyKey, plainToken)
+            }
+        }
+    }
+
+    internal fun encryptToken(plainText: String): String? {
+        return try {
+            val key = getOrCreateSecretKey() ?: return null
+            val cipher = Cipher.getInstance(AES_GCM_TRANSFORMATION)
+            cipher.init(Cipher.ENCRYPT_MODE, key)
+            val iv = cipher.iv ?: return null
+            val cipherBytes = cipher.doFinal(plainText.toByteArray(Charsets.UTF_8))
+            "$ENC_PREFIX${bytesToHex(iv)}:${bytesToHex(cipherBytes)}"
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    internal fun decryptToken(storedValue: String): String? {
+        if (!storedValue.startsWith(ENC_PREFIX)) return null
+        val payload = storedValue.removePrefix(ENC_PREFIX)
+        val sepIndex = payload.indexOf(':')
+        if (sepIndex <= 0) return null
+        val ivHex = payload.substring(0, sepIndex)
+        val cipherHex = payload.substring(sepIndex + 1)
+        val iv = hexToBytes(ivHex) ?: return null
+        val cipherBytes = hexToBytes(cipherHex) ?: return null
+        return try {
+            val key = getOrCreateSecretKey() ?: return null
+            val cipher = Cipher.getInstance(AES_GCM_TRANSFORMATION)
+            cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(GCM_TAG_BITS, iv))
+            String(cipher.doFinal(cipherBytes), Charsets.UTF_8)
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    private fun getOrCreateSecretKey(): SecretKey? {
+        return try {
+            val keyStore = KeyStore.getInstance(KEYSTORE_PROVIDER)
+            keyStore.load(null)
+            val existing = keyStore.getKey(KEYSTORE_ALIAS, null) as? SecretKey
+            if (existing != null) return existing
+
+            val keyGen = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, KEYSTORE_PROVIDER)
+            val spec = KeyGenParameterSpec.Builder(
+                KEYSTORE_ALIAS,
+                KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT
+            )
+                .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+                .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+                .setKeySize(256)
+                .build()
+            keyGen.init(spec)
+            keyGen.generateKey()
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    private fun bytesToHex(bytes: ByteArray): String {
+        val hexChars = "0123456789abcdef"
+        val sb = StringBuilder(bytes.size * 2)
+        for (b in bytes) {
+            val v = b.toInt() and 0xFF
+            sb.append(hexChars[v ushr 4])
+            sb.append(hexChars[v and 0x0F])
+        }
+        return sb.toString()
+    }
+
+    private fun hexToBytes(hex: String): ByteArray? {
+        if (hex.isEmpty() || hex.length % 2 != 0) return null
+        val out = ByteArray(hex.length / 2)
+        for (i in out.indices) {
+            val hi = hex[i * 2].digitToIntOrNull(16) ?: return null
+            val lo = hex[i * 2 + 1].digitToIntOrNull(16) ?: return null
+            out[i] = ((hi shl 4) or lo).toByte()
+        }
+        return out
+    }
+
+    private val B64_URL_LOOKUP = IntArray(256) { -1 }.apply {
+        for (c in 'A'..'Z') this[c.code] = c - 'A'
+        for (c in 'a'..'z') this[c.code] = 26 + (c - 'a')
+        for (c in '0'..'9') this[c.code] = 52 + (c - '0')
+        this['-'.code] = 62
+        this['_'.code] = 63
+        this['+'.code] = 62
+        this['/'.code] = 63
+    }
+
+    private fun decodeJwtPayloadUtf8(token: String?): String? {
+        if (token.isNullOrBlank()) return null
+        val parts = token.split(".")
+        if (parts.size < 2) return null
+        val clean = parts[1].trimEnd('=')
+        if (clean.isEmpty()) return null
+        val out = ArrayList<Byte>((clean.length * 3) / 4)
+        var buffer = 0
+        var bitsCollected = 0
+        for (ch in clean) {
+            val code = ch.code
+            val val6 = if (code in 0..255) B64_URL_LOOKUP[code] else -1
+            if (val6 < 0) return null
+            buffer = (buffer shl 6) or val6
+            bitsCollected += 6
+            if (bitsCollected >= 8) {
+                bitsCollected -= 8
+                out.add(((buffer shr bitsCollected) and 0xFF).toByte())
+            }
+        }
+        return String(out.toByteArray(), Charsets.UTF_8)
     }
 
     fun isTokenExpired(token: String?): Boolean {
         if (token.isNullOrBlank()) return true
         return try {
-            val parts = token.split(".")
-            if (parts.size < 2) return true
-            val decodedBytes = Base64.decode(parts[1], Base64.URL_SAFE or Base64.NO_PADDING or Base64.NO_WRAP)
-            val json = JSONObject(String(decodedBytes))
-            val expSeconds = json.optLong("exp", 0L)
+            val payload = decodeJwtPayloadUtf8(token) ?: return true
+            val expSeconds = try {
+                JSONObject(payload).optLong("exp", 0L)
+            } catch (_: Throwable) {
+                Regex("\"exp\"\\s*:\\s*(\\d+)").find(payload)?.groupValues?.getOrNull(1)?.toLongOrNull() ?: 0L
+            }
             if (expSeconds == 0L) return false
             val nowSeconds = System.currentTimeMillis() / 1000
             nowSeconds >= (expSeconds - 30)
         } catch (e: Exception) {
-            Log.w(TAG, "Error checking token expiration: ${e.message}")
+            try {
+                Log.w(TAG, "Error checking token expiration: ${e.message}")
+            } catch (_: Throwable) {
+            }
             false
         }
     }
@@ -105,10 +294,12 @@ object NetworkClient {
     fun currentUserId(): String? {
         val token = authToken ?: return null
         return try {
-            val parts = token.split(".")
-            if (parts.size < 2) return null
-            val decodedBytes = Base64.decode(parts[1], Base64.URL_SAFE or Base64.NO_PADDING or Base64.NO_WRAP)
-            val sub = JSONObject(String(decodedBytes)).optString("sub", "").trim()
+            val payload = decodeJwtPayloadUtf8(token) ?: return null
+            val sub = try {
+                JSONObject(payload).optString("sub", "").trim()
+            } catch (_: Throwable) {
+                Regex("\"sub\"\\s*:\\s*\"([^\"]+)\"").find(payload)?.groupValues?.getOrNull(1)?.trim().orEmpty()
+            }
             sub.takeIf { it.isNotEmpty() }
         } catch (_: Exception) {
             null
@@ -145,7 +336,11 @@ object NetworkClient {
 
         if (response.code == 401) {
             val path = request.url.encodedPath
-            if (!path.contains("/auth/login") && !path.contains("/auth/otp") && !path.contains("/auth/token/refresh")) {
+            if (!path.contains("/auth/login") &&
+                !path.contains("/auth/otp") &&
+                !path.contains("/auth/token/refresh") &&
+                !path.contains("/auth/change-password")
+            ) {
                 val requestToken = request.header("Authorization")?.removePrefix("Bearer ")?.trim()
                 val rotated = synchronized(this) {
                     val latestToken = authToken
@@ -190,13 +385,7 @@ object NetworkClient {
                 .header("Content-Type", "application/json")
                 .build()
 
-            val rawClient = OkHttpClient.Builder()
-                .connectTimeout(30, TimeUnit.SECONDS)
-                .readTimeout(30, TimeUnit.SECONDS)
-                .retryOnConnectionFailure(true)
-                .build()
-
-            rawClient.newCall(refreshRequest).execute().use { res ->
+            refreshOkHttpClient.newCall(refreshRequest).execute().use { res ->
                 if (res.isSuccessful) {
                     val bodyStr = res.body?.string() ?: ""
                     val json = JSONObject(bodyStr)
@@ -221,11 +410,51 @@ object NetworkClient {
         level = HttpLoggingInterceptor.Level.NONE
     }
 
-    private val okHttpClient: OkHttpClient by lazy {
-        OkHttpClient.Builder()
-            .connectTimeout(45, TimeUnit.SECONDS)
+    private val baseOkHttpClient: OkHttpClient by lazy {
+        val builder = OkHttpClient.Builder()
+            .connectionPool(ConnectionPool(5, 5, TimeUnit.MINUTES))
+            .connectTimeout(30, TimeUnit.SECONDS)
             .readTimeout(45, TimeUnit.SECONDS)
             .writeTimeout(45, TimeUnit.SECONDS)
+        appContext?.let { ctx ->
+            val cacheDir = File(ctx.cacheDir, "rider_http_cache")
+            builder.cache(Cache(cacheDir, 10L * 1024L * 1024L))
+        }
+        builder.build()
+    }
+
+    private val refreshOkHttpClient: OkHttpClient by lazy {
+        baseOkHttpClient.newBuilder()
+            .cache(null)
+            .connectTimeout(30, TimeUnit.SECONDS)
+            .readTimeout(30, TimeUnit.SECONDS)
+            .retryOnConnectionFailure(false)
+            .build()
+    }
+
+    fun newWebSocketClient(): OkHttpClient {
+        return baseOkHttpClient.newBuilder()
+            .cache(null)
+            .readTimeout(0, TimeUnit.MILLISECONDS)
+            .pingInterval(25, TimeUnit.SECONDS)
+            .build()
+    }
+
+    fun newDirectClient(
+        connectTimeoutSeconds: Long = 15,
+        readTimeoutSeconds: Long = 15,
+        retryOnConnectionFailure: Boolean = false
+    ): OkHttpClient {
+        return baseOkHttpClient.newBuilder()
+            .cache(null)
+            .connectTimeout(connectTimeoutSeconds, TimeUnit.SECONDS)
+            .readTimeout(readTimeoutSeconds, TimeUnit.SECONDS)
+            .retryOnConnectionFailure(retryOnConnectionFailure)
+            .build()
+    }
+
+    private val okHttpClient: OkHttpClient by lazy {
+        baseOkHttpClient.newBuilder()
             .retryOnConnectionFailure(true)
             .addInterceptor(authInterceptor)
             .addInterceptor(auth401Interceptor)

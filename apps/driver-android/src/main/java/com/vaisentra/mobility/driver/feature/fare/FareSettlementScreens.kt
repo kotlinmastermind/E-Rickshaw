@@ -110,7 +110,7 @@ fun TripCompletedFareScreen(
                             fontSize = 12.sp
                         )
                         Text(
-                            text = breakdown?.commissionCents?.let { amount -> "Commission tracked: ₹${"%.2f".format(amount / 100.0)}${breakdown?.commissionPercentage?.let { " (${it}%)" } ?: ""}" } ?: "Commission snapshot unavailable",
+                            text = breakdown?.effectiveCommissionCents?.let { amount -> "Commission tracked: ₹${"%.2f".format(amount / 100.0)}${breakdown?.effectiveCommissionPercentage?.let { " (${it}%)" } ?: ""}" } ?: "Commission snapshot unavailable",
                             color = CockpitTextMuted,
                             fontSize = 11.sp
                         )
@@ -140,10 +140,15 @@ fun TripCompletedFareScreen(
                                 isFinishing = true
                                 DriverRepository.finishTrip(rideId) { ok ->
                                     isFinishing = false
-                                    if (ok) onFinishTrip()
-                                    else onShowToast("Could not finish trip. Please retry.")
+                                    if (ok) {
+                                        DriverRepository.clearSettlementState()
+                                        onFinishTrip()
+                                    } else {
+                                        onShowToast("Could not finish trip. Please retry.")
+                                    }
                                 }
                             } else {
+                                DriverRepository.clearSettlementState()
                                 onFinishTrip()
                             }
                         },
@@ -335,6 +340,7 @@ fun UpiSettlementScreen(
                                 when {
                                     payment.settlementConfirmed && payment.gatewayVerified -> {
                                         statusMessage = "Backend confirms captured payment."
+                                        DriverRepository.clearSettlementState()
                                         onShowToast("Backend confirmed captured payment.")
                                         onPaymentConfirmed()
                                     }

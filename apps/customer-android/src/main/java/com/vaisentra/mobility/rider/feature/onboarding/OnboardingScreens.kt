@@ -15,6 +15,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -27,6 +28,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.vaisentra.mobility.rider.components.*
 import com.vaisentra.mobility.rider.data.RiderRepository
+import com.vaisentra.mobility.rider.data.normalizeIndianPhone
 import com.vaisentra.mobility.rider.theme.*
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -53,6 +55,8 @@ fun BrandSplashScreen(onNavigate: (String) -> Unit = {}) {
         modifier = Modifier
             .fillMaxSize()
             .background(CanvasBlack)
+            .verticalScroll(rememberScrollState())
+            .imePadding()
             .padding(24.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.SpaceBetween
@@ -127,19 +131,21 @@ fun BrandSplashScreen(onNavigate: (String) -> Unit = {}) {
 // Screen 2: Phone & Cyber Auth
 
 @Composable
-fun PhoneAuthScreen(onNavigate: (String) -> Unit,onOtpSent: (String) -> Unit
+fun PhoneAuthScreen(
+    onNavigate: (String) -> Unit,
+    onOtpSent: (String) -> Unit
 ) {
-    var phone by remember { mutableStateOf("") }
+    var phone by rememberSaveable { mutableStateOf(RiderRepository.pendingOtpPhone) }
     var isRequestingOtp by remember { mutableStateOf(false) }
     val coroutineScope = rememberCoroutineScope()
-
 
     Column(
         modifier = Modifier
             .fillMaxSize()
             .background(CanvasBlack)
-            .padding(24.dp)
             .verticalScroll(rememberScrollState())
+            .imePadding()
+            .padding(24.dp)
     ) {
         NeoHeader(title = "Sign In / Sign Up", subtitle = "Secure FastApi & Supabase Auth", onBack = { onNavigate("splash") })
         Spacer(modifier = Modifier.height(24.dp))
@@ -160,23 +166,32 @@ fun PhoneAuthScreen(onNavigate: (String) -> Unit,onOtpSent: (String) -> Unit
                 text = if (isRequestingOtp) "Sending OTP..." else "Send 6-Digit OTP",
                 onClick = {
                     val cleanPhone = phone.trim()
-                    if (cleanPhone.length < 10) {
+                    val digits = cleanPhone.filter { it.isDigit() }
+                    if (digits.length < 10) {
                         DialogController.showToast("Please enter a valid mobile number")
                         return@NeoButton
                     }
                     if (isRequestingOtp) return@NeoButton
+                    val normalizedPhone = normalizeIndianPhone(cleanPhone)
                     coroutineScope.launch {
                         isRequestingOtp = true
                         try {
                             val result = withContext(Dispatchers.IO) {
-                                RiderRepository.requestOtp(cleanPhone)
+                                RiderRepository.requestOtp(normalizedPhone)
                             }
-                            if (result.isSuccess) {
-                                DialogController.showToast("Verification code sent. Check your SMS.")
-                                onOtpSent(cleanPhone)
-                            } else {
+                            result.onSuccess { otpResp ->
+                                if (otpResp.cooldownActive) {
+                                    val rem = otpResp.retryAfterSeconds
+                                        ?: otpResp.resendCooldownSeconds
+                                        ?: RiderRepository.getOtpCooldownRemainingSeconds(normalizedPhone)
+                                    DialogController.showToast("Verification code already sent. Wait ${rem}s or enter your code.")
+                                } else {
+                                    DialogController.showToast("Verification code sent. Check your SMS.")
+                                }
+                                onOtpSent(normalizedPhone)
+                            }.onFailure { err ->
                                 DialogController.showToast(
-                                    result.exceptionOrNull()?.message ?: "Unable to send verification code. Please try again."
+                                    err.message ?: "Unable to send verification code. Please try again."
                                 )
                             }
                         } finally {
@@ -208,19 +223,25 @@ fun PhoneAuthScreen(onNavigate: (String) -> Unit,onOtpSent: (String) -> Unit
 
 @Composable
 fun OtpVerifyScreen(
-    phone: String ,
-    onNavigate: (String) -> Unit
+    phone: String,
+    onNavigate: (String) -> Unit,
+    onBack: (() -> Unit)? = null
 ) {
-    var otpCode by remember { mutableStateOf("") }
+    val effectivePhone = remember(phone) {
+        phone.ifBlank { RiderRepository.pendingOtpPhone }
+    }
+    var otpCode by rememberSaveable { mutableStateOf("") }
     var isLoading by remember { mutableStateOf(false) }
     var isResending by remember { mutableStateOf(false) }
-    var secondsRemaining by remember { mutableIntStateOf(60) }
+    var secondsRemaining by remember(effectivePhone) {
+        mutableIntStateOf(RiderRepository.getOtpCooldownRemainingSeconds(effectivePhone))
+    }
     val coroutineScope = rememberCoroutineScope() // Compose-safe coroutine scope
 
-    LaunchedEffect(secondsRemaining) {
+    LaunchedEffect(effectivePhone, secondsRemaining) {
         if (secondsRemaining > 0) {
-            kotlinx.coroutines.delay(1000)
-            secondsRemaining--
+            kotlinx.coroutines.delay(1000L)
+            secondsRemaining = RiderRepository.getOtpCooldownRemainingSeconds(effectivePhone)
         }
     }
 
@@ -228,18 +249,20 @@ fun OtpVerifyScreen(
         modifier = Modifier
             .fillMaxSize()
             .background(CanvasBlack)
+            .verticalScroll(rememberScrollState())
+            .imePadding()
             .padding(24.dp)
     ) {
         NeoHeader(
             title = "Verification Code",
             subtitle = "Enter 6-digit security code",
-            onBack = { onNavigate("auth_phone") }
+            onBack = { onBack?.invoke() ?: onNavigate("auth_phone") }
         )
         Spacer(modifier = Modifier.height(30.dp))
 
         NeoCard {
             Text(
-                text = "Code sent via Twilio Verify to $phone",
+                text = "Code sent via Twilio Verify to $effectivePhone",
                 color = TextMuted,
                 fontSize = 13.sp
             )
@@ -270,18 +293,19 @@ fun OtpVerifyScreen(
                         try {
                             // 2. IO thread par OTP verify karein aur result ka wait karein
                             val result = withContext(Dispatchers.IO) {
-                                RiderRepository.verifyOtp(phone, otpCode)
+                                RiderRepository.verifyOtp(effectivePhone, otpCode)
                             }
 
                             // 3. Agar OTP sahi hai tabhi navigate karein
                             if (result.isSuccess) {
                                 val tokenResponse = result.getOrNull()
                                 val isBackendNewUser = tokenResponse?.isNewUser == true
-                                
-                                val userMe = withContext(Dispatchers.IO) { RiderRepository.fetchCurrentUserMe() }
-                                val hasCustomName = userMe != null && 
-                                    !userMe.fullName.isNullOrBlank() && 
-                                    userMe.fullName != "Valued Customer" && 
+
+                                val userMe = tokenResponse?.user
+                                    ?: withContext(Dispatchers.IO) { RiderRepository.fetchCurrentUserMe() }
+                                val hasCustomName = userMe != null &&
+                                    !userMe.fullName.isNullOrBlank() &&
+                                    userMe.fullName != "Valued Customer" &&
                                     userMe.fullName != "Distinguished Guest" &&
                                     userMe.fullName != "Driver Partner"
 
@@ -326,14 +350,19 @@ fun OtpVerifyScreen(
                             isResending = true
                             try {
                                 val result = withContext(Dispatchers.IO) {
-                                    RiderRepository.requestOtp(phone)
+                                    RiderRepository.requestOtp(effectivePhone)
                                 }
-                                if (result.isSuccess) {
-                                    secondsRemaining = 60
-                                    DialogController.showToast("New verification code sent.")
-                                } else {
+                                result.onSuccess { otpResp ->
+                                    val synced = RiderRepository.getOtpCooldownRemainingSeconds(effectivePhone)
+                                    secondsRemaining = if (synced > 0) synced else (otpResp.resendCooldownSeconds ?: 60)
+                                    if (otpResp.cooldownActive) {
+                                        DialogController.showToast("Please wait ${secondsRemaining}s before requesting another code.")
+                                    } else {
+                                        DialogController.showToast("New verification code sent.")
+                                    }
+                                }.onFailure { err ->
                                     DialogController.showToast(
-                                        result.exceptionOrNull()?.message ?: "Unable to resend verification code."
+                                        err.message ?: "Unable to resend verification code."
                                     )
                                 }
                             } finally {
@@ -350,17 +379,19 @@ fun OtpVerifyScreen(
 @Composable
 fun PasswordResetScreen(onNavigate: (String) -> Unit) {
     val scope = rememberCoroutineScope()
-    var identifier by remember { mutableStateOf("") }
-    var recoveryUserId by remember { mutableStateOf<String?>(null) }
-    var recoveryCode by remember { mutableStateOf("") }
+    var identifier by rememberSaveable { mutableStateOf("") }
+    var recoveryUserId by rememberSaveable { mutableStateOf<String?>(null) }
+    var recoveryCode by rememberSaveable { mutableStateOf("") }
     var newPassword by remember { mutableStateOf("") }
-    var codeRequested by remember { mutableStateOf(false) }
+    var codeRequested by rememberSaveable { mutableStateOf(false) }
     var isBusy by remember { mutableStateOf(false) }
 
     Column(
         modifier = Modifier
             .fillMaxSize()
             .background(CanvasBlack)
+            .verticalScroll(rememberScrollState())
+            .imePadding()
             .padding(24.dp)
     ) {
         NeoHeader(title = "Reset Credentials", subtitle = "2-step verified account password recovery", onBack = { onNavigate("auth_phone") })
@@ -372,7 +403,7 @@ fun PasswordResetScreen(onNavigate: (String) -> Unit) {
                 Spacer(modifier = Modifier.height(14.dp))
                 NeoTextField(value = recoveryCode, onValueChange = { recoveryCode = it }, placeholder = "6-Digit Recovery Code", label = "Verification Code")
                 Spacer(modifier = Modifier.height(14.dp))
-                NeoTextField(value = newPassword, onValueChange = { newPassword = it }, placeholder = "Minimum 8 characters", label = "New Password", visualTransformation = PasswordVisualTransformation())
+                NeoTextField(value = newPassword, onValueChange = { newPassword = it }, placeholder = "Minimum 12 characters", label = "New Password", visualTransformation = PasswordVisualTransformation())
             }
             Spacer(modifier = Modifier.height(20.dp))
             NeoButton(
@@ -396,8 +427,8 @@ fun PasswordResetScreen(onNavigate: (String) -> Unit) {
                                 }
                             }
                         } else {
-                            if (recoveryCode.isBlank() || newPassword.length < 8) {
-                                DialogController.showToast("Enter the recovery code and a password of at least 8 characters.")
+                            if (recoveryCode.isBlank() || newPassword.length < 12) {
+                                DialogController.showToast("Enter the recovery code and a password of at least 12 characters.")
                             } else {
                                 val res = withContext(Dispatchers.IO) {
                                     RiderRepository.resetForgotPassword(recoveryUserId.orEmpty(), recoveryCode.trim(), newPassword)
@@ -448,8 +479,9 @@ fun CustomerKycScreen(
         modifier = Modifier
             .fillMaxSize()
             .background(CanvasBlack)
-            .padding(24.dp)
             .verticalScroll(rememberScrollState())
+            .imePadding()
+            .padding(24.dp)
     ) {
         NeoHeader(
             title = "Complete Your Profile",
@@ -538,8 +570,9 @@ fun CustomerKycDocumentsScreen(onNavigate: (String) -> Unit) {
         modifier = Modifier
             .fillMaxSize()
             .background(CanvasBlack)
-            .padding(24.dp)
             .verticalScroll(rememberScrollState())
+            .imePadding()
+            .padding(24.dp)
     ) {
         NeoHeader(
             title = "Identity Verification",
@@ -745,6 +778,8 @@ fun BiometricEnrolScreen(onNavigate: (String) -> Unit) {
         modifier = Modifier
             .fillMaxSize()
             .background(CanvasBlack)
+            .verticalScroll(rememberScrollState())
+            .imePadding()
             .padding(24.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.SpaceBetween
@@ -813,6 +848,8 @@ fun AppLockScreen(
         modifier = Modifier
             .fillMaxSize()
             .background(CanvasBlack)
+            .verticalScroll(rememberScrollState())
+            .imePadding()
             .padding(24.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center
@@ -902,7 +939,7 @@ fun PhoneAuthScreenPreview() {
         BiometricEnrolScreen {  }
         CustomerKycScreen {  }
         PasswordResetScreen {  }
-        OtpVerifyScreen("7562084184") {  }
+        OtpVerifyScreen(phone = "7562084184", onNavigate = {})
     }
 }
 

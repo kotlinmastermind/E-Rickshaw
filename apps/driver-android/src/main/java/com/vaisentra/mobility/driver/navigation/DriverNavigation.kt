@@ -13,6 +13,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
@@ -239,8 +240,7 @@ class DriverWorkflowRouter(
             0 -> DriverScreen.DUTY_DASHBOARD
             1 -> {
                 val activeRide = DriverRepository.activeRide.value
-                val hasActive = activeRide != null && !activeRide.id.isNullOrBlank() &&
-                    activeRide.status.uppercase() in listOf("ASSIGNED", "ARRIVED", "IN_PROGRESS", "STARTED")
+                val hasActive = activeRide?.isActiveStatus() == true
                 if (hasActive) {
                     when (activeRide?.status?.uppercase()) {
                         "ASSIGNED" -> DriverScreen.PICKUP_NAV
@@ -297,7 +297,7 @@ class DriverWorkflowRouter(
     }
 
     fun returnToDutyDashboard() {
-        navigateAndClearTo(DriverScreen.DUTY_DASHBOARD, DriverScreen.DUTY_DASHBOARD, inclusive = false)
+        navigateTo(DriverScreen.DUTY_DASHBOARD)
     }
 
     fun popBack(): Boolean {
@@ -326,6 +326,17 @@ fun DriverNavigation() {
         // Intentionally consumed; use explicit "Change number" action if needed
     }
 
+    val activeTripBackRoutes = setOf(
+        DriverScreen.PICKUP_NAV.name,
+        DriverScreen.ARRIVED_PICKUP.name,
+        DriverScreen.WAITING_TIMER.name,
+        DriverScreen.BOARDING_OTP.name,
+        DriverScreen.IN_TRIP_NAV.name
+    )
+    BackHandler(enabled = currentRoute in activeTripBackRoutes) {
+        router.returnToDutyDashboard()
+    }
+
     fun showToast(msg: String) {
         DriverDialogController.showToast(msg)
     }
@@ -347,13 +358,15 @@ fun DriverNavigation() {
         if (!DriverNetworkClient.isAuthenticated()) return@LaunchedEffect
         val resolvedRoute = if (requestedRoute == "active_ride_or_offer") {
             val active = DriverRepository.activeRide.value
-            if (active != null && !active.id.isNullOrBlank()) {
+                ?: DriverRepository.fetchActiveRide().getOrNull()
+            if (active != null && active.isActiveStatus()) {
                 when (active.status.uppercase()) {
                     "ASSIGNED" -> "pickup_nav"
                     "ARRIVED" -> "arrived"
                     else -> "in_trip_nav"
                 }
             } else {
+                DriverRepository.fetchActiveOffers()
                 "incoming_offer"
             }
         } else {
@@ -363,15 +376,13 @@ fun DriverNavigation() {
         com.vaisentra.mobility.driver.fcm.DriverFcmManager.consumePendingRoute()
     }
 
-    DisposableEffect(Unit) {
-        DriverNetworkClient.onAuthExpired = {
-            scope.launch(Dispatchers.Main) {
-                DriverDialogController.showToast("Session expired. Please sign in again.")
-                router.navigateAndClearTo(DriverScreen.PILOT_LOGIN, DriverScreen.DUTY_DASHBOARD, inclusive = true)
+    LaunchedEffect(Unit) {
+        DriverRepository.authExpiredEvents.collect {
+            DriverDialogController.showToast("Session expired. Please sign in again.")
+            navController.navigate(DriverScreen.PILOT_LOGIN.name) {
+                popUpTo(0) { inclusive = true }
+                launchSingleTop = true
             }
-        }
-        onDispose {
-            DriverNetworkClient.onAuthExpired = null
         }
     }
 
@@ -463,8 +474,11 @@ fun DriverNavigation() {
                 PilotSignupScreen(onNavigate = { route ->
                     when (route) {
                         "auth_login", "login" -> router.navigateAndClearTo(DriverScreen.PILOT_LOGIN, DriverScreen.PILOT_SIGNUP, inclusive = true)
+                        "documents", "document_vault", "doc_vault" -> {
+                            router.navigateAndClearTo(DriverScreen.DOCUMENT_VAULT, DriverScreen.PILOT_LOGIN, inclusive = true)
+                        }
                         "duty_dashboard", "home", "dashboard" -> {
-                            router.navigateAndClearTo(DriverScreen.DUTY_DASHBOARD, DriverScreen.PILOT_SIGNUP, inclusive = true)
+                            router.returnToDutyDashboard()
                         }
                         else -> router.navigateRoute(route)
                     }
@@ -567,10 +581,13 @@ fun DriverNavigation() {
             }
 
             composable(DriverScreen.SHIFT_START.name) {
-                ShiftStartScreen(onNavigate = { _ ->
-                    DriverRepository.setShiftActive(true)
-                    DriverRepository.setDutyStatus(true) { _, _ -> }
-                    router.returnToDutyDashboard()
+                ShiftStartScreen(onNavigate = { route ->
+                    if (route == "shift_started") {
+                        DriverRepository.setShiftActive(true)
+                        router.returnToDutyDashboard()
+                    } else {
+                        router.popBack()
+                    }
                 })
             }
 
@@ -591,10 +608,13 @@ fun DriverNavigation() {
             }
 
             composable(DriverScreen.SHIFT_END.name) {
-                ShiftEndScreen(onNavigate = { _ ->
-                    DriverRepository.setShiftActive(false)
-                    DriverRepository.setDutyStatus(false) { _, _ -> }
-                    router.navigateAndClearTo(DriverScreen.SHIFT_SUMMARY, DriverScreen.DUTY_DASHBOARD, inclusive = false)
+                ShiftEndScreen(onNavigate = { route ->
+                    if (route == "shift_summary") {
+                        DriverRepository.setShiftActive(false)
+                        router.navigateAndClearTo(DriverScreen.SHIFT_SUMMARY, DriverScreen.DUTY_DASHBOARD, inclusive = false)
+                    } else {
+                        router.popBack()
+                    }
                 })
             }
 
@@ -655,7 +675,7 @@ fun DriverNavigation() {
 
             composable(DriverScreen.ARRIVED_PICKUP.name) {
                 ArrivedPickupScreen(
-                    onNavigateBack = { router.popBack() },
+                    onNavigateBack = { router.returnToDutyDashboard() },
                     onStartWaitingTimer = { router.navigateTo(DriverScreen.WAITING_TIMER) },
                     onShowToast = { showToast(it) }
                 )
@@ -663,15 +683,16 @@ fun DriverNavigation() {
 
             composable(DriverScreen.WAITING_TIMER.name) {
                 WaitingTimerScreen(
-                    onNavigateBack = { router.popBack() },
+                    onNavigateBack = { router.returnToDutyDashboard() },
                     onProceedToOtp = { router.navigateTo(DriverScreen.BOARDING_OTP) },
+                    onNoShowClaimed = { router.returnToDutyDashboard() },
                     onShowToast = { showToast(it) }
                 )
             }
 
             composable(DriverScreen.BOARDING_OTP.name) {
                 BoardingOtpScreen(
-                    onNavigateBack = { router.popBack() },
+                    onNavigateBack = { router.returnToDutyDashboard() },
                     onTripStarted = { router.navigateTo(DriverScreen.IN_TRIP_NAV) },
                     onShowToast = { showToast(it) }
                 )
@@ -679,7 +700,7 @@ fun DriverNavigation() {
 
             composable(DriverScreen.IN_TRIP_NAV.name) {
                 InTripNavScreen(
-                    onNavigateBack = { router.popBack() },
+                    onNavigateBack = { router.returnToDutyDashboard() },
                     onEndTrip = { router.navigateTo(DriverScreen.TRIP_COMPLETED_FARE) },
                     onShowToast = { showToast(it) }
                 )
@@ -913,7 +934,7 @@ fun DriverNavigation() {
                     }
                     Spacer(Modifier.height(8.dp))
                     LazyColumn(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        items(DriverScreen.entries) { screen ->
+                        items(DriverScreen.entries, key = { it.name }) { screen ->
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -927,7 +948,16 @@ fun DriverNavigation() {
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Text(screen.title, color = PilotTextWhite, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                                Text(
+                                    text = screen.title,
+                                    color = PilotTextWhite,
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Spacer(Modifier.width(8.dp))
                                 CockpitBadge(screen.category, OnlineGlow, PilotOnlineGreen)
                             }
                         }

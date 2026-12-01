@@ -12,7 +12,9 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -48,8 +50,9 @@ fun CabinComfortScreen(onNavigate: (String) -> Unit) {
         modifier = Modifier
             .fillMaxSize()
             .background(CanvasBlack)
-            .padding(16.dp)
+            .imePadding()
             .verticalScroll(rememberScrollState())
+            .padding(16.dp)
     ) {
         NeoHeader(title = "Cabin Comfort", subtitle = "Pre-set in-cabin environment", onBack = { onNavigate("fare_matrix") })
         Spacer(modifier = Modifier.height(16.dp))
@@ -59,10 +62,17 @@ fun CabinComfortScreen(onNavigate: (String) -> Unit) {
             Spacer(modifier = Modifier.height(12.dp))
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(text = "Target Cabin Temp:", color = TextMuted, fontSize = 13.sp)
+                Text(
+                    text = "Target Cabin Temp:",
+                    color = TextMuted,
+                    fontSize = 13.sp,
+                    modifier = Modifier.weight(1f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Box(
                         modifier = Modifier
@@ -73,7 +83,7 @@ fun CabinComfortScreen(onNavigate: (String) -> Unit) {
                         contentAlignment = Alignment.Center
                     ) { Text(text = "-", color = TextWhite, fontSize = 18.sp) }
                     Spacer(modifier = Modifier.width(12.dp))
-                    Text(text = "$acTemp°C", color = ElectricCyan, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                    Text(text = "$acTemp°C", color = ElectricCyan, fontSize = 18.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
                     Spacer(modifier = Modifier.width(12.dp))
                     Box(
                         modifier = Modifier
@@ -88,10 +98,10 @@ fun CabinComfortScreen(onNavigate: (String) -> Unit) {
             Spacer(modifier = Modifier.height(20.dp))
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Column {
+                Column(modifier = Modifier.weight(1f)) {
                     Text(text = "Quiet Cabin Mode", color = TextWhite, fontSize = 14.sp, fontWeight = FontWeight.Bold)
                     Text(text = "Pilot converses only for trip navigation", color = TextMuted, fontSize = 11.sp)
                 }
@@ -117,17 +127,25 @@ fun CabinComfortScreen(onNavigate: (String) -> Unit) {
                             .clip(RoundedCornerShape(8.dp))
                             .background(if (isSel) SapphirePrimary else SurfaceCard)
                             .clickable { musicMode = opt }
-                            .padding(vertical = 8.dp),
+                            .padding(vertical = 8.dp, horizontal = 4.dp),
                         contentAlignment = Alignment.Center
                     ) {
-                        Text(text = opt.split(" ")[0], color = if (isSel) TextWhite else TextMuted, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                        Text(
+                            text = opt.split(" ")[0],
+                            color = if (isSel) TextWhite else TextMuted,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis
+                        )
                     }
                 }
             }
         }
         Spacer(modifier = Modifier.height(20.dp))
         NeoButton(
-            text = if (isSaving) "Saving to Supabase..." else "Save Cabin Comfort Preferences",
+            text = if (isSaving) "Saving..." else "Save Cabin Comfort Preferences",
             enabled = !isSaving,
             onClick = {
                 isSaving = true
@@ -177,6 +195,8 @@ fun AccessibilityFilterScreen(onNavigate: (String) -> Unit) {
         modifier = Modifier
             .fillMaxSize()
             .background(CanvasBlack)
+            .imePadding()
+            .verticalScroll(rememberScrollState())
             .padding(16.dp)
     ) {
         NeoHeader(title = "Accessibility & Filters", subtitle = "Fleet inclusion & assistance standards", onBack = { onNavigate("fare_matrix") })
@@ -185,28 +205,28 @@ fun AccessibilityFilterScreen(onNavigate: (String) -> Unit) {
         NeoCard {
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(text = "♿ Wheelchair Ramp & Boarding", color = TextWhite, fontSize = 13.sp)
+                Text(text = "♿ Wheelchair Ramp & Boarding", color = TextWhite, fontSize = 13.sp, modifier = Modifier.weight(1f))
                 Switch(checked = wheelchair, onCheckedChange = { wheelchair = it })
             }
             Spacer(modifier = Modifier.height(12.dp))
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(text = "🐾 Pet-Friendly Cabin Certified", color = TextWhite, fontSize = 13.sp)
+                Text(text = "🐾 Pet-Friendly Cabin Certified", color = TextWhite, fontSize = 13.sp, modifier = Modifier.weight(1f))
                 Switch(checked = petFriendly, onCheckedChange = { petFriendly = it })
             }
             Spacer(modifier = Modifier.height(12.dp))
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(text = "📏 Extra Legroom (≥ 36 inches)", color = TextWhite, fontSize = 13.sp)
+                Text(text = "📏 Extra Legroom (≥ 36 inches)", color = TextWhite, fontSize = 13.sp, modifier = Modifier.weight(1f))
                 Switch(checked = extraLegroom, onCheckedChange = { extraLegroom = it })
             }
         }
@@ -224,7 +244,7 @@ fun AccessibilityFilterScreen(onNavigate: (String) -> Unit) {
                     )
                     isSaving = false
                     if (res.isSuccess) {
-                        DialogController.showToast("Fleet filters synced with Supabase.")
+                        DialogController.showToast("Fleet filters synced!")
                         onNavigate("fare_matrix")
                     } else {
                         DialogController.showToast("Failed to sync filters: ${res.exceptionOrNull()?.message}")
@@ -245,6 +265,8 @@ fun PriceLockScreen(onNavigate: (String) -> Unit) {
         modifier = Modifier
             .fillMaxSize()
             .background(CanvasBlack)
+            .imePadding()
+            .verticalScroll(rememberScrollState())
             .padding(16.dp)
     ) {
         NeoHeader(title = "Price Lock Tariff Breakdown", subtitle = "Audited minor-unit billing", onBack = { onNavigate("fare_matrix") })
@@ -266,10 +288,26 @@ fun PriceLockScreen(onNavigate: (String) -> Unit) {
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(vertical = 4.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text(text = label, color = if (label.startsWith("Total")) TextWhite else TextMuted, fontSize = 13.sp, fontWeight = if (label.startsWith("Total")) FontWeight.Bold else FontWeight.Normal)
-                    Text(text = amt, color = if (label.startsWith("Total")) ElectricCyan else TextWhite, fontSize = 13.sp, fontWeight = if (label.startsWith("Total")) FontWeight.Bold else FontWeight.Normal)
+                    Text(
+                        text = label,
+                        color = if (label.startsWith("Total")) TextWhite else TextMuted,
+                        fontSize = 13.sp,
+                        fontWeight = if (label.startsWith("Total")) FontWeight.Bold else FontWeight.Normal,
+                        modifier = Modifier.weight(1f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = amt,
+                        color = if (label.startsWith("Total")) ElectricCyan else TextWhite,
+                        fontSize = 13.sp,
+                        fontWeight = if (label.startsWith("Total")) FontWeight.Bold else FontWeight.Normal,
+                        maxLines = 1,
+                        softWrap = false
+                    )
                 }
             }
         }
@@ -283,11 +321,10 @@ fun PriceLockScreen(onNavigate: (String) -> Unit) {
                     val res = RiderRepository.lockTariffPrice(24)
                     isLocking = false
                     if (res.isSuccess) {
-                        DialogController.showToast("Tariff ₹129.04 locked for 24h against surge pricing!")
+                        DialogController.showToast("Tariff locked for 24h against surge pricing!")
                         onNavigate("fare_matrix")
                     } else {
-                        DialogController.showToast("Price lock active for current route.")
-                        onNavigate("fare_matrix")
+                        DialogController.showToast("Could not lock tariff: ${res.exceptionOrNull()?.message ?: "Retry"}")
                     }
                 }
             },
@@ -307,6 +344,8 @@ fun PromoVouchersScreen(onNavigate: (String) -> Unit) {
         modifier = Modifier
             .fillMaxSize()
             .background(CanvasBlack)
+            .imePadding()
+            .verticalScroll(rememberScrollState())
             .padding(16.dp)
     ) {
         NeoHeader(title = "Promos & Coupons", subtitle = "Instant trip fare discounts", onBack = { onNavigate("fare_matrix") })
@@ -352,7 +391,6 @@ fun CorporateProfileScreen(onNavigate: (String) -> Unit) {
     val scope = rememberCoroutineScope()
     var isLoading by remember { mutableStateOf(false) }
 
-    // Registration / Edit Form State
     var companyName by remember { mutableStateOf("") }
     var companyGstin by remember { mutableStateOf("") }
     var billingEmail by remember { mutableStateOf("") }
@@ -385,8 +423,9 @@ fun CorporateProfileScreen(onNavigate: (String) -> Unit) {
         modifier = Modifier
             .fillMaxSize()
             .background(CanvasBlack)
-            .padding(16.dp)
+            .imePadding()
             .verticalScroll(rememberScrollState())
+            .padding(16.dp)
     ) {
         NeoHeader(
             title = "Corporate Billing Profile",
@@ -397,7 +436,6 @@ fun CorporateProfileScreen(onNavigate: (String) -> Unit) {
 
         if (corpAccount != null) {
             val acc = corpAccount!!
-            // Account Status Banner
             val (statusColor, statusBg, statusText) = when (acc.status) {
                 "APPROVED", "ACTIVE" -> Triple(EmeraldGreen, EmeraldGreen.copy(alpha = 0.15f), "ACTIVE & APPROVED")
                 "PENDING_APPROVAL" -> Triple(AmberGold, AmberGold.copy(alpha = 0.15f), "PENDING VERIFICATION")
@@ -409,12 +447,26 @@ fun CorporateProfileScreen(onNavigate: (String) -> Unit) {
             NeoCard {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Column {
-                        Text(text = acc.companyName, color = TextWhite, fontSize = 18.sp, fontWeight = FontWeight.Bold)
-                        Text(text = "GSTIN: ${acc.taxId}", color = ElectricCyan, fontSize = 12.sp, fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace)
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = acc.companyName,
+                            color = TextWhite,
+                            fontSize = 18.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = "GSTIN: ${acc.taxId}",
+                            color = ElectricCyan,
+                            fontSize = 12.sp,
+                            fontFamily = FontFamily.Monospace,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
                     }
                     Box(
                         modifier = Modifier
@@ -422,7 +474,14 @@ fun CorporateProfileScreen(onNavigate: (String) -> Unit) {
                             .border(1.dp, statusColor.copy(alpha = 0.5f), RoundedCornerShape(8.dp))
                             .padding(horizontal = 8.dp, vertical = 4.dp)
                     ) {
-                        Text(text = statusText, color = statusColor, fontSize = 10.sp, fontWeight = FontWeight.ExtraBold)
+                        Text(
+                            text = statusText,
+                            color = statusColor,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            maxLines = 1,
+                            softWrap = false
+                        )
                     }
                 }
 
@@ -447,19 +506,21 @@ fun CorporateProfileScreen(onNavigate: (String) -> Unit) {
                 HorizontalDivider(color = BorderSubtle)
                 Spacer(modifier = Modifier.height(16.dp))
 
-                // Financial & Credit Telemetry
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                    Column {
-                        Text("Credit Limit", color = TextMuted, fontSize = 11.sp)
-                        Text("₹${"%,.2f".format(acc.creditLimitRupees)}", color = TextWhite, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Credit Limit", color = TextMuted, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text("₹${"%,.0f".format(acc.creditLimitRupees)}", color = TextWhite, fontSize = 14.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
                     }
-                    Column {
-                        Text("Balance Due", color = TextMuted, fontSize = 11.sp)
-                        Text("₹${"%,.2f".format(acc.balanceDueRupees)}", color = if (acc.balanceDueRupees > 0) AmberGold else EmeraldGreen, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Balance Due", color = TextMuted, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text("₹${"%,.0f".format(acc.balanceDueRupees)}", color = if (acc.balanceDueRupees > 0) AmberGold else EmeraldGreen, fontSize = 14.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
                     }
-                    Column {
-                        Text("Monthly Limit", color = TextMuted, fontSize = 11.sp)
-                        Text("₹${"%,.2f".format(acc.monthlySpendingLimitRupees)}", color = TextWhite, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                    Column(modifier = Modifier.weight(1f), horizontalAlignment = Alignment.End) {
+                        Text("Monthly Limit", color = TextMuted, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text("₹${"%,.0f".format(acc.monthlySpendingLimitRupees)}", color = TextWhite, fontSize = 14.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
                     }
                 }
 
@@ -478,7 +539,7 @@ fun CorporateProfileScreen(onNavigate: (String) -> Unit) {
                 if (acc.status == "PENDING_APPROVAL") {
                     Spacer(modifier = Modifier.height(16.dp))
                     Text(
-                        text = "ℹ️ Your profile is pending verification by the mobility platform administration. Once approved, corporate rides will be enabled automatically during booking.",
+                        text = "ℹ️ Your profile is pending verification by the mobility platform administration.",
                         color = AmberGold,
                         fontSize = 11.sp
                     )
@@ -503,7 +564,6 @@ fun CorporateProfileScreen(onNavigate: (String) -> Unit) {
                 }
             }
         } else {
-            // New Registration Card
             NeoCard {
                 Text(text = "Link Corporate Account", color = TextWhite, fontSize = 16.sp, fontWeight = FontWeight.Bold)
                 Text(text = "Direct billing to your employer with statutory GST input tax credit", color = TextMuted, fontSize = 12.sp)
@@ -566,7 +626,7 @@ fun CorporateProfileScreen(onNavigate: (String) -> Unit) {
                             )
                             isLoading = false
                             if (res.isSuccess) {
-                                DialogController.showToast("Corporate profile registered successfully in Supabase!")
+                                DialogController.showToast("Corporate profile registered successfully!")
                                 onNavigate("map_home")
                             } else {
                                 DialogController.showToast("Registration failed: ${res.exceptionOrNull()?.message}")

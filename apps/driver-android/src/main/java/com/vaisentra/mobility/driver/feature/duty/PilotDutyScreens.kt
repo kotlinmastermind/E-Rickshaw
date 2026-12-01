@@ -31,9 +31,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.vaisentra.mobility.driver.BuildConfig
 import com.vaisentra.mobility.driver.components.*
 import com.vaisentra.mobility.driver.data.DriverNetworkClient
 import com.vaisentra.mobility.driver.data.DriverRepository
@@ -46,10 +49,6 @@ import java.io.File
 // Screen 10: Duty Dashboard -> Uses VasantraDriverHomeScreen
 @Composable
 fun DutyDashboardScreen(onNavigate: (String) -> Unit) {
-    LaunchedEffect(Unit) {
-        DriverRepository.fetchDriverProfile()
-        DriverRepository.fetchEarningsSummary()
-    }
     VasantraDriverHomeScreen(onNavigate = onNavigate)
 }
 
@@ -257,10 +256,11 @@ fun VehicleInspectionScreen(onNavigate: (String) -> Unit) {
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Column {
-                    Text(text = displayModel, color = PilotTextWhite, fontSize = 16.sp, fontWeight = FontWeight.Bold)
-                    Text(text = "Registration: $displayPlate", color = PilotTextMuted, fontSize = 12.sp)
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(text = displayModel, color = PilotTextWhite, fontSize = 16.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(text = "Registration: $displayPlate", color = PilotTextMuted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
+                Spacer(modifier = Modifier.width(8.dp))
                 CockpitBadge(
                     text = activeInspection?.inspectionStatus ?: "DRAFT",
                     backgroundColor = if (hasCriticalFailures) Color(0x33FF334B) else OnlineGlow,
@@ -367,9 +367,9 @@ fun VehicleInspectionScreen(onNavigate: (String) -> Unit) {
                             }
                         }
                         Spacer(modifier = Modifier.width(12.dp))
-                        Column {
-                            Text(text = catTitle, color = PilotTextWhite, fontSize = 13.sp, fontWeight = FontWeight.Bold)
-                            Text(text = catDesc, color = PilotTextDim, fontSize = 11.sp, maxLines = 1)
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(text = catTitle, color = PilotTextWhite, fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(text = catDesc, color = PilotTextDim, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             Spacer(modifier = Modifier.height(2.dp))
                             val (statusText, statusColor) = when (status) {
                                 "UPLOADED" -> Pair("✓ Uploaded to Supabase", PilotOnlineGreen)
@@ -665,8 +665,9 @@ fun VehicleRcStatusScreen(onNavigate: (String) -> Unit) {
                 )
                 specs.forEach { (k, v) ->
                     Row(modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp), horizontalArrangement = Arrangement.SpaceBetween) {
-                        Text(text = k, color = PilotTextMuted, fontSize = 12.sp)
-                        Text(text = v, color = PilotTextWhite, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        Text(text = k, color = PilotTextMuted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(0.45f))
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(text = v, color = PilotTextWhite, fontSize = 12.sp, fontWeight = FontWeight.Bold, textAlign = TextAlign.End, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(0.55f))
                     }
                 }
             } else {
@@ -767,7 +768,16 @@ fun ShiftStartScreen(onNavigate: (String) -> Unit) {
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text(text = lastClosingInfo ?: "", color = PilotElectricCyan, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                    Text(
+                        text = lastClosingInfo ?: "",
+                        color = PilotElectricCyan,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
                     CockpitBadge(text = "VERIFIED", backgroundColor = OnlineGlow, textColor = PilotOnlineGreen)
                 }
             }
@@ -791,7 +801,7 @@ fun ShiftStartScreen(onNavigate: (String) -> Unit) {
                         isSubmitting = false
                         if (res.isSuccess) {
                             DriverDialogController.showToast("Shift started! Opening odometer $odo km saved.")
-                            onNavigate("duty_dashboard")
+                            onNavigate("shift_started")
                         } else {
                             DriverDialogController.showToast("Start shift failed: ${res.exceptionOrNull()?.message}")
                         }
@@ -971,7 +981,15 @@ fun DriverPreferencesScreen(onNavigate: (String) -> Unit) {
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(text = "Auto-Accept Eco-Pool Feeder Rides", color = PilotTextWhite, fontSize = 13.sp)
+                Text(
+                    text = "Auto-Accept Eco-Pool Feeder Rides",
+                    color = PilotTextWhite,
+                    fontSize = 13.sp,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                Spacer(modifier = Modifier.width(8.dp))
                 Switch(
                     checked = autoAcceptPool,
                     onCheckedChange = { newValue ->
@@ -988,7 +1006,15 @@ fun DriverPreferencesScreen(onNavigate: (String) -> Unit) {
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(text = "Preferred Corridor: Anand Vihar / CP", color = PilotTextWhite, fontSize = 13.sp)
+                Text(
+                    text = "Preferred Corridor: Anand Vihar / CP",
+                    color = PilotTextWhite,
+                    fontSize = 13.sp,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                Spacer(modifier = Modifier.width(8.dp))
                 Switch(
                     checked = preferEastDelhi,
                     onCheckedChange = { newValue ->
@@ -1040,48 +1066,50 @@ fun DriverPreferencesScreen(onNavigate: (String) -> Unit) {
                 )
             }
 
-            Spacer(modifier = Modifier.height(14.dp))
+            if (BuildConfig.DEBUG) {
+                Spacer(modifier = Modifier.height(14.dp))
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Button(
-                    onClick = {
-                        DriverNetworkClient.switchServer(DriverNetworkClient.DEFAULT_RENDER_URL)
-                        currentServerUrl = DriverNetworkClient.baseUrl
-                        DriverDialogController.showToast("Switched to Render Backend")
-                    },
-                    modifier = Modifier.weight(1f),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = if (currentServerUrl.contains("render")) PilotElectricCyan else CockpitSurface
-                    ),
-                    shape = RoundedCornerShape(8.dp)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Text(
-                        text = "Cloud (Render)",
-                        fontSize = 11.sp,
-                        color = if (currentServerUrl.contains("render")) Color.Black else PilotTextWhite
-                    )
-                }
+                    Button(
+                        onClick = {
+                            DriverNetworkClient.switchServer(DriverNetworkClient.DEFAULT_RENDER_URL)
+                            currentServerUrl = DriverNetworkClient.baseUrl
+                            DriverDialogController.showToast("Switched to Render Backend")
+                        },
+                        modifier = Modifier.weight(1f),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = if (currentServerUrl.contains("render") || currentServerUrl.contains("vaisentratechnologies")) PilotElectricCyan else CockpitSurface
+                        ),
+                        shape = RoundedCornerShape(8.dp)
+                    ) {
+                        Text(
+                            text = "Cloud (Render)",
+                            fontSize = 11.sp,
+                            color = if (currentServerUrl.contains("render") || currentServerUrl.contains("vaisentratechnologies")) Color.Black else PilotTextWhite
+                        )
+                    }
 
-                Button(
-                    onClick = {
-                        DriverNetworkClient.switchServer(DriverNetworkClient.LOCAL_EMULATOR_URL)
-                        currentServerUrl = DriverNetworkClient.baseUrl
-                        DriverDialogController.showToast("Switched to Local (10.0.2.2:8000)")
-                    },
-                    modifier = Modifier.weight(1f),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = if (currentServerUrl.contains("10.0.2.2")) PilotElectricCyan else CockpitSurface
-                    ),
-                    shape = RoundedCornerShape(8.dp)
-                ) {
-                    Text(
-                        text = "Localhost",
-                        fontSize = 11.sp,
-                        color = if (currentServerUrl.contains("10.0.2.2")) Color.Black else PilotTextWhite
-                    )
+                    Button(
+                        onClick = {
+                            DriverNetworkClient.switchServer(DriverNetworkClient.LOCAL_EMULATOR_URL)
+                            currentServerUrl = DriverNetworkClient.baseUrl
+                            DriverDialogController.showToast("Switched to Local (10.0.2.2:8000)")
+                        },
+                        modifier = Modifier.weight(1f),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = if (currentServerUrl.contains("10.0.2.2")) PilotElectricCyan else CockpitSurface
+                        ),
+                        shape = RoundedCornerShape(8.dp)
+                    ) {
+                        Text(
+                            text = "Localhost",
+                            fontSize = 11.sp,
+                            color = if (currentServerUrl.contains("10.0.2.2")) Color.Black else PilotTextWhite
+                        )
+                    }
                 }
             }
 

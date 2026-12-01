@@ -15,6 +15,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.vaisentra.mobility.driver.components.*
@@ -67,10 +68,11 @@ fun PoolManifestScreen(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Column {
-                            Text("TOTAL POOL FARE EARNING", color = CockpitTextMuted, fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                            Text("₹${"%.2f".format(totalPoolEarningsRupees)} / trip", color = EmeraldPrimary, fontSize = 24.sp, fontWeight = FontWeight.ExtraBold)
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("TOTAL POOL FARE EARNING", color = CockpitTextMuted, fontSize = 11.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text("₹${"%.2f".format(totalPoolEarningsRupees)} / trip", color = EmeraldPrimary, fontSize = 24.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
+                        Spacer(Modifier.width(8.dp))
                         CockpitBadge("$occupiedSeats / $maxSeats SEATS OCCUPIED", ElectricCyan)
                     }
                 }
@@ -87,7 +89,10 @@ fun PoolManifestScreen(
                     }
                 }
             } else {
-                items(manifest) { entry ->
+                items(
+                    items = manifest,
+                    key = { entry -> entry.bookingId ?: entry.rideId ?: entry.hashCode().toString() }
+                ) { entry ->
                     val fareRupees = (entry.driverEarningsCents ?: entry.allocatedFareCents ?: 0L) / 100.0
                     val isBoarded = entry.bookingStatus in listOf("IN_TRANSIT", "ACTIVE_BOARDING", "COMPLETED")
                     CockpitCard {
@@ -97,9 +102,10 @@ fun PoolManifestScreen(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
-                                Text("Booking ${entry.bookingId?.take(8) ?: "-"}", color = CockpitTextMuted, fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                                Text("${entry.seatsReserved} Seat(s) Reserved", color = CockpitTextPrimary, fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                                Text("Booking ${entry.bookingId?.take(8) ?: "-"}", color = CockpitTextMuted, fontSize = 11.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text("${entry.seatsReserved} Seat(s) Reserved", color = CockpitTextPrimary, fontWeight = FontWeight.Bold, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }
+                            Spacer(Modifier.width(8.dp))
                             Column(horizontalAlignment = Alignment.End) {
                                 Text("₹${"%.2f".format(fareRupees)}", color = EmeraldPrimary, fontWeight = FontWeight.Bold, fontSize = 14.sp)
                                 Spacer(Modifier.height(4.dp))
@@ -155,7 +161,10 @@ fun CorridorWaypointsScreen(
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             if (poolStops.isNotEmpty()) {
-                items(poolStops) { step ->
+                items(
+                    items = poolStops,
+                    key = { step -> step.stopId.ifBlank { "${step.bookingId}_${step.sequenceOrder}" } }
+                ) { step ->
                     val done = step.status in listOf("COMPLETED", "ARRIVED", "DEPARTED")
                     CockpitCard(glow = !done) {
                         Row(
@@ -174,21 +183,25 @@ fun CorridorWaypointsScreen(
                                     Text("${step.sequenceOrder}", color = Color.Black, fontWeight = FontWeight.Bold, fontSize = 13.sp)
                                 }
                                 Spacer(Modifier.width(12.dp))
-                                Column {
+                                Column(modifier = Modifier.weight(1f)) {
                                     CockpitBadge(step.stopType, if (step.stopType == "PICKUP") ElectricCyan else AmberWarning)
                                     Spacer(Modifier.height(2.dp))
-                                    Text(step.address, color = CockpitTextPrimary, fontWeight = FontWeight.Bold, fontSize = 13.sp)
-                                    Text("Status: ${step.status}", color = CockpitTextSecondary, fontSize = 11.sp)
+                                    Text(step.address, color = CockpitTextPrimary, fontWeight = FontWeight.Bold, fontSize = 13.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                    Text("Status: ${step.status}", color = CockpitTextSecondary, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 }
                             }
                             if (done) {
+                                Spacer(Modifier.width(8.dp))
                                 Icon(Icons.Default.Check, contentDescription = null, tint = EmeraldPrimary)
                             }
                         }
                     }
                 }
             } else if (rideStops.isNotEmpty()) {
-                items(rideStops) { stop ->
+                items(
+                    items = rideStops,
+                    key = { stop -> stop.id.ifBlank { "${stop.sequenceOrder}_${stop.address}" } }
+                ) { stop ->
                     val done = stop.status in listOf("COMPLETED", "ARRIVED", "DEPARTED")
                     CockpitCard(glow = !done) {
                         Row(
@@ -207,16 +220,18 @@ fun CorridorWaypointsScreen(
                                     Text("${stop.sequenceOrder}", color = Color.Black, fontWeight = FontWeight.Bold, fontSize = 13.sp)
                                 }
                                 Spacer(Modifier.width(12.dp))
-                                Column {
-                                    Text(stop.address, color = CockpitTextPrimary, fontWeight = FontWeight.Bold, fontSize = 13.sp)
-                                    Text("Status: ${stop.status}", color = CockpitTextSecondary, fontSize = 11.sp)
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(stop.address, color = CockpitTextPrimary, fontWeight = FontWeight.Bold, fontSize = 13.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                    Text("Status: ${stop.status}", color = CockpitTextSecondary, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 }
                             }
+                            Spacer(Modifier.width(8.dp))
                             if (done) {
                                 Icon(Icons.Default.Check, contentDescription = null, tint = EmeraldPrimary)
                             } else {
                                 CockpitButton(
                                     text = "Arrived",
+                                    fillWidth = false,
                                     onClick = {
                                         scope.launch {
                                             val res = DriverRepository.markRideStopArrived(rideId, stop.id)

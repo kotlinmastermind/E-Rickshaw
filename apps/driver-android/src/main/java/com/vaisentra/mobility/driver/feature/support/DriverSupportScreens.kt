@@ -14,6 +14,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -59,7 +60,10 @@ fun AcademyTrainingScreen(
                 modifier = Modifier.fillMaxSize().padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                items(modules) { module ->
+                items(
+                    items = modules,
+                    key = { module -> module.moduleId.ifBlank { module.moduleCode.ifBlank { module.title } } }
+                ) { module ->
                     val isDone = module.isCompleted || module.assessmentPassed
                     val statusText = if (isDone) "Completed" else "${module.durationMinutes} min Module"
                     val tint = if (isDone) EmeraldPrimary else ElectricCyan
@@ -70,8 +74,8 @@ fun AcademyTrainingScreen(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
-                                Text(module.title, color = CockpitTextPrimary, fontWeight = FontWeight.Bold, fontSize = 14.sp)
-                                Text(module.description, color = CockpitTextSecondary, fontSize = 12.sp)
+                                Text(module.title, color = CockpitTextPrimary, fontWeight = FontWeight.Bold, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(module.description, color = CockpitTextSecondary, fontSize = 12.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
                             }
                             CockpitBadge(statusText, tint)
                         }
@@ -203,7 +207,10 @@ fun FoundItemScreen(
                     }
                 }
             } else {
-                items(foundItems) { itemReport ->
+                items(
+                    items = foundItems,
+                    key = { item -> item.id.ifBlank { item.ticketNumber.ifBlank { "${item.createdAt}_${item.description}" } } }
+                ) { itemReport ->
                     val isResolved = itemReport.status.uppercase() == "RESOLVED"
                     val badgeColor = if (isResolved) PilotOnlineGreen else PilotAmber
 
@@ -217,8 +224,12 @@ fun FoundItemScreen(
                                 text = itemReport.ticketNumber.ifBlank { "INC-LOST-ITEM" },
                                 color = CockpitTextPrimary,
                                 fontWeight = FontWeight.Bold,
-                                fontSize = 13.sp
+                                fontSize = 13.sp,
+                                modifier = Modifier.weight(1f),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
+                            Spacer(Modifier.width(8.dp))
                             CockpitBadge(
                                 text = itemReport.status,
                                 backgroundColor = badgeColor.copy(alpha = 0.2f),
@@ -359,7 +370,10 @@ fun DriverHelpdeskScreen(
                 item {
                     Text("MY LOCALITY REQUESTS", color = CockpitTextMuted, fontSize = 11.sp, fontWeight = FontWeight.Bold)
                 }
-                items(serviceAreaRequests) { request ->
+                items(
+                    items = serviceAreaRequests,
+                    key = { req -> req.requestId.ifBlank { "${req.localityName}_${req.createdAt}" } }
+                ) { request ->
                     CockpitCard(cornerRadius = 12.dp) {
                         Text("${request.localityName}, ${request.districtName}, ${request.stateName}", color = PilotTextWhite, fontWeight = FontWeight.Bold)
                         Spacer(Modifier.height(4.dp))
@@ -453,7 +467,10 @@ fun DriverHelpdeskScreen(
                     }
                 }
             } else {
-                items(tickets) { ticket ->
+                items(
+                    items = tickets,
+                    key = { ticket -> ticket.ticketId.ifBlank { "${ticket.subject}_${ticket.createdAt}" } }
+                ) { ticket ->
                     val isResolved = ticket.status.equals("RESOLVED", ignoreCase = true) ||
                         ticket.status.equals("CLOSED", ignoreCase = true)
                     val statusColor = if (isResolved) PilotOnlineGreen else PilotAmber
@@ -552,7 +569,10 @@ fun NotificationsCenterScreen(
                 modifier = Modifier.fillMaxSize().padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                items(notifications) { notif ->
+                items(
+                    items = notifications,
+                    key = { notif -> notif.id.ifBlank { "${notif.eventType}_${notif.createdAt}_${notif.title}" } }
+                ) { notif ->
                     val tint = if (notif.isRead) CockpitTextMuted else EmeraldPrimary
                     CockpitCard(
                         glow = !notif.isRead,
@@ -575,7 +595,16 @@ fun NotificationsCenterScreen(
                             Spacer(Modifier.width(12.dp))
                             Column(modifier = Modifier.weight(1f)) {
                                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                                    Text(notif.title, color = CockpitTextPrimary, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                                    Text(
+                                        text = notif.title,
+                                        color = CockpitTextPrimary,
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 14.sp,
+                                        modifier = Modifier.weight(1f),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Spacer(Modifier.width(8.dp))
                                     Text(notif.createdAt?.take(10) ?: "", color = CockpitTextMuted, fontSize = 11.sp)
                                 }
                                 Spacer(Modifier.height(4.dp))

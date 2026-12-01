@@ -2,9 +2,33 @@ package com.vaisentra.mobility.rider.data
 
 import com.google.gson.annotations.SerializedName
 
+fun normalizeIndianPhone(raw: String): String {
+    val trimmed = raw.trim()
+    if (trimmed.isEmpty()) return ""
+    val hasLeadingPlus = trimmed.startsWith("+")
+    val digits = trimmed.filter { it.isDigit() }
+    if (digits.isEmpty()) return ""
+    return when {
+        hasLeadingPlus && digits.length == 10 -> "+91$digits"
+        hasLeadingPlus -> "+$digits"
+        digits.length == 10 -> "+91$digits"
+        digits.length == 11 && digits.startsWith("0") -> "+91${digits.substring(1)}"
+        digits.length == 12 && digits.startsWith("91") -> "+$digits"
+        else -> "+$digits"
+    }
+}
+
 // --- Authentication & User Profile (Supabase: users, customer_profiles) ---
 data class OtpSendRequest(
     @SerializedName("phone_number") val phoneNumber: String
+)
+
+data class OtpResponse(
+    @SerializedName("message") val message: String? = null,
+    @SerializedName("phone_masked") val phoneMasked: String? = null,
+    @SerializedName("resend_cooldown_seconds") val resendCooldownSeconds: Int? = null,
+    val retryAfterSeconds: Int? = null,
+    val cooldownActive: Boolean = false
 )
 
 data class OtpVerifyRequest(
@@ -19,8 +43,9 @@ data class OtpVerifyRequest(
 )
 
 data class LoginRequest(
-    @SerializedName("phone_number") val phoneNumber: String,
-    @SerializedName("password") val password: String? = null
+    @SerializedName("identifier") val phoneNumber: String,
+    @SerializedName("password") val password: String? = null,
+    @SerializedName("login_type") val loginType: String = "PASSWORD"
 )
 
 data class RegisterCustomerRequest(
@@ -33,7 +58,8 @@ data class TokenResponse(
     @SerializedName("refresh_token") val refreshToken: String? = null,
     @SerializedName("token_type") val tokenType: String = "bearer",
     @SerializedName("user_id") val userId: String? = null,
-    @SerializedName("is_new_user") val isNewUser: Boolean? = null
+    @SerializedName("is_new_user") val isNewUser: Boolean? = null,
+    @SerializedName("user") val user: UserMeResponse? = null
 )
 
 data class UserProfileDto(

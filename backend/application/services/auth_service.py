@@ -498,6 +498,8 @@ class AuthService:
             raise HTTPException(status_code=400, detail=str(err))
 
         # Normalize phone via canonical E.164 normalizer
+        if phone_raw and any(ch.isalpha() for ch in phone_raw):
+            raise HTTPException(status_code=400, detail="A valid mobile phone number is required.")
         phone = normalize_e164_phone(phone_raw) if phone_raw else ""
         if phone_raw and (not phone or not re.match(r"^\+[1-9]\d{7,14}$", phone)):
             raise HTTPException(status_code=400, detail="A valid mobile phone number is required.")

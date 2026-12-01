@@ -22,6 +22,8 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -54,8 +56,9 @@ fun ReferEarnScreen(onNavigate: (String) -> Unit) {
         modifier = Modifier
             .fillMaxSize()
             .background(CanvasBlack)
-            .padding(16.dp)
-            .verticalScroll(rememberScrollState()),
+            .imePadding()
+            .verticalScroll(rememberScrollState())
+            .padding(16.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
         NeoHeader(title = "Refer & Earn Electric Cash", subtitle = "Give ₹100, Get ₹100", onBack = { onNavigate("map_home") })
@@ -70,16 +73,34 @@ fun ReferEarnScreen(onNavigate: (String) -> Unit) {
         ) { Text(text = "🎁", fontSize = 48.sp) }
         Spacer(modifier = Modifier.height(16.dp))
 
-        Text(text = "Earn ₹100 for Every Friend", color = TextWhite, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+        Text(text = "Earn ₹100 for Every Friend", color = TextWhite, fontSize = 20.sp, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center)
         Spacer(modifier = Modifier.height(6.dp))
-        Text(text = "When your contact takes their first green EV trip on RiderGo, both of you earn ₹100 wallet credit.", color = TextMuted, fontSize = 13.sp, modifier = Modifier.padding(horizontal = 16.dp))
+        Text(
+            text = "When your contact takes their first green EV trip on RiderGo, both of you earn ₹100 wallet credit.",
+            color = TextMuted,
+            fontSize = 13.sp,
+            textAlign = TextAlign.Center,
+            modifier = Modifier.padding(horizontal = 16.dp)
+        )
         Spacer(modifier = Modifier.height(20.dp))
 
         NeoCard(borderColor = EmeraldGreen) {
             Text(text = "Your Exclusive Referral Code:", color = TextMuted, fontSize = 12.sp)
             Spacer(modifier = Modifier.height(6.dp))
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                Text(text = loyalty.referralCode, color = EmeraldGreen, fontSize = 24.sp, fontWeight = FontWeight.ExtraBold)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = loyalty.referralCode,
+                    color = EmeraldGreen,
+                    fontSize = 24.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    modifier = Modifier.weight(1f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
                 NeoBadge(text = "COPY CODE", backgroundColor = EmeraldGlow, textColor = EmeraldGreen)
             }
         }
@@ -103,15 +124,28 @@ fun GreenClubLoyaltyScreen(onNavigate: (String) -> Unit) {
         modifier = Modifier
             .fillMaxSize()
             .background(CanvasBlack)
-            .padding(16.dp)
+            .imePadding()
             .verticalScroll(rememberScrollState())
+            .padding(16.dp)
     ) {
         NeoHeader(title = "Green Club Loyalty", subtitle = "Zero-Emission Commuter Impact", onBack = { onNavigate("map_home") })
         Spacer(modifier = Modifier.height(16.dp))
 
         NeoCard(borderColor = AmberGold) {
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                Text(text = loyalty.tierName, color = AmberGold, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = loyalty.tierName,
+                    color = AmberGold,
+                    fontSize = 18.sp,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.weight(1f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
                 NeoBadge(text = "GOLD COMMUTER", backgroundColor = AmberGold.copy(alpha = 0.2f), textColor = AmberGold)
             }
             Spacer(modifier = Modifier.height(12.dp))
@@ -130,9 +164,27 @@ fun GreenClubLoyaltyScreen(onNavigate: (String) -> Unit) {
                 "✓ Free airport flight delay protection" to "Included"
             )
             perks.forEach { (p, st) ->
-                Row(modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp), horizontalArrangement = Arrangement.SpaceBetween) {
-                    Text(text = p, color = TextMuted, fontSize = 12.sp)
-                    Text(text = st, color = TextWhite, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = p,
+                        color = TextMuted,
+                        fontSize = 12.sp,
+                        modifier = Modifier.weight(1f),
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = st,
+                        color = TextWhite,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        softWrap = false
+                    )
                 }
             }
         }
@@ -156,25 +208,47 @@ fun NotificationInboxScreen(onNavigate: (String) -> Unit) {
         modifier = Modifier
             .fillMaxSize()
             .background(CanvasBlack)
+            .imePadding()
             .padding(16.dp)
     ) {
         NeoHeader(title = "Notification Inbox", subtitle = "Transactional receipts & fleet advisories", onBack = { onNavigate("map_home") })
         Spacer(modifier = Modifier.height(12.dp))
 
-        LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        LazyColumn(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
             if (liveAlerts.isNotEmpty()) {
-                items(liveAlerts) { alert ->
+                items(liveAlerts, key = { it.id }) { alert ->
                     NeoCard(cornerRadius = 14.dp) {
-                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                            Text(text = alert.title, color = TextWhite, fontSize = 13.sp, fontWeight = FontWeight.Bold)
-                            Text(text = alert.createdAt.take(10), color = TextDim, fontSize = 10.sp)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = alert.title,
+                                color = TextWhite,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.weight(1f),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = alert.createdAt.take(10),
+                                color = TextDim,
+                                fontSize = 10.sp,
+                                maxLines = 1,
+                                softWrap = false
+                            )
                         }
                         Spacer(modifier = Modifier.height(4.dp))
                         Text(text = alert.body, color = TextMuted, fontSize = 12.sp)
                     }
                 }
             } else {
-                item {
+                item(key = "empty_notifications") {
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -186,7 +260,7 @@ fun NotificationInboxScreen(onNavigate: (String) -> Unit) {
                             Spacer(modifier = Modifier.height(12.dp))
                             Text(text = "No Notifications", color = TextWhite, fontSize = 16.sp, fontWeight = FontWeight.Bold)
                             Spacer(modifier = Modifier.height(6.dp))
-                            Text(text = "You are all caught up! Trip updates & receipts will appear here.", color = TextMuted, fontSize = 13.sp)
+                            Text(text = "You are all caught up! Trip updates & receipts will appear here.", color = TextMuted, fontSize = 13.sp, textAlign = TextAlign.Center)
                         }
                     }
                 }
@@ -208,6 +282,7 @@ fun SavedPlacesScreen(onNavigate: (String) -> Unit) {
         modifier = Modifier
             .fillMaxSize()
             .background(CanvasBlack)
+            .imePadding()
             .padding(16.dp)
     ) {
         NeoHeader(title = "Saved Places & Pins", subtitle = "1-Tap Booking Shortcuts in Supabase", onBack = { onNavigate("map_home") })
@@ -218,7 +293,7 @@ fun SavedPlacesScreen(onNavigate: (String) -> Unit) {
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             if (places.isNotEmpty()) {
-                items(places) { p ->
+                items(places, key = { it.id }) { p ->
                     NeoCard(cornerRadius = 14.dp) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Text(
@@ -232,14 +307,14 @@ fun SavedPlacesScreen(onNavigate: (String) -> Unit) {
                             )
                             Spacer(modifier = Modifier.width(12.dp))
                             Column(modifier = Modifier.weight(1f)) {
-                                Text(text = p.name, color = TextWhite, fontSize = 14.sp, fontWeight = FontWeight.Bold)
-                                Text(text = p.address, color = TextMuted, fontSize = 11.sp, maxLines = 1)
+                                Text(text = p.name, color = TextWhite, fontSize = 14.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(text = p.address, color = TextMuted, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }
                         }
                     }
                 }
             } else {
-                item {
+                item(key = "empty_saved_places") {
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -251,7 +326,7 @@ fun SavedPlacesScreen(onNavigate: (String) -> Unit) {
                             Spacer(modifier = Modifier.height(12.dp))
                             Text(text = "No Saved Places Yet", color = TextWhite, fontSize = 16.sp, fontWeight = FontWeight.Bold)
                             Spacer(modifier = Modifier.height(6.dp))
-                            Text(text = "Save frequent destinations like Home or Work for fast bookings.", color = TextMuted, fontSize = 13.sp)
+                            Text(text = "Save frequent destinations like Home or Work for fast bookings.", color = TextMuted, fontSize = 13.sp, textAlign = TextAlign.Center)
                         }
                     }
                 }
@@ -340,8 +415,9 @@ fun AccountSettingsHubScreen(onNavigate: (String) -> Unit) {
         modifier = Modifier
             .fillMaxSize()
             .background(CanvasBlack)
-            .padding(16.dp)
+            .imePadding()
             .verticalScroll(rememberScrollState())
+            .padding(16.dp)
     ) {
         NeoHeader(
             title = "Account & Privacy Hub",
@@ -444,20 +520,25 @@ fun AccountSettingsHubScreen(onNavigate: (String) -> Unit) {
         NeoCard {
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
                     text = "🚨 Emergency Contacts (SOS)",
                     color = TextWhite,
                     fontSize = 14.sp,
-                    fontWeight = FontWeight.Bold
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.weight(1f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
                 Text(
                     text = "+ Manage",
                     color = ElectricCyan,
                     fontSize = 12.sp,
                     fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    softWrap = false,
                     modifier = Modifier.clickable { onNavigate("emergency_contacts") }
                 )
             }
@@ -478,24 +559,28 @@ fun AccountSettingsHubScreen(onNavigate: (String) -> Unit) {
                             .clip(RoundedCornerShape(10.dp))
                             .background(SurfaceDark)
                             .padding(horizontal = 12.dp, vertical = 8.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Column {
+                        Column(modifier = Modifier.weight(1f)) {
                             Text(
                                 text = contact.name,
                                 color = TextWhite,
                                 fontSize = 13.sp,
-                                fontWeight = FontWeight.SemiBold
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                             Text(
-                                text = contact.phoneNumber, // Fixed: phone -> phoneNumber
+                                text = contact.phoneNumber,
                                 color = TextMuted,
-                                fontSize = 11.sp
+                                fontSize = 11.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
                         NeoBadge(
-                            text = contact.relationship.uppercase(), // Fixed: relation -> relationship
+                            text = contact.relationship.uppercase(),
                             backgroundColor = CrimsonRed.copy(alpha = 0.15f),
                             textColor = CrimsonRed
                         )
@@ -529,10 +614,17 @@ fun AccountSettingsHubScreen(onNavigate: (String) -> Unit) {
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(vertical = 6.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text(text = item, color = TextMuted, fontSize = 12.sp)
+                    Text(
+                        text = item,
+                        color = TextMuted,
+                        fontSize = 12.sp,
+                        modifier = Modifier.weight(1f),
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
                     NeoBadge(
                         text = value,
                         backgroundColor = SurfaceDark,
@@ -714,10 +806,11 @@ fun AccountSettingsHubScreen(onNavigate: (String) -> Unit) {
                 modifier = Modifier
                     .fillMaxWidth()
                     .clickable { onNavigate("gift_cards_hub") },
-                horizontalArrangement = Arrangement.SpaceBetween,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Row(
+                    modifier = Modifier.weight(1f),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
@@ -734,17 +827,21 @@ fun AccountSettingsHubScreen(onNavigate: (String) -> Unit) {
                     ) {
                         Text(text = "🎁", fontSize = 20.sp)
                     }
-                    Column {
+                    Column(modifier = Modifier.weight(1f)) {
                         Text(
                             text = "Gift Cards & Commuter Vouchers",
                             color = TextWhite,
                             fontSize = 14.sp,
-                            fontWeight = FontWeight.Bold
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                         Text(
                             text = "Buy instant gifts or redeem voucher balance",
                             color = TextMuted,
-                            fontSize = 11.sp
+                            fontSize = 11.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                 }
@@ -752,7 +849,9 @@ fun AccountSettingsHubScreen(onNavigate: (String) -> Unit) {
                     text = "Manage →",
                     color = AmberGold,
                     fontSize = 12.sp,
-                    fontWeight = FontWeight.Bold
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    softWrap = false
                 )
             }
         }
@@ -772,8 +871,7 @@ fun AccountSettingsHubScreen(onNavigate: (String) -> Unit) {
             textColor = CrimsonRed
         )
 
-        // Bottom Navigation Bar se overlap bachane ke liye extra space
-        Spacer(modifier = Modifier.height(80.dp))
+        Spacer(modifier = Modifier.height(16.dp))
     }
 }
 
@@ -816,15 +914,24 @@ private fun ProfileDetailRow(label: String, value: String) {
         modifier = Modifier
             .fillMaxWidth()
             .padding(vertical = 6.dp),
-        horizontalArrangement = Arrangement.SpaceBetween,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Text(text = label, color = TextMuted, fontSize = 12.sp)
+        Text(
+            text = label,
+            color = TextMuted,
+            fontSize = 12.sp,
+            modifier = Modifier.weight(1f),
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
         Text(
             text = value,
             color = TextWhite,
             fontSize = 13.sp,
-            fontWeight = FontWeight.SemiBold
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
         )
     }
 }

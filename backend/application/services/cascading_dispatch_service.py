@@ -18,12 +18,13 @@ from datetime import datetime, timezone, timedelta
 from typing import Optional, Dict, Any, List
 
 from fastapi import HTTPException, status
-from sqlalchemy import select, or_
+from sqlalchemy import select, or_, func, and_
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.domain.models import (
     Ride, RideAssignment, DriverProfile, DriverAvailability,
-    DriverLocation, VehicleCategory, RideStatusEvent, DriverVehicleAssignment, Vehicle
+    DriverLocation, VehicleCategory, RideStatusEvent, DriverVehicleAssignment, Vehicle,
+    DriverDispatchPreferences as DriverDispatchPreferencesModel,
 )
 from backend.infrastructure.cache.redis_client import redis_client
 from backend.api.routes.ws import ws_manager
@@ -150,15 +151,21 @@ class CascadingDispatchService:
             "actor": "DRIVER"
         })
 
-        # Set Redis cooldown (60s)
-        await self.place_driver_on_cooldown(driver.id, ride_id, COOLDOWN_TTL_SECONDS)
-        # Clear offer safety key & active-offer index
-        await self.clear_offer_safety_key(ride_id, driver.id)
+        # Set Redis cooldown (60s), clear offer safety key & active-offer index in one batch
+        offer_keys = list(dict.fromkeys([
+            f"dispatch:offer:{ride_id}:{driver.id}",
+            f"driver:active_offer:{driver.id}",
+            f"driver:active_offer:{driver_user_id}",
+            f"driver:active_offer:{driver.user_id}",
+        ]))
         try:
-            await redis_client.delete(f"driver:active_offer:{driver.id}")
-            await redis_client.delete(f"driver:active_offer:{driver_user_id}")
+            async with redis_client.pipeline() as pipe:
+                pipe.set(f"cooldown:{driver.id}:{ride_id}", "1", ex=COOLDOWN_TTL_SECONDS)
+                pipe.delete(*offer_keys)
+                await pipe.execute()
         except Exception:
-            pass
+            await self.place_driver_on_cooldown(driver.id, ride_id, COOLDOWN_TTL_SECONDS)
+            await self.clear_offer_safety_key(ride_id, driver.id)
 
         await self.db.commit()
 
@@ -276,6 +283,98 @@ class CascadingDispatchService:
         from backend.application.services.commission_service import CommissionService
         commission_estimate = await CommissionService.estimate_for_ride(self.db, ride)
 
+        # Batch-load all candidate metadata once before iterating radius tiers (PERF-010)
+        candidate_driver_ids = [
+            d.id for d, _ in available_drivers if d.id not in prior_driver_ids
+        ]
+        cooldown_driver_ids: set[str] = set()
+        if candidate_driver_ids:
+            try:
+                async with redis_client.pipeline() as pipe:
+                    for d_id in candidate_driver_ids:
+                        pipe.exists(f"cooldown:{d_id}:{ride_id}")
+                    cooldown_flags = await pipe.execute()
+                cooldown_driver_ids = {
+                    d_id for d_id, flag in zip(candidate_driver_ids, cooldown_flags) if flag
+                }
+            except Exception:
+                for d_id in candidate_driver_ids:
+                    if await self.is_driver_on_cooldown(d_id, ride_id):
+                        cooldown_driver_ids.add(d_id)
+
+        eligible_driver_ids = [
+            d_id for d_id in candidate_driver_ids if d_id not in cooldown_driver_ids
+        ]
+
+        matching_vehicles_by_driver: Dict[str, Vehicle] = {}
+        prefs_by_driver: Dict[str, DriverDispatchPreferences] = {}
+        latest_locs_by_driver: Dict[str, DriverLocation] = {}
+
+        ride_category = (
+            await self.db.execute(
+                select(VehicleCategory).where(VehicleCategory.id == ride.vehicle_category_id)
+            )
+        ).scalar_one_or_none()
+        ride_category_code = ride_category.code if ride_category else None
+        ride_category_name = ride_category.name if ride_category else "Vehicle category"
+
+        if eligible_driver_ids:
+            veh_rows = (
+                await self.db.execute(
+                    select(DriverVehicleAssignment.driver_id, Vehicle)
+                    .join(Vehicle, DriverVehicleAssignment.vehicle_id == Vehicle.id)
+                    .where(
+                        DriverVehicleAssignment.driver_id.in_(eligible_driver_ids),
+                        DriverVehicleAssignment.is_active.is_(True),
+                        Vehicle.is_active.is_(True),
+                        Vehicle.category_id == ride.vehicle_category_id,
+                    )
+                )
+            ).all()
+            for d_id, veh in veh_rows:
+                matching_vehicles_by_driver.setdefault(d_id, veh)
+
+            pref_rows = (
+                await self.db.execute(
+                    select(DriverDispatchPreferencesModel).where(
+                        DriverDispatchPreferencesModel.driver_id.in_(eligible_driver_ids)
+                    )
+                )
+            ).scalars().all()
+            for p in pref_rows:
+                if p.driver_id:
+                    prefs_by_driver[p.driver_id] = DriverDispatchPreferences(
+                        driver_id=p.driver_id,
+                        minimum_fare_cents=int(p.minimum_fare_cents or 0),
+                        maximum_pickup_distance_km=float(p.maximum_pickup_distance_km or 25.0),
+                        vehicle_categories_json=p.vehicle_categories_json,
+                    )
+
+            latest_loc_sq = (
+                select(
+                    DriverLocation.driver_id,
+                    func.max(DriverLocation.recorded_at).label("max_recorded_at"),
+                )
+                .where(DriverLocation.driver_id.in_(eligible_driver_ids))
+                .group_by(DriverLocation.driver_id)
+                .subquery()
+            )
+            loc_rows = (
+                await self.db.execute(
+                    select(DriverLocation)
+                    .join(
+                        latest_loc_sq,
+                        and_(
+                            DriverLocation.driver_id == latest_loc_sq.c.driver_id,
+                            DriverLocation.recorded_at == latest_loc_sq.c.max_recorded_at,
+                        ),
+                    )
+                    .order_by(DriverLocation.id.desc())
+                )
+            ).scalars().all()
+            for loc in loc_rows:
+                latest_locs_by_driver.setdefault(loc.driver_id, loc)
+
         # Progressive radius expansion
         radii_to_check = [r for r in RADIUS_TIERS if r >= current_radius_km]
         if not radii_to_check:
@@ -284,42 +383,28 @@ class CascadingDispatchService:
         for search_radius in radii_to_check:
             ranked_candidates = []
             for candidate_driver, candidate_avail in available_drivers:
-                # 1. Exclude prior assignees
-                if candidate_driver.id in prior_driver_ids:
+                # 1. Exclude prior assignees & cooldown drivers
+                if candidate_driver.id in prior_driver_ids or candidate_driver.id in cooldown_driver_ids:
                     continue
 
-                # 2. Exclude drivers currently on cooldown for this ride
-                if await self.is_driver_on_cooldown(candidate_driver.id, ride_id):
+                # 2. Require an active vehicle matching the ride category.
+                if candidate_driver.id not in matching_vehicles_by_driver:
                     continue
 
-                # 3. Require an active vehicle matching the ride category.
-                matching_vehicle = (await self.db.execute(
-                    select(Vehicle)
-                    .join(DriverVehicleAssignment, DriverVehicleAssignment.vehicle_id == Vehicle.id)
-                    .where(
-                        DriverVehicleAssignment.driver_id == candidate_driver.id,
-                        DriverVehicleAssignment.is_active.is_(True),
-                        Vehicle.is_active.is_(True),
-                        Vehicle.category_id == ride.vehicle_category_id,
-                    )
-                )).scalars().first()
-                if not matching_vehicle:
-                    continue
-
-                # 4. Check driver preferences
-                pref = await self._driver_preferences(candidate_driver.id)
+                # 3. Check driver preferences
+                pref = prefs_by_driver.get(
+                    candidate_driver.id, DriverDispatchPreferences(driver_id=candidate_driver.id)
+                )
                 if fare_cents is not None and fare_cents < pref.minimum_fare_cents:
                     continue
 
                 candidate_categories = json.loads(pref.vehicle_categories_json or "[]")
                 if candidate_categories and ride.vehicle_category_id not in candidate_categories:
-                    cat_stmt = select(VehicleCategory.code).where(VehicleCategory.id == ride.vehicle_category_id)
-                    cat_code = (await self.db.execute(cat_stmt)).scalar_one_or_none()
-                    if cat_code not in candidate_categories:
+                    if ride_category_code not in candidate_categories:
                         continue
 
-                # 5. Require fresh GPS and a point inside the ride area, outside restrictions.
-                loc = await self._latest_location(candidate_driver.id)
+                # 4. Require fresh GPS and a point inside the ride area, outside restrictions.
+                loc = latest_locs_by_driver.get(candidate_driver.id)
                 if not loc or not loc.recorded_at:
                     continue
                 loc_at = loc.recorded_at if loc.recorded_at.tzinfo else loc.recorded_at.replace(tzinfo=timezone.utc)
@@ -364,13 +449,16 @@ class CascadingDispatchService:
                 await self.db.commit()
                 await self.db.refresh(new_assignment)
 
-                # Set Redis safety fallback key (22s TTL) and driver active-offer index
-                await self.set_offer_safety_key(ride.id, selected_driver.id, SAFETY_FALLBACK_SECONDS)
+                # Set Redis safety fallback key (22s TTL) and driver active-offer index in one pipeline
                 try:
-                    await redis_client.set(f"driver:active_offer:{selected_driver.id}", ride.id, ex=SAFETY_FALLBACK_SECONDS)
-                    await redis_client.set(f"driver:active_offer:{selected_driver.user_id}", ride.id, ex=SAFETY_FALLBACK_SECONDS)
+                    async with redis_client.pipeline() as pipe:
+                        pipe.set(f"dispatch:offer:{ride.id}:{selected_driver.id}", "ACTIVE", ex=SAFETY_FALLBACK_SECONDS)
+                        pipe.set(f"driver:active_offer:{selected_driver.id}", ride.id, ex=SAFETY_FALLBACK_SECONDS)
+                        if selected_driver.user_id:
+                            pipe.set(f"driver:active_offer:{selected_driver.user_id}", ride.id, ex=SAFETY_FALLBACK_SECONDS)
+                        await pipe.execute()
                 except Exception:
-                    pass
+                    await self.set_offer_safety_key(ride.id, selected_driver.id, SAFETY_FALLBACK_SECONDS)
 
                 # Schedule server-authoritative safety fallback
                 try:
@@ -386,6 +474,7 @@ class CascadingDispatchService:
                 offer_payload = {
                     "event": "DISPATCH_OFFER",
                     "ride_id": ride.id,
+                    "vehicle_category": ride_category_name,
                     "pickup_address": ride.pickup_address,
                     "destination_address": ride.destination_address,
                     "estimated_fare_cents": fare_cents,

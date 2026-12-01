@@ -411,6 +411,12 @@ class DriverTripOperationsService:
             change.status = "REJECTED_BY_DRIVER"
             change.rejection_reason = reason
         await self.db.commit()
+        if accept:
+            try:
+                from backend.application.services.ride_service import RideService
+                await RideService(self.db).persist_ride_route(ride)
+            except Exception:
+                pass
         return self._change_dict(change)
 
     async def pending_driver_destination_change(self, ride_id: str, user_id: str) -> Optional[Dict[str, Any]]:

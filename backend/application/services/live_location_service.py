@@ -7,7 +7,7 @@ import time
 import json
 import logging
 from datetime import datetime, timezone
-from typing import Optional, Dict, Any, Set
+from typing import Optional, Dict, Any, Set, List, Sequence
 
 from sqlalchemy import select, and_, func
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -92,7 +92,17 @@ class LiveLocationService:
                     location_payload["is_online"] = is_online
                     location_payload["is_busy"] = is_busy
 
-                previous_payload = await redis_client.get_json(loc_key)
+                cell_key = f"driver:h3_cell:{driver_id}"
+                raw_prev, old_cell = await redis_client.mget([loc_key, cell_key])
+                previous_payload = None
+                if isinstance(raw_prev, str):
+                    try:
+                        previous_payload = json.loads(raw_prev)
+                    except Exception:
+                        previous_payload = None
+                elif isinstance(raw_prev, dict):
+                    previous_payload = raw_prev
+
                 previous_epoch = None
                 if isinstance(previous_payload, dict):
                     try:
@@ -109,17 +119,16 @@ class LiveLocationService:
                         "driver_id": driver_id,
                     }
 
-                await redis_client.set_json(loc_key, location_payload, ex=LOCATION_TTL_SECONDS)
-                await redis_client.set(
-                    f"driver:last_seen:{driver_id}",
-                    str(epoch_now),
-                    ex=LOCATION_TTL_SECONDS,
+                await self._write_location_index_pipeline(
+                    driver_id=driver_id,
+                    loc_key=loc_key,
+                    cell_key=cell_key,
+                    location_payload=location_payload,
+                    epoch_now=epoch_now,
+                    old_cell=old_cell,
+                    new_cell=h3_cell,
+                    index_in_h3=bool(h3_cell and is_online and not is_busy and not is_mock_location),
                 )
-
-                if h3_cell and is_online and not is_busy and not is_mock_location:
-                    await self._update_h3_cell_membership(driver_id, h3_cell)
-                else:
-                    await self._remove_driver_from_h3_index_locked(driver_id)
         except TimeoutError:
             logger.warning("Location index lock unavailable for driver %s; requesting client retry.", driver_id)
             return {
@@ -195,6 +204,43 @@ class LiveLocationService:
             "timestamp": location_payload["recorded_at"]
         }
 
+    async def _write_location_index_pipeline(
+        self,
+        driver_id: str,
+        loc_key: str,
+        cell_key: str,
+        location_payload: Dict[str, Any],
+        epoch_now: float,
+        old_cell: Optional[str],
+        new_cell: Optional[str],
+        index_in_h3: bool,
+    ) -> None:
+        """Batch location, last_seen, and H3 cell set mutations in one Redis pipeline."""
+        last_seen_key = f"driver:last_seen:{driver_id}"
+        payload_json = json.dumps(location_payload)
+
+        async def _run_pipeline() -> None:
+            async with redis_client.pipeline() as pipe:
+                pipe.set(loc_key, payload_json, ex=LOCATION_TTL_SECONDS)
+                pipe.set(last_seen_key, str(epoch_now), ex=LOCATION_TTL_SECONDS)
+                if index_in_h3 and new_cell:
+                    if old_cell and old_cell != new_cell:
+                        pipe.srem(f"h3:drivers:{old_cell}", driver_id)
+                    pipe.sadd(f"h3:drivers:{new_cell}", driver_id)
+                    pipe.expire(f"h3:drivers:{new_cell}", CELL_SET_TTL_SECONDS)
+                    pipe.set(cell_key, new_cell, ex=LOCATION_TTL_SECONDS)
+                elif old_cell:
+                    pipe.srem(f"h3:drivers:{old_cell}", driver_id)
+                    pipe.delete(cell_key)
+                await pipe.execute()
+
+        try:
+            await _run_pipeline()
+        except Exception:
+            # If Redis dropped mid-pipeline, redis_client.pipeline() marks is_connected=False;
+            # retry once so it seamlessly routes to InMemoryCacheFallback.
+            await _run_pipeline()
+
     async def _update_h3_cell_membership(self, driver_id: str, new_cell: str) -> None:
         """
         Atomically updates driver's H3 cell set membership in Redis:
@@ -203,20 +249,35 @@ class LiveLocationService:
         cell_key = f"driver:h3_cell:{driver_id}"
         old_cell = await redis_client.get(cell_key)
 
-        if old_cell and old_cell != new_cell:
-            await redis_client.srem(f"h3:drivers:{old_cell}", driver_id)
+        async def _run_pipeline() -> None:
+            async with redis_client.pipeline() as pipe:
+                if old_cell and old_cell != new_cell:
+                    pipe.srem(f"h3:drivers:{old_cell}", driver_id)
+                pipe.sadd(f"h3:drivers:{new_cell}", driver_id)
+                pipe.expire(f"h3:drivers:{new_cell}", CELL_SET_TTL_SECONDS)
+                pipe.set(cell_key, new_cell, ex=LOCATION_TTL_SECONDS)
+                await pipe.execute()
 
-        await redis_client.sadd(f"h3:drivers:{new_cell}", driver_id)
-        await redis_client.expire(f"h3:drivers:{new_cell}", CELL_SET_TTL_SECONDS)
-        await redis_client.set(cell_key, new_cell, ex=LOCATION_TTL_SECONDS)
+        try:
+            await _run_pipeline()
+        except Exception:
+            await _run_pipeline()
 
     async def _remove_driver_from_h3_index_locked(self, driver_id: str) -> None:
         """Remove H3 membership; caller must hold the driver's location index lock."""
         cell_key = f"driver:h3_cell:{driver_id}"
         current_cell = await redis_client.get(cell_key)
         if current_cell:
-            await redis_client.srem(f"h3:drivers:{current_cell}", driver_id)
-            await redis_client.delete(cell_key)
+            async def _run_pipeline() -> None:
+                async with redis_client.pipeline() as pipe:
+                    pipe.srem(f"h3:drivers:{current_cell}", driver_id)
+                    pipe.delete(cell_key)
+                    await pipe.execute()
+
+            try:
+                await _run_pipeline()
+            except Exception:
+                await _run_pipeline()
 
     async def remove_driver_from_h3_index(self, driver_id: str) -> None:
         """Serialize H3 removal with GPS ingestion and every other index mutation."""
@@ -290,19 +351,95 @@ class LiveLocationService:
         except (ValueError, TypeError):
             return False
 
+    async def get_drivers_live_locations_batch(self, driver_ids: Sequence[str]) -> Dict[str, Dict[str, Any]]:
+        """
+        Batch-retrieves latest driver locations from Redis via MGET.
+        Falls back to a single batched DB query for any cache misses when self.db is available.
+        """
+        unique_ids = list(dict.fromkeys(d_id for d_id in driver_ids if d_id))
+        if not unique_ids:
+            return {}
+
+        keys = [f"driver:location:{d_id}" for d_id in unique_ids]
+        cached_list = await redis_client.mget_json(keys)
+
+        result: Dict[str, Dict[str, Any]] = {}
+        missing_ids: List[str] = []
+        for d_id, cached in zip(unique_ids, cached_list):
+            if isinstance(cached, dict):
+                result[d_id] = cached
+            else:
+                missing_ids.append(d_id)
+
+        if missing_ids and self.db:
+            latest_loc_sq = (
+                select(
+                    DriverLocation.driver_id,
+                    func.max(DriverLocation.recorded_at).label("max_recorded_at"),
+                )
+                .where(DriverLocation.driver_id.in_(missing_ids))
+                .group_by(DriverLocation.driver_id)
+                .subquery()
+            )
+            stmt = (
+                select(DriverLocation)
+                .join(
+                    latest_loc_sq,
+                    and_(
+                        DriverLocation.driver_id == latest_loc_sq.c.driver_id,
+                        DriverLocation.recorded_at == latest_loc_sq.c.max_recorded_at,
+                    ),
+                )
+            )
+            locs = (await self.db.execute(stmt)).scalars().all()
+            for loc in locs:
+                if loc.driver_id in result:
+                    continue
+                h3_cell = h3_service.get_h3_cell(loc.latitude, loc.longitude)
+                loc_at = (
+                    (loc.recorded_at if loc.recorded_at.tzinfo else loc.recorded_at.replace(tzinfo=timezone.utc))
+                    if loc.recorded_at
+                    else None
+                )
+                result[loc.driver_id] = {
+                    "driver_id": loc.driver_id,
+                    "latitude": loc.latitude,
+                    "longitude": loc.longitude,
+                    "heading": loc.heading,
+                    "speed_mps": loc.speed,
+                    "accuracy_m": loc.accuracy,
+                    "h3_cell": h3_cell,
+                    "recorded_at": loc_at.isoformat() if loc_at else datetime.now(timezone.utc).isoformat(),
+                    "epoch_timestamp": loc_at.timestamp() if loc_at else time.time(),
+                }
+
+        return result
+
     async def get_drivers_in_cells(self, h3_cells: Set[str]) -> Set[str]:
         """
         Fast spatial lookup: returns all driver IDs currently registered in the provided H3 cells.
-        Performs O(1) set operations without querying the relational database.
+        Batches SMEMBERS reads via Redis pipeline without querying the relational database.
         """
         if not h3_cells:
             return set()
 
+        cells = list(h3_cells)
+
+        async def _run_pipeline() -> List[Any]:
+            async with redis_client.pipeline() as pipe:
+                for cell in cells:
+                    pipe.smembers(f"h3:drivers:{cell}")
+                return await pipe.execute()
+
+        try:
+            results = await _run_pipeline()
+        except Exception:
+            results = await _run_pipeline()
+
         all_drivers: Set[str] = set()
-        for cell in h3_cells:
-            drivers = await redis_client.smembers(f"h3:drivers:{cell}")
-            if drivers:
-                all_drivers.update(drivers)
+        for members in results:
+            if members:
+                all_drivers.update(members)
         return all_drivers
 
     async def rebuild_h3_index_from_db(self, max_age_minutes: int = 120) -> int:
@@ -392,7 +529,17 @@ class LiveLocationService:
                     retry_delay_seconds=0.05,
                     max_retries=40,
                 ):
-                    current_payload = await redis_client.get_json(f"driver:location:{driver_id}")
+                    loc_key = f"driver:location:{driver_id}"
+                    cell_key = f"driver:h3_cell:{driver_id}"
+                    raw_cur, old_cell = await redis_client.mget([loc_key, cell_key])
+                    current_payload = None
+                    if isinstance(raw_cur, str):
+                        try:
+                            current_payload = json.loads(raw_cur)
+                        except Exception:
+                            current_payload = None
+                    elif isinstance(raw_cur, dict):
+                        current_payload = raw_cur
                     try:
                         current_epoch = float(current_payload.get("epoch_timestamp")) if isinstance(current_payload, dict) else None
                     except (TypeError, ValueError):
@@ -402,17 +549,16 @@ class LiveLocationService:
                     if current_epoch is not None and current_epoch > epoch_time:
                         continue
 
-                    await redis_client.set_json(
-                        f"driver:location:{driver_id}",
-                        payload,
-                        ex=LOCATION_TTL_SECONDS,
+                    await self._write_location_index_pipeline(
+                        driver_id=driver_id,
+                        loc_key=loc_key,
+                        cell_key=cell_key,
+                        location_payload=payload,
+                        epoch_now=epoch_time,
+                        old_cell=old_cell,
+                        new_cell=h3_cell,
+                        index_in_h3=bool(h3_cell),
                     )
-                    await redis_client.set(
-                        f"driver:last_seen:{driver_id}",
-                        str(epoch_time),
-                        ex=LOCATION_TTL_SECONDS,
-                    )
-                    await self._update_h3_cell_membership(driver_id, h3_cell)
                     reindexed_count += 1
             except TimeoutError:
                 logger.warning("Skipping H3 rebuild for driver %s because its location index is busy.", driver_id)

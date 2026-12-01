@@ -1,11 +1,12 @@
 from datetime import datetime, timezone, timedelta
 from zoneinfo import ZoneInfo
 import json
+import logging
 import os
 import uuid
 from typing import Dict, Any, List, Optional, Tuple
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select, update, func, desc, or_
+from sqlalchemy import select, update, func, desc, or_, case, and_
 from fastapi import HTTPException, status, UploadFile
 from backend.domain.models import (
     DriverProfile, DriverDocument, DriverAvailability, DriverLocation,
@@ -15,6 +16,8 @@ from backend.domain.models import (
 )
 from backend.integrations.storage.provider import get_storage_provider, generate_compliance_placeholder_png
 from backend.core.config import settings
+
+logger = logging.getLogger("backend.driver")
 
 class DriverService:
     def __init__(self, db: AsyncSession):
@@ -586,8 +589,45 @@ class DriverService:
         except Exception as live_err:
             logger.warning(f"Failed to push live location to Redis/WS for driver {driver.id}: {live_err}")
 
-        return {"status": "RECORDED", "accuracy_m": accuracy_m, "quality_flags": flags,
-                "risk_signal": bool(risk), "risk_action": "REVIEW_SIGNAL_ONLY"}
+        # MAP-009: Unified driver telemetry path evaluates geofences and active-ride route deviation
+        geofence_events: List[Dict[str, Any]] = []
+        deviation_alert: Optional[Dict[str, Any]] = None
+        try:
+            from backend.application.services.mapbox_modular_services import (
+                GeofenceService, RouteDeviationService
+            )
+            geofence_events = await GeofenceService.evaluate_geofences(
+                db=self.db,
+                driver_id=driver.id,
+                latitude=lat,
+                longitude=lng,
+                ride_id=active_ride.id if active_ride else None,
+            )
+            if active_ride:
+                dev = await RouteDeviationService.check_route_deviation(
+                    db=self.db,
+                    ride_id=active_ride.id,
+                    driver_id=driver.id,
+                    current_lat=lat,
+                    current_lng=lng,
+                )
+                if dev:
+                    deviation_alert = {
+                        "deviation_meters": dev.deviation_meters,
+                        "severity": dev.severity,
+                    }
+        except Exception as geo_err:
+            logger.warning(f"Geofence/deviation evaluation failed for driver {driver.id}: {geo_err}")
+
+        return {
+            "status": "RECORDED",
+            "accuracy_m": accuracy_m,
+            "quality_flags": flags,
+            "risk_signal": bool(risk),
+            "risk_action": "REVIEW_SIGNAL_ONLY",
+            "geofence_events": geofence_events,
+            "deviation_alert": deviation_alert,
+        }
 
     async def update_location_batch(self, user_id: str, locations: List[Dict[str, Any]]) -> Dict[str, Any]:
         """Atomically ingests a batch of offline buffered driver locations."""
@@ -701,34 +741,6 @@ class DriverService:
         from backend.domain.models.extended_models import RideCommissionSnapshot
 
         driver = await self.get_or_create_profile(user_id)
-        rides = (
-            await self.db.execute(
-                select(Ride)
-                .where(
-                    Ride.assigned_driver_id == driver.id,
-                    Ride.status == "COMPLETED"
-                )
-                .order_by(Ride.completed_at.desc())
-            )
-        ).scalars().all()
-
-        ride_ids = [ride.id for ride in rides]
-        snapshots_by_ride = {}
-        if ride_ids:
-            snapshots = (
-                await self.db.execute(
-                    select(RideCommissionSnapshot).where(
-                        RideCommissionSnapshot.ride_id.in_(ride_ids)
-                    )
-                )
-            ).scalars().all()
-            snapshots_by_ride = {snapshot.ride_id: snapshot for snapshot in snapshots}
-
-        def completed_at_utc(ride: Ride):
-            completed_at = ride.completed_at
-            if completed_at is None:
-                return None
-            return completed_at if completed_at.tzinfo else completed_at.replace(tzinfo=timezone.utc)
 
         india_now = datetime.now(ZoneInfo("Asia/Kolkata"))
         today_start_local = india_now.replace(hour=0, minute=0, second=0, microsecond=0)
@@ -736,63 +748,85 @@ class DriverService:
         week_start = (today_start_local - timedelta(days=india_now.weekday())).astimezone(timezone.utc)
         next_week_start = week_start + timedelta(days=7)
 
-        today_rides = [
-            ride for ride in rides
-            if completed_at_utc(ride) is not None and completed_at_utc(ride) >= today_start
-        ]
-        week_rides = [
-            ride for ride in rides
-            if completed_at_utc(ride) is not None
-            and week_start <= completed_at_utc(ride) < next_week_start
-        ]
-
-        def gross_fare(ride: Ride) -> int:
-            # A completed ride earns only its finalized fare; estimates are not earnings.
-            return max(0, int(ride.final_fare_cents or 0))
-
-        def commission_for(ride: Ride) -> int:
-            snapshot = snapshots_by_ride.get(ride.id)
-            return max(0, int(snapshot.commission_cents)) if snapshot else 0
-
-        total_gross_cents = sum(gross_fare(ride) for ride in rides)
-        today_gross_cents = sum(gross_fare(ride) for ride in today_rides)
-        week_gross_cents = sum(gross_fare(ride) for ride in week_rides)
-
-        total_commission_cents = sum(commission_for(ride) for ride in rides)
-        today_commission_cents = sum(commission_for(ride) for ride in today_rides)
-        week_commission_cents = sum(commission_for(ride) for ride in week_rides)
-
-        commission_payable_cents = 0
-        commission_receivable_cents = 0
-        for ride in rides:
-            snapshot = snapshots_by_ride.get(ride.id)
-            if snapshot is None:
-                continue
-            classification = (snapshot.commission_classification or "").upper()
-            if classification == "RECEIVABLE":
-                commission_receivable_cents += max(0, int(snapshot.commission_cents))
-            else:
-                commission_payable_cents += max(0, int(snapshot.commission_cents))
-
-        today_distance_km = round(
-            sum(
-                ride.actual_distance_km
-                if ride.actual_distance_km is not None
-                else (ride.estimated_distance_km or 0.0)
-                for ride in today_rides
-            ),
-            1
+        # A completed ride earns only its finalized fare; estimates are not earnings.
+        gross_expr = case((Ride.final_fare_cents > 0, Ride.final_fare_cents), else_=0)
+        comm_expr = case((RideCommissionSnapshot.commission_cents > 0, RideCommissionSnapshot.commission_cents), else_=0)
+        is_today = and_(Ride.completed_at.is_not(None), Ride.completed_at >= today_start)
+        is_week = and_(
+            Ride.completed_at.is_not(None),
+            Ride.completed_at >= week_start,
+            Ride.completed_at < next_week_start,
+        )
+        dist_expr = func.coalesce(Ride.actual_distance_km, Ride.estimated_distance_km, 0.0)
+        is_receivable = and_(
+            RideCommissionSnapshot.id.is_not(None),
+            func.upper(func.coalesce(RideCommissionSnapshot.commission_classification, "")) == "RECEIVABLE",
+        )
+        is_payable = and_(
+            RideCommissionSnapshot.id.is_not(None),
+            func.upper(func.coalesce(RideCommissionSnapshot.commission_classification, "")) != "RECEIVABLE",
         )
 
+        agg_row = (
+            await self.db.execute(
+                select(
+                    func.count(Ride.id).label("completed_trips"),
+                    func.coalesce(func.sum(gross_expr), 0).label("total_gross_cents"),
+                    func.coalesce(func.sum(case((is_today, gross_expr), else_=0)), 0).label("today_gross_cents"),
+                    func.coalesce(func.sum(case((is_week, gross_expr), else_=0)), 0).label("week_gross_cents"),
+                    func.coalesce(func.sum(comm_expr), 0).label("total_commission_cents"),
+                    func.coalesce(func.sum(case((is_today, comm_expr), else_=0)), 0).label("today_commission_cents"),
+                    func.coalesce(func.sum(case((is_week, comm_expr), else_=0)), 0).label("week_commission_cents"),
+                    func.coalesce(func.sum(case((is_receivable, comm_expr), else_=0)), 0).label("commission_receivable_cents"),
+                    func.coalesce(func.sum(case((is_payable, comm_expr), else_=0)), 0).label("commission_payable_cents"),
+                    func.coalesce(func.sum(case((is_today, 1), else_=0)), 0).label("today_completed_trips"),
+                    func.coalesce(func.sum(case((is_today, dist_expr), else_=0.0)), 0.0).label("today_distance_km"),
+                    func.coalesce(func.sum(case((RideCommissionSnapshot.id.is_(None), 1), else_=0)), 0).label("missing_snapshot_count"),
+                )
+                .select_from(Ride)
+                .outerjoin(RideCommissionSnapshot, RideCommissionSnapshot.ride_id == Ride.id)
+                .where(
+                    Ride.assigned_driver_id == driver.id,
+                    Ride.status == "COMPLETED",
+                )
+            )
+        ).one()
+
+        completed_trips = int(agg_row.completed_trips or 0)
+        total_gross_cents = int(agg_row.total_gross_cents or 0)
+        today_gross_cents = int(agg_row.today_gross_cents or 0)
+        week_gross_cents = int(agg_row.week_gross_cents or 0)
+        total_commission_cents = int(agg_row.total_commission_cents or 0)
+        today_commission_cents = int(agg_row.today_commission_cents or 0)
+        week_commission_cents = int(agg_row.week_commission_cents or 0)
+        commission_receivable_cents = int(agg_row.commission_receivable_cents or 0)
+        commission_payable_cents = int(agg_row.commission_payable_cents or 0)
+        today_completed_trips = int(agg_row.today_completed_trips or 0)
+        today_distance_km = round(float(agg_row.today_distance_km or 0.0), 1)
+        missing_snapshot_count = int(agg_row.missing_snapshot_count or 0)
+
+        recent_rows = (
+            await self.db.execute(
+                select(Ride, RideCommissionSnapshot)
+                .outerjoin(RideCommissionSnapshot, RideCommissionSnapshot.ride_id == Ride.id)
+                .where(
+                    Ride.assigned_driver_id == driver.id,
+                    Ride.status == "COMPLETED",
+                )
+                .order_by(Ride.completed_at.desc())
+                .limit(15)
+            )
+        ).all()
+
         recent_trips = []
-        for ride in rides[:15]:
-            snapshot = snapshots_by_ride.get(ride.id)
+        for ride, snapshot in recent_rows:
+            ride_gross_cents = max(0, int(ride.final_fare_cents or 0))
             recent_trips.append({
                 "ride_id": ride.id,
                 "date": ride.completed_at.isoformat() if ride.completed_at else None,
-                "gross_fare_cents": gross_fare(ride),
-                "gross_fare_rupees": round(gross_fare(ride) / 100.0, 2),
-                "fare_rupees": round(gross_fare(ride) / 100.0, 2),
+                "gross_fare_cents": ride_gross_cents,
+                "gross_fare_rupees": round(ride_gross_cents / 100.0, 2),
+                "fare_rupees": round(ride_gross_cents / 100.0, 2),
                 "commission_cents": max(0, int(snapshot.commission_cents)) if snapshot else None,
                 "commission_percentage": float(snapshot.commission_percentage) if snapshot else None,
                 "commission_classification": snapshot.commission_classification if snapshot else None,
@@ -815,10 +849,6 @@ class DriverService:
         )
         withdrawable_balance_cents = max(0, wallet_balance_cents - commission_outstanding_cents)
 
-        missing_snapshot_count = sum(
-            1 for ride in rides if ride.id not in snapshots_by_ride
-        )
-
         return {
             "total_earnings_cents": total_gross_cents,
             "total_gross_earnings_cents": total_gross_cents,
@@ -836,8 +866,8 @@ class DriverService:
             "commission_receivable_cents": commission_receivable_cents,
             "commission_snapshot_missing_count": missing_snapshot_count,
             "currency": currency_code,
-            "completed_trips": len(rides),
-            "today_completed_trips": len(today_rides),
+            "completed_trips": completed_trips,
+            "today_completed_trips": today_completed_trips,
             "today_distance_km": today_distance_km,
             "wallet_balance_cents": wallet_balance_cents,
             "wallet_balance_rupees": round(wallet_balance_cents / 100.0, 2),

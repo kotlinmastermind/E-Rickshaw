@@ -320,7 +320,7 @@ async def test_refresh_token_valid_rotation_authoritative():
     """Verify that a valid refresh token rotates atomically in PostgreSQL and updates token hash."""
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as client:
-        phone = f"+9191{uuid.uuid4().hex[:8]}"
+        phone = f"+9191{uuid.uuid4().int % 100000000:08d}"
         reg_res = await client.post("/api/v1/auth/signup/customer", json={
             "full_name": "Rotation Authority User",
             "email": f"auth_rot_{uuid.uuid4().hex[:6]}@vaisentra.com",
@@ -342,7 +342,7 @@ async def test_refresh_token_replay_revokes_session_family():
     """Verify that reusing an old refresh token after grace period revokes the session family in PostgreSQL and Redis."""
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as client:
-        phone = f"+9192{uuid.uuid4().hex[:8]}"
+        phone = f"+9192{uuid.uuid4().int % 100000000:08d}"
         reg_res = await client.post("/api/v1/auth/signup/customer", json={
             "full_name": "Replay Revocation User",
             "email": f"replay_{uuid.uuid4().hex[:6]}@vaisentra.com",
@@ -424,7 +424,7 @@ async def test_refresh_token_redis_down_rotation_succeeds_and_replay_prevented()
     """Verify that when Redis is down, PostgreSQL remains authoritative: rotation succeeds and replay is rejected."""
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as client:
-        phone = f"+9194{uuid.uuid4().hex[:8]}"
+        phone = f"+9194{uuid.uuid4().int % 100000000:08d}"
         reg_res = await client.post("/api/v1/auth/signup/customer", json={
             "full_name": "Redis Down User",
             "email": f"redis_down_{uuid.uuid4().hex[:6]}@vaisentra.com",
@@ -609,7 +609,7 @@ async def test_successful_login_resets_lockout_tier_and_attempts():
     """Verify that successful login completely clears attempts, lockout, and tier."""
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as client:
-        phone = f"+9199{uuid.uuid4().hex[:8]}"
+        phone = f"+9199{uuid.uuid4().int % 100000000:08d}"
         pwd = "CorrectSecretPass123!"
         await client.post("/api/v1/auth/signup/customer", json={
             "full_name": "Reset Test User",
@@ -666,7 +666,7 @@ async def test_redis_failure_lockout_safe_fallback():
     """Verify that when Redis is unreachable, login proceeds against PostgreSQL authority without crashing."""
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as client:
-        phone = f"+9187{uuid.uuid4().hex[:8]}"
+        phone = f"+9187{uuid.uuid4().int % 100000000:08d}"
         pwd = "SafeFallbackPass123!"
         await client.post("/api/v1/auth/signup/customer", json={
             "full_name": "Fallback User",

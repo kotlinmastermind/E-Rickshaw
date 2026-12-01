@@ -10,6 +10,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -19,6 +20,7 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -31,14 +33,15 @@ import com.vaisentra.mobility.driver.theme.DriverGoTheme
 fun DriverGoLoginScreen(
     modifier: Modifier = Modifier,
     initialPhoneNumber: String = "",
+    isLoading: Boolean = false,
     onNextClick: (String) -> Unit = {},
     onPasswordLoginClick: ((phone: String, password: String) -> Unit)? = null,
     onTermsClick: () -> Unit = {},
     onForgotPasswordClick: () -> Unit = {},
     onRegisterClick: () -> Unit = {}
 ) {
-    var phoneNumber by remember { mutableStateOf(initialPhoneNumber) }
-    var isPasswordMode by remember { mutableStateOf(false) }
+    var phoneNumber by rememberSaveable { mutableStateOf(initialPhoneNumber) }
+    var isPasswordMode by rememberSaveable { mutableStateOf(false) }
     var password by remember { mutableStateOf("") }
     var isPasswordVisible by remember { mutableStateOf(false) }
 
@@ -240,6 +243,7 @@ fun DriverGoLoginScreen(
                             onNextClick(phoneNumber)
                         }
                     },
+                    enabled = !isLoading,
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(56.dp),
@@ -249,12 +253,29 @@ fun DriverGoLoginScreen(
                         contentColor = Color.White
                     )
                 ) {
-                    Text(
-                        text = if (isPasswordMode) "Sign In to Cockpit" else stringResource(id = R.string.next_button_text),
-                        fontSize = 18.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = Color.White
-                    )
+                    if (isLoading) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(20.dp),
+                            color = Color.White,
+                            strokeWidth = 2.dp
+                        )
+                        Spacer(modifier = Modifier.width(10.dp))
+                        Text(
+                            text = if (isPasswordMode) "Signing In..." else "Sending OTP...",
+                            fontSize = 16.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = Color.White
+                        )
+                    } else {
+                        Text(
+                            text = if (isPasswordMode) "Sign In to Cockpit" else stringResource(id = R.string.next_button_text),
+                            fontSize = 18.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = Color.White,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
                 }
 
                 Spacer(modifier = Modifier.height(12.dp))

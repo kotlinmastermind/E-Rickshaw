@@ -1,5 +1,6 @@
 package com.vaisentra.mobility.rider.data
 
+import com.google.gson.annotations.SerializedName
 import retrofit2.Response
 import retrofit2.http.*
 
@@ -8,7 +9,10 @@ interface RiderApiService {
 
     // --- Authentication & KYC ---
     @POST("api/v1/auth/otp/send")
-    suspend fun sendOtp(@Body request: OtpSendRequest): Response<Map<String, Any>>
+    suspend fun sendOtp(
+        @Body request: OtpSendRequest,
+        @Header("Idempotency-Key") idempotencyKey: String? = null
+    ): Response<OtpResponse>
 
     @POST("api/v1/auth/otp/verify")
     suspend fun verifyOtp(@Body request: OtpVerifyRequest): Response<TokenResponse>
@@ -181,6 +185,12 @@ interface RiderApiService {
     @POST("api/v1/location/search")
     suspend fun searchPlacesMapbox(@Body request: MapSearchRequest): Response<MapSearchResponse>
 
+    @POST("api/v1/location/search/suggest")
+    suspend fun suggestPlacesMapbox(@Body request: MapSuggestRequest): Response<MapSuggestResponse>
+
+    @POST("api/v1/location/search/retrieve")
+    suspend fun retrievePlaceMapbox(@Body request: MapRetrieveRequest): Response<MapSearchResult>
+
     @POST("api/v1/location/route-preview")
     suspend fun getRoutePreviewMapbox(@Body request: MapRoutePreviewRequest): Response<MapRoutePreviewResponse>
 
@@ -303,7 +313,7 @@ interface RiderApiService {
     @POST("api/v1/wallets/auto-topup/config")
     suspend fun configureAutoTopup(@Body body: Map<String, @JvmSuppressWildcards Any>): Response<Map<String, Any>>
 
-    @POST("api/v1/wallets/gift-cards/redeem")
+    @POST("api/v1/gift-cards/redeem")
     suspend fun redeemGiftCard(@Body body: Map<String, String>): Response<Map<String, Any>>
 
     @GET("api/v1/wallets/export")
@@ -436,34 +446,93 @@ interface RiderApiService {
 data class MapSearchRequest(
     val query: String,
     val proximity_lat: Double? = null,
-    val proximity_lng: Double? = null
+    val proximity_lng: Double? = null,
+    val session_token: String? = null,
+    val place_type: String? = null,
+    val limit: Int = 8
+)
+
+data class MapSuggestRequest(
+    val query: String,
+    val session_token: String? = null,
+    val proximity_lat: Double? = null,
+    val proximity_lng: Double? = null,
+    val place_type: String? = null,
+    val limit: Int = 8
+)
+
+data class MapSuggestResponse(
+    val results: List<MapSearchResult> = emptyList(),
+    val count: Int = 0,
+    val session_token: String? = null
+)
+
+data class MapRetrieveRequest(
+    val mapbox_id: String,
+    val session_token: String? = null
 )
 
 data class MapSearchResult(
-    val name: String,
-    val full_address: String,
-    val latitude: Double,
-    val longitude: Double,
-    val place_type: String? = null
-)
+    @SerializedName("id") val id: String = "",
+    @SerializedName("mapbox_id") val mapboxId: String = "",
+    @SerializedName("name") val name: String = "",
+    @SerializedName("full_address") val fullAddress: String = "",
+    @SerializedName("latitude") val latitude: Double = 0.0,
+    @SerializedName("longitude") val longitude: Double = 0.0,
+    @SerializedName("category") val category: String? = null,
+    @SerializedName("place_type") val placeType: String? = null,
+    @SerializedName("pincode") val pincode: String? = null,
+    @SerializedName("city") val city: String? = null,
+    @SerializedName("district") val district: String? = null,
+    @SerializedName("state") val state: String? = null,
+    @SerializedName("provider") val provider: String? = null,
+    @SerializedName("is_verified") val isVerified: Boolean = false,
+    @SerializedName("requires_retrieve") val requiresRetrieve: Boolean = false,
+    @SerializedName("distance_km") val distanceKm: Double? = null
+) {
+    val full_address: String get() = fullAddress
+    val place_type: String? get() = placeType
+    val hasValidCoordinates: Boolean
+        get() = NativeLocationEvaluator.isValidCoordinate(latitude, longitude)
+}
 
 data class MapSearchResponse(
-    val results: List<MapSearchResult>,
-    val count: Int
+    val results: List<MapSearchResult> = emptyList(),
+    val count: Int = 0
 )
 
 data class MapRoutePreviewRequest(
     val origin_lat: Double,
     val origin_lng: Double,
     val destination_lat: Double,
-    val destination_lng: Double
+    val destination_lng: Double,
+    val intermediate_stops: List<RoutePointDto>? = null
+)
+
+data class RoutePointDto(
+    @SerializedName("latitude", alternate = ["lat"]) val latitude: Double = 0.0,
+    @SerializedName("longitude", alternate = ["lng"]) val longitude: Double = 0.0
+)
+
+data class RouteStepDto(
+    @SerializedName("instruction") val instruction: String = "",
+    @SerializedName("maneuver") val maneuver: String = "",
+    @SerializedName("modifier") val modifier: String = "",
+    @SerializedName("distance_meters") val distanceMeters: Double = 0.0,
+    @SerializedName("duration_seconds") val durationSeconds: Double = 0.0
 )
 
 data class MapRoutePreviewResponse(
-    val success: Boolean = true,
-    val distance_km: Double,
-    val duration_minutes: Double,
-    val polyline: String? = null,
-    val coordinates: List<List<Double>>? = null
-)
+    @SerializedName("success") val success: Boolean = true,
+    @SerializedName("distance_km") val distance_km: Double = 0.0,
+    @SerializedName("duration_minutes") val duration_minutes: Double = 0.0,
+    @SerializedName("polyline") val polyline: String? = null,
+    @SerializedName("points") val points: List<RoutePointDto> = emptyList(),
+    @SerializedName("steps") val steps: List<RouteStepDto> = emptyList(),
+    @SerializedName("provider") val provider: String? = null,
+    @SerializedName("coordinates") val coordinates: List<List<Double>>? = null
+) {
+    val distanceKm: Double get() = distance_km
+    val durationMinutes: Double get() = duration_minutes
+}
 

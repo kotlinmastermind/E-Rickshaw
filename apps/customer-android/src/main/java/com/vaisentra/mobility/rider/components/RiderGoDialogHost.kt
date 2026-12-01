@@ -3,30 +3,34 @@ package com.vaisentra.mobility.rider.components
 import android.content.Context
 import android.location.LocationManager
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.zIndex
+import com.vaisentra.mobility.rider.data.NativeLocationEvaluator
+import com.vaisentra.mobility.rider.data.RiderLocationSample
 import com.vaisentra.mobility.rider.data.RiderRepository
 import com.vaisentra.mobility.rider.theme.*
-import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 enum class RiderPopupType {
     NONE,
@@ -47,9 +51,20 @@ enum class RiderPopupType {
     AIRPORT_DELAY
 }
 
+data class ToastBanner(
+    val id: Long,
+    val message: String
+)
+
 object DialogController {
+    private var nextToastId = 0L
+
     var activePopup by mutableStateOf(RiderPopupType.NONE)
-    var toastMessage by mutableStateOf<String?>(null)
+    var toastBanner by mutableStateOf<ToastBanner?>(null)
+        private set
+
+    val toastMessage: String?
+        get() = toastBanner?.message
 
     fun show(popup: RiderPopupType) {
         activePopup = popup
@@ -60,38 +75,56 @@ object DialogController {
     }
 
     fun showToast(msg: String) {
-        toastMessage = msg
+        nextToastId += 1L
+        toastBanner = ToastBanner(id = nextToastId, message = msg)
+    }
+
+    fun dismissToast(id: Long? = null) {
+        if (id == null || toastBanner?.id == id) {
+            toastBanner = null
+        }
     }
 }
 
 @Composable
 fun RiderGoDialogHost(
-    onToastAction: (String) -> Unit = {}
+    @Suppress("UNUSED_PARAMETER") onToastAction: (String) -> Unit = {}
 ) {
     val active = DialogController.activePopup
 
-    // Auto-dismissing Toast Banner
-    DialogController.toastMessage?.let { msg ->
-        LaunchedEffect(msg) {
+    // Auto-dismissing monotonic Toast Banner (repeated messages always reset timer and re-render)
+    DialogController.toastBanner?.let { banner ->
+        LaunchedEffect(banner.id) {
             delay(3000)
-            DialogController.toastMessage = null
+            DialogController.dismissToast(banner.id)
         }
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(top = 48.dp, start = 20.dp, end = 20.dp),
+                .zIndex(100f)
+                .statusBarsPadding()
+                .padding(top = 16.dp, start = 20.dp, end = 20.dp),
             contentAlignment = Alignment.TopCenter
         ) {
             Box(
                 modifier = Modifier
+                    .widthIn(max = 520.dp)
                     .clip(RoundedCornerShape(16.dp))
                     .background(SurfaceCard)
                     .border(1.dp, BorderFocus, RoundedCornerShape(16.dp))
-                    .padding(horizontal = 20.dp, vertical = 12.dp)
+                    .clickable { DialogController.dismissToast(banner.id) }
+                    .padding(horizontal = 16.dp, vertical = 12.dp)
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(text = "⚡", fontSize = 16.sp, modifier = Modifier.padding(end = 8.dp))
-                    Text(text = msg, color = TextWhite, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                    Text(
+                        text = banner.message,
+                        color = TextWhite,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 3,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
             }
         }
@@ -99,23 +132,30 @@ fun RiderGoDialogHost(
 
     if (active != RiderPopupType.NONE) {
         Dialog(onDismissRequest = { DialogController.dismiss() }) {
-            when (active) {
-                RiderPopupType.CANCELLATION -> CancellationPopup()
-                RiderPopupType.SOS_112 -> SosEmergencyPopup()
-                RiderPopupType.PROMO_APPLIED -> PromoAppliedPopup()
-                RiderPopupType.PILOT_ARRIVED -> PilotArrivedPopup()
-                RiderPopupType.LOW_WALLET -> LowWalletPopup()
-                RiderPopupType.SPLIT_FARE -> SplitFarePopup()
-                RiderPopupType.AUDIO_CONSENT -> AudioRecordingConsentPopup()
-                RiderPopupType.LOST_ITEM -> LostItemAckPopup()
-                RiderPopupType.TIER_UPGRADE -> TierUpgradePopup()
-                RiderPopupType.RATING_TIP -> RatingTipPopup()
-                RiderPopupType.SURGE_NOTICE -> SurgeNoticePopup()
-                RiderPopupType.OUT_OF_GEOFENCE -> OutOfGeofencePopup()
-                RiderPopupType.GPS_CALIBRATION -> GpsCalibrationPopup()
-                RiderPopupType.BIOMETRIC_PASSKEY -> BiometricPasskeyPopup()
-                RiderPopupType.AIRPORT_DELAY -> AirportDelayPopup()
-                RiderPopupType.NONE -> Unit
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 600.dp)
+                    .verticalScroll(rememberScrollState())
+            ) {
+                when (active) {
+                    RiderPopupType.CANCELLATION -> CancellationPopup()
+                    RiderPopupType.SOS_112 -> SosEmergencyPopup()
+                    RiderPopupType.PROMO_APPLIED -> PromoAppliedPopup()
+                    RiderPopupType.PILOT_ARRIVED -> PilotArrivedPopup()
+                    RiderPopupType.LOW_WALLET -> LowWalletPopup()
+                    RiderPopupType.SPLIT_FARE -> SplitFarePopup()
+                    RiderPopupType.AUDIO_CONSENT -> AudioRecordingConsentPopup()
+                    RiderPopupType.LOST_ITEM -> LostItemAckPopup()
+                    RiderPopupType.TIER_UPGRADE -> TierUpgradePopup()
+                    RiderPopupType.RATING_TIP -> RatingTipPopup()
+                    RiderPopupType.SURGE_NOTICE -> SurgeNoticePopup()
+                    RiderPopupType.OUT_OF_GEOFENCE -> OutOfGeofencePopup()
+                    RiderPopupType.GPS_CALIBRATION -> GpsCalibrationPopup()
+                    RiderPopupType.BIOMETRIC_PASSKEY -> BiometricPasskeyPopup()
+                    RiderPopupType.AIRPORT_DELAY -> AirportDelayPopup()
+                    RiderPopupType.NONE -> Unit
+                }
             }
         }
     }
@@ -124,24 +164,53 @@ fun RiderGoDialogHost(
 // 1. Cancellation Confirmation
 @Composable
 private fun CancellationPopup() {
+    val scope = rememberCoroutineScope()
+    var isSubmitting by remember { mutableStateOf(false) }
+
     NeoCard(borderColor = CrimsonRed) {
         Text(text = "🛑 Cancel Ride?", color = CrimsonRed, fontSize = 20.sp, fontWeight = FontWeight.Bold)
         Spacer(modifier = Modifier.height(8.dp))
         Text(
             text = "Are you sure you want to cancel your ride? Zero cancellation fee applies if cancelled within 2 minutes of dispatch.",
-            color = TextMuted, fontSize = 13.sp
+            color = TextMuted,
+            fontSize = 13.sp
         )
         Spacer(modifier = Modifier.height(20.dp))
-        NeoButton(text = "Confirm Cancellation", backgroundColor = CrimsonRed, onClick = {
-            val activeRideId = RiderRepository.activeRide.value?.id ?: "ride-active"
-            CoroutineScope(Dispatchers.IO).launch {
-                RiderRepository.cancelActiveRide(activeRideId)
+        NeoButton(
+            text = if (isSubmitting) "Cancelling..." else "Confirm Cancellation",
+            backgroundColor = CrimsonRed,
+            enabled = !isSubmitting,
+            onClick = {
+                val activeRideId = RiderRepository.activeRide.value?.id
+                if (activeRideId.isNullOrBlank()) {
+                    DialogController.dismiss()
+                    DialogController.showToast("No active ride to cancel.")
+                    return@NeoButton
+                }
+                isSubmitting = true
+                scope.launch {
+                    val res = withContext(Dispatchers.IO) {
+                        RiderRepository.cancelActiveRide(activeRideId)
+                    }
+                    isSubmitting = false
+                    if (res.isSuccess) {
+                        DialogController.dismiss()
+                        DialogController.showToast("Ride successfully cancelled.")
+                    } else {
+                        DialogController.showToast(
+                            "Cancellation failed: ${res.exceptionOrNull()?.message ?: "Please retry"}"
+                        )
+                    }
+                }
             }
-            DialogController.dismiss()
-            DialogController.showToast("Ride successfully cancelled via FastAPI.")
-        })
+        )
         Spacer(modifier = Modifier.height(10.dp))
-        NeoButton(text = "Keep My Ride", backgroundColor = SurfaceDark, onClick = { DialogController.dismiss() })
+        NeoButton(
+            text = "Keep My Ride",
+            backgroundColor = SurfaceDark,
+            enabled = !isSubmitting,
+            onClick = { DialogController.dismiss() }
+        )
     }
 }
 
@@ -150,13 +219,73 @@ private fun CancellationPopup() {
 private fun SosEmergencyPopup() {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    var countdown by remember { mutableStateOf(5) }
+    var countdown by remember { mutableIntStateOf(5) }
     var isDispatching by remember { mutableStateOf(false) }
+    var hasDispatched by remember { mutableStateOf(false) }
 
-    LaunchedEffect(countdown) {
-        if (countdown > 0) {
+    suspend fun dispatchSosNow() {
+        if (isDispatching || hasDispatched) return
+        isDispatching = true
+        hasDispatched = true
+        val res = withContext(Dispatchers.IO) {
+            var liveLat = 0.0
+            var liveLng = 0.0
+            try {
+                val lm = context.getSystemService(Context.LOCATION_SERVICE) as? LocationManager
+                val candidates = listOf(
+                    LocationManager.GPS_PROVIDER,
+                    LocationManager.NETWORK_PROVIDER,
+                    LocationManager.PASSIVE_PROVIDER
+                ).mapNotNull { prov ->
+                    val loc = try {
+                        lm?.getLastKnownLocation(prov)
+                    } catch (_: Exception) {
+                        null
+                    }
+                    loc?.let {
+                        RiderLocationSample(
+                            latitude = it.latitude,
+                            longitude = it.longitude,
+                            provider = it.provider ?: prov,
+                            accuracyMeters = if (it.hasAccuracy()) it.accuracy else 35f,
+                            timestampMs = if (it.time > 0L) it.time else System.currentTimeMillis()
+                        )
+                    }
+                }
+                val best = NativeLocationEvaluator.selectBestLastKnown(candidates)
+                if (best != null) {
+                    liveLat = best.latitude
+                    liveLng = best.longitude
+                }
+            } catch (_: SecurityException) {
+                // Permission not granted, fallback to ride coordinates
+            }
+
+            if (!NativeLocationEvaluator.isValidCoordinate(liveLat, liveLng)) {
+                val active = RiderRepository.activeRide.value
+                liveLat = active?.driverLat ?: active?.pickupLatitude ?: RiderRepository.bookingDraft.value.pickupLat
+                liveLng = active?.driverLng ?: active?.pickupLongitude ?: RiderRepository.bookingDraft.value.pickupLng
+            }
+
+            val currentRideId = RiderRepository.activeRide.value?.id
+            RiderRepository.triggerSos(liveLat, liveLng, currentRideId)
+        }
+        isDispatching = false
+        DialogController.dismiss()
+        if (res.isSuccess) {
+            DialogController.showToast("🚨 SOS Broadcasted to Fleet Command & Police 112!")
+        } else {
+            DialogController.showToast("⚠️ SOS transmission failed. Please dial 112 directly.")
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        while (countdown > 0 && !isDispatching && !hasDispatched) {
             delay(1000)
-            countdown--
+            if (countdown > 0) countdown--
+        }
+        if (countdown == 0 && !isDispatching && !hasDispatched) {
+            dispatchSosNow()
         }
     }
 
@@ -164,15 +293,29 @@ private fun SosEmergencyPopup() {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(text = "🚨", fontSize = 28.sp)
             Spacer(modifier = Modifier.width(10.dp))
-            Column {
-                Text(text = "EMERGENCY SOS 112", color = CrimsonRed, fontSize = 18.sp, fontWeight = FontWeight.ExtraBold)
-                Text(text = "Broadcasting to Police & Fleet SOC", color = TextMuted, fontSize = 12.sp)
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "EMERGENCY SOS 112",
+                    color = CrimsonRed,
+                    fontSize = 18.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = "Broadcasting to Police & Fleet SOC",
+                    color = TextMuted,
+                    fontSize = 12.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
             }
         }
         Spacer(modifier = Modifier.height(16.dp))
         Text(
             text = "Automated dispatch will transmit GPS coordinates, vehicle number, and pilot ID to Delhi Police 112 in:",
-            color = TextWhite, fontSize = 13.sp
+            color = TextWhite,
+            fontSize = 13.sp
         )
         Spacer(modifier = Modifier.height(12.dp))
         Box(
@@ -189,61 +332,16 @@ private fun SosEmergencyPopup() {
             backgroundColor = CrimsonRed,
             enabled = !isDispatching,
             onClick = {
-                isDispatching = true
-                scope.launch {
-                    var liveLat = 0.0
-                    var liveLng = 0.0
-                    try {
-                        val lm = context.getSystemService(Context.LOCATION_SERVICE) as? LocationManager
-                        val candidates = listOf(
-                            LocationManager.GPS_PROVIDER,
-                            LocationManager.NETWORK_PROVIDER,
-                            LocationManager.PASSIVE_PROVIDER
-                        ).mapNotNull { prov ->
-                            val loc = try {
-                                lm?.getLastKnownLocation(prov)
-                            } catch (_: Exception) {
-                                null
-                            }
-                            loc?.let {
-                                com.vaisentra.mobility.rider.data.RiderLocationSample(
-                                    latitude = it.latitude,
-                                    longitude = it.longitude,
-                                    provider = it.provider ?: prov,
-                                    accuracyMeters = if (it.hasAccuracy()) it.accuracy else 35f,
-                                    timestampMs = if (it.time > 0L) it.time else System.currentTimeMillis()
-                                )
-                            }
-                        }
-                        val best = com.vaisentra.mobility.rider.data.NativeLocationEvaluator.selectBestLastKnown(candidates)
-                        if (best != null) {
-                            liveLat = best.latitude
-                            liveLng = best.longitude
-                        }
-                    } catch (e: SecurityException) {
-                        // Permission not granted, fallback to ride coordinates
-                    }
-
-                    if (liveLat == 0.0 && liveLng == 0.0) {
-                        val active = RiderRepository.activeRide.value
-                        liveLat = active?.driverLat ?: active?.pickupLatitude ?: RiderRepository.bookingDraft.value.pickupLat
-                        liveLng = active?.driverLng ?: active?.pickupLongitude ?: RiderRepository.bookingDraft.value.pickupLng
-                    }
-
-                    val currentRideId = RiderRepository.activeRide.value?.id
-                    val res = RiderRepository.triggerSos(liveLat, liveLng, currentRideId)
-                    isDispatching = false
-                    DialogController.dismiss()
-                    if (res.isSuccess) {
-                        DialogController.showToast("🚨 SOS Broadcasted to Fleet Command & Police 112!")
-                    } else {
-                        DialogController.showToast("⚠️ SOS transmission failed. Please dial 112 directly.")
-                    }
-                }
+                scope.launch { dispatchSosNow() }
             }
         )
         Spacer(modifier = Modifier.height(8.dp))
-        NeoButton(text = "Cancel False Alarm", backgroundColor = SurfaceDark, onClick = { DialogController.dismiss() })
+        NeoButton(
+            text = "Cancel False Alarm",
+            backgroundColor = SurfaceDark,
+            enabled = !isDispatching,
+            onClick = { DialogController.dismiss() }
+        )
     }
 }
 
@@ -267,23 +365,43 @@ private fun PromoAppliedPopup() {
 // 4. Pilot Arrived Buzzer
 @Composable
 private fun PilotArrivedPopup() {
+    val scope = rememberCoroutineScope()
     val activeRide by RiderRepository.activeRide.collectAsState()
     val driverName = activeRide?.driverName ?: activeRide?.driver?.name ?: "Pilot"
     val vehiclePlate = activeRide?.vehiclePlate ?: activeRide?.driver?.licenseNumber ?: "Vehicle"
+    var isSending by remember { mutableStateOf(false) }
 
     NeoCard(borderColor = ElectricCyan) {
         Text(text = "🎯 Pilot Arrived at Location", color = ElectricCyan, fontSize = 18.sp, fontWeight = FontWeight.Bold)
         Spacer(modifier = Modifier.height(8.dp))
         Text(text = "Your pilot $driverName is waiting with vehicle $vehiclePlate.", color = TextMuted, fontSize = 13.sp)
         Spacer(modifier = Modifier.height(20.dp))
-        NeoButton(text = "Sound Courtesy Buzzer 🔔", backgroundColor = SapphirePrimary, onClick = {
-            val tripId = RiderRepository.activeRide.value?.id ?: "trip-current"
-            CoroutineScope(Dispatchers.IO).launch {
-                RiderRepository.sendPoolChatMessage(tripId, "Passenger sounded arrival buzzer.")
+        NeoButton(
+            text = if (isSending) "Notifying Pilot..." else "Sound Courtesy Buzzer 🔔",
+            backgroundColor = SapphirePrimary,
+            enabled = !isSending,
+            onClick = {
+                val tripId = RiderRepository.activeRide.value?.id
+                if (tripId.isNullOrBlank()) {
+                    DialogController.dismiss()
+                    DialogController.showToast("No active trip to notify.")
+                    return@NeoButton
+                }
+                isSending = true
+                scope.launch {
+                    val res = withContext(Dispatchers.IO) {
+                        RiderRepository.sendPoolChatMessage(tripId, "Passenger sounded arrival buzzer.")
+                    }
+                    isSending = false
+                    if (res.isSuccess && res.getOrNull() == true) {
+                        DialogController.dismiss()
+                        DialogController.showToast("Buzzer sounded on Pilot's device!")
+                    } else {
+                        DialogController.showToast("Unable to notify pilot. Please call or chat.")
+                    }
+                }
             }
-            DialogController.showToast("Buzzer sounded on Pilot's device via WebSocket!")
-            DialogController.dismiss()
-        })
+        )
         Spacer(modifier = Modifier.height(8.dp))
         NeoButton(text = "I'm Walking Out", backgroundColor = SurfaceDark, onClick = { DialogController.dismiss() })
     }
@@ -314,10 +432,10 @@ private fun LowWalletPopup() {
 private fun SplitFarePopup() {
     val scope = rememberCoroutineScope()
     val activeRide by RiderRepository.activeRide.collectAsState()
-    val rideId = activeRide?.id ?: "ride-active"
-    val totalFare = activeRide?.fare ?: 129.0
+    val rideId = activeRide?.id.orEmpty()
+    val totalFare = activeRide?.fare?.takeIf { it > 0.0 } ?: 129.0
 
-    var phoneInput by remember { mutableStateOf("+91 98112 34567, +91 98711 55441") }
+    var phoneInput by remember { mutableStateOf("") }
     var isSubmitting by remember { mutableStateOf(false) }
 
     val phones = remember(phoneInput) {
@@ -338,22 +456,24 @@ private fun SplitFarePopup() {
         NeoTextField(
             value = phoneInput,
             onValueChange = { phoneInput = it },
-            placeholder = "Enter co-passenger mobile numbers",
+            placeholder = "+91 98112 34567, +91 98711 55441",
             label = "Co-Passenger Mobile Numbers (comma separated)"
         )
         Spacer(modifier = Modifier.height(16.dp))
         NeoButton(
-            text = if (isSubmitting) "Queuing Requests..." else "Send Split Requests (${phones.size} contacts)",
+            text = if (isSubmitting) "Queuing Requests..." else "Send Split Requests (${phones.size})",
             backgroundColor = SapphirePrimary,
-            enabled = phones.isNotEmpty() && !isSubmitting,
+            enabled = phones.isNotEmpty() && rideId.isNotBlank() && !isSubmitting,
             onClick = {
                 isSubmitting = true
                 scope.launch {
-                    val res = RiderRepository.initiateSplitFare(rideId, phones)
+                    val res = withContext(Dispatchers.IO) {
+                        RiderRepository.initiateSplitFare(rideId, phones)
+                    }
                     isSubmitting = false
-                    DialogController.dismiss()
                     if (res.isSuccess) {
-                        DialogController.showToast("Split requests queued in FastAPI payments! ₹${"%.2f".format(sharePerPerson)} / rider.")
+                        DialogController.dismiss()
+                        DialogController.showToast("Split requests sent! ₹${"%.2f".format(sharePerPerson)} / rider.")
                     } else {
                         DialogController.showToast("Failed to initiate split: ${res.exceptionOrNull()?.message ?: "Check ride status"}")
                     }
@@ -366,19 +486,27 @@ private fun SplitFarePopup() {
 // 7. Audio Recording Consent (DPDP Act 2023 Compliant)
 @Composable
 private fun AudioRecordingConsentPopup() {
-    val context = androidx.compose.ui.platform.LocalContext.current
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val activeRide = RiderRepository.activeRide.collectAsState().value
-    val rideId = activeRide?.id ?: "ride-active"
+    val rideId = activeRide?.id.orEmpty()
     val audioStatus = RiderRepository.audioRecordingStatus.collectAsState().value
     val isRecordingActive = RiderRepository.isAudioRecordingActive.collectAsState().value
+    var isUpdating by remember { mutableStateOf(false) }
 
     NeoCard(borderColor = if (isRecordingActive) CrimsonRed else SapphirePrimary) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
             Text(
                 text = "🎙️ In-Cabin Safety Recording",
                 color = TextWhite,
-                fontSize = 18.sp,
+                fontSize = 17.sp,
                 fontWeight = FontWeight.Bold,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f)
             )
             if (isRecordingActive) {
@@ -392,6 +520,8 @@ private fun AudioRecordingConsentPopup() {
                         color = CrimsonRed,
                         fontSize = 11.sp,
                         fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        softWrap = false,
                         modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                     )
                 }
@@ -415,27 +545,43 @@ private fun AudioRecordingConsentPopup() {
             Column(modifier = Modifier.padding(10.dp)) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text(text = "Passenger Consent:", color = TextMuted, fontSize = 12.sp)
                     Text(
-                        text = if (audioStatus?.passengerConsent == true) "GRANTED" else "PENDING / NOT GIVEN",
+                        text = "Passenger Consent:",
+                        color = TextMuted,
+                        fontSize = 12.sp,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Text(
+                        text = if (audioStatus?.passengerConsent == true) "GRANTED" else "PENDING",
                         color = if (audioStatus?.passengerConsent == true) EmeraldGreen else AmberGold,
                         fontSize = 12.sp,
-                        fontWeight = FontWeight.Bold
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        softWrap = false
                     )
                 }
                 Spacer(modifier = Modifier.height(4.dp))
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text(text = "Chauffeur Consent:", color = TextMuted, fontSize = 12.sp)
                     Text(
-                        text = if (audioStatus?.driverConsent == true) "GRANTED" else "AWAITING CHAUFFEUR",
+                        text = "Chauffeur Consent:",
+                        color = TextMuted,
+                        fontSize = 12.sp,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Text(
+                        text = if (audioStatus?.driverConsent == true) "GRANTED" else "AWAITING",
                         color = if (audioStatus?.driverConsent == true) EmeraldGreen else AmberGold,
                         fontSize = 12.sp,
-                        fontWeight = FontWeight.Bold
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        softWrap = false
                     )
                 }
             }
@@ -446,18 +592,24 @@ private fun AudioRecordingConsentPopup() {
         // Actions
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             NeoButton(
-                text = "Grant Consent",
+                text = if (isUpdating) "Updating..." else "Grant Consent",
                 backgroundColor = SapphirePrimary,
+                enabled = !isUpdating && rideId.isNotBlank(),
                 modifier = Modifier.weight(1f),
                 onClick = {
-                    CoroutineScope(Dispatchers.IO).launch {
-                        val result = RiderRepository.recordAudioConsent(rideId, true)
+                    isUpdating = true
+                    scope.launch {
+                        val result = withContext(Dispatchers.IO) {
+                            RiderRepository.recordAudioConsent(rideId, true)
+                        }
                         if (result.isSuccess) {
                             val data = result.getOrNull()
                             if (data?.dualConsentAchieved == true) {
-                                // Start recording service
                                 try {
-                                    val intent = android.content.Intent(context, com.vaisentra.mobility.rider.service.AudioSafetyRecordingService::class.java).apply {
+                                    val intent = android.content.Intent(
+                                        context,
+                                        com.vaisentra.mobility.rider.service.AudioSafetyRecordingService::class.java
+                                    ).apply {
                                         action = com.vaisentra.mobility.rider.service.AudioSafetyRecordingService.ACTION_START_RECORDING
                                         putExtra(com.vaisentra.mobility.rider.service.AudioSafetyRecordingService.EXTRA_RIDE_ID, rideId)
                                         putExtra(com.vaisentra.mobility.rider.service.AudioSafetyRecordingService.EXTRA_SESSION_ID, data.sessionId)
@@ -469,31 +621,51 @@ private fun AudioRecordingConsentPopup() {
                                     }
                                 } catch (_: Exception) {}
                             }
-                            RiderRepository.fetchAudioConsentStatus(rideId)
+                            withContext(Dispatchers.IO) {
+                                RiderRepository.fetchAudioConsentStatus(rideId)
+                            }
+                            isUpdating = false
+                            DialogController.dismiss()
+                            DialogController.showToast("Passenger audio recording consent granted.")
+                        } else {
+                            isUpdating = false
+                            DialogController.showToast("Consent failed: ${result.exceptionOrNull()?.message ?: "Please retry"}")
                         }
                     }
-                    DialogController.dismiss()
-                    DialogController.showToast("Passenger audio recording consent granted.")
                 }
             )
 
             NeoButton(
                 text = "Withdraw / Stop",
                 backgroundColor = SurfaceDark,
+                enabled = !isUpdating && rideId.isNotBlank(),
                 modifier = Modifier.weight(1f),
                 onClick = {
-                    CoroutineScope(Dispatchers.IO).launch {
-                        RiderRepository.withdrawAudioConsent(rideId, "Passenger withdrew consent via safety dialog")
+                    isUpdating = true
+                    scope.launch {
+                        val result = withContext(Dispatchers.IO) {
+                            RiderRepository.withdrawAudioConsent(rideId, "Passenger withdrew consent via safety dialog")
+                        }
                         try {
-                            val intent = android.content.Intent(context, com.vaisentra.mobility.rider.service.AudioSafetyRecordingService::class.java).apply {
+                            val intent = android.content.Intent(
+                                context,
+                                com.vaisentra.mobility.rider.service.AudioSafetyRecordingService::class.java
+                            ).apply {
                                 action = com.vaisentra.mobility.rider.service.AudioSafetyRecordingService.ACTION_STOP_RECORDING
                             }
                             context.stopService(intent)
                         } catch (_: Exception) {}
-                        RiderRepository.fetchAudioConsentStatus(rideId)
+                        withContext(Dispatchers.IO) {
+                            RiderRepository.fetchAudioConsentStatus(rideId)
+                        }
+                        isUpdating = false
+                        if (result.isSuccess) {
+                            DialogController.dismiss()
+                            DialogController.showToast("Safety recording stopped and consent withdrawn.")
+                        } else {
+                            DialogController.showToast("Withdraw failed: ${result.exceptionOrNull()?.message ?: "Please retry"}")
+                        }
                     }
-                    DialogController.dismiss()
-                    DialogController.showToast("Safety recording stopped and consent withdrawn.")
                 }
             )
         }
@@ -503,47 +675,95 @@ private fun AudioRecordingConsentPopup() {
 // 8. Lost Item Acknowledgment
 @Composable
 private fun LostItemAckPopup() {
+    val scope = rememberCoroutineScope()
+    var isSubmitting by remember { mutableStateOf(false) }
+
     NeoCard(borderColor = EmeraldGreen) {
         Text(text = "🎒 Lost Item Reported", color = EmeraldGreen, fontSize = 18.sp, fontWeight = FontWeight.Bold)
         Spacer(modifier = Modifier.height(8.dp))
-        Text(text = "Ticket #LOST-8291 logged. Chauffeur concierge will inspect the vehicle cabin and reach out in 15 mins.", color = TextMuted, fontSize = 13.sp)
+        Text(
+            text = "Chauffeur concierge will inspect the vehicle cabin and reach out shortly.",
+            color = TextMuted,
+            fontSize = 13.sp
+        )
         Spacer(modifier = Modifier.height(16.dp))
-        NeoButton(text = "Track Ticket Status", backgroundColor = SurfaceDark, onClick = {
-            val rideId = RiderRepository.activeRide.value?.id ?: "ride-latest"
-            CoroutineScope(Dispatchers.IO).launch {
-                RiderRepository.reportLostProperty(rideId, "CABIN_ITEM", "Lost item reported via popup dialog")
+        NeoButton(
+            text = if (isSubmitting) "Registering..." else "Confirm & Register Ticket",
+            backgroundColor = SurfaceDark,
+            enabled = !isSubmitting,
+            onClick = {
+                val rideId = RiderRepository.activeRide.value?.id
+                if (rideId.isNullOrBlank()) {
+                    DialogController.dismiss()
+                    DialogController.showToast("Select a past or active ride to report a lost item.")
+                    return@NeoButton
+                }
+                isSubmitting = true
+                scope.launch {
+                    val res = withContext(Dispatchers.IO) {
+                        RiderRepository.reportLostProperty(rideId, "CABIN_ITEM", "Lost item reported via popup dialog")
+                    }
+                    isSubmitting = false
+                    if (res.isSuccess && res.getOrNull() == true) {
+                        DialogController.dismiss()
+                        DialogController.showToast("Lost property ticket registered.")
+                    } else {
+                        DialogController.showToast("Could not register ticket: ${res.exceptionOrNull()?.message ?: "Please retry"}")
+                    }
+                }
             }
-            DialogController.dismiss()
-            DialogController.showToast("Ticket #LOST-8291 registered in Supabase.")
-        })
+        )
     }
 }
 
 // 9. Tier Upgrade
 @Composable
 private fun TierUpgradePopup() {
+    val scope = rememberCoroutineScope()
+    var isClaiming by remember { mutableStateOf(false) }
+
     NeoCard(borderColor = AmberGold) {
         Text(text = "🏆 Welcome to Green Club Gold!", color = AmberGold, fontSize = 18.sp, fontWeight = FontWeight.Bold)
         Spacer(modifier = Modifier.height(8.dp))
-        Text(text = "You've completed 25 zero-emission EV rides and offset 84.5 kg of CO2! Enjoy 10% lifetime ride discount.", color = TextMuted, fontSize = 13.sp)
+        Text(
+            text = "Complete zero-emission EV rides to offset CO2 and unlock priority Green Club discounts.",
+            color = TextMuted,
+            fontSize = 13.sp
+        )
         Spacer(modifier = Modifier.height(16.dp))
-        NeoButton(text = "Claim Gold Perks", backgroundColor = AmberGold, textColor = CanvasBlack, onClick = {
-            CoroutineScope(Dispatchers.IO).launch {
-                RiderRepository.fetchLoyaltySummary()
+        NeoButton(
+            text = if (isClaiming) "Syncing Ledger..." else "Claim Gold Perks",
+            backgroundColor = AmberGold,
+            textColor = CanvasBlack,
+            enabled = !isClaiming,
+            onClick = {
+                isClaiming = true
+                scope.launch {
+                    val res = withContext(Dispatchers.IO) {
+                        RiderRepository.fetchLoyaltySummary()
+                    }
+                    isClaiming = false
+                    if (res.isSuccess) {
+                        DialogController.dismiss()
+                        DialogController.showToast("Green Club ledger synced.")
+                    } else {
+                        DialogController.showToast("Unable to sync loyalty ledger.")
+                    }
+                }
             }
-            DialogController.dismiss()
-            DialogController.showToast("Gold perks activated in Green Club ledger.")
-        })
+        )
     }
 }
 
 // 10. Rating & Tip
 @Composable
 private fun RatingTipPopup() {
+    val scope = rememberCoroutineScope()
     val activeRide by RiderRepository.activeRide.collectAsState()
     val driverName = activeRide?.driverName ?: activeRide?.driver?.name ?: "Pilot"
-    var rating by remember { mutableStateOf(5) }
-    var tipAmount by remember { mutableStateOf(20) }
+    var rating by remember { mutableIntStateOf(5) }
+    var tipAmount by remember { mutableIntStateOf(20) }
+    var isSubmitting by remember { mutableStateOf(false) }
 
     NeoCard {
         Text(text = "⭐ Rate $driverName", color = TextWhite, fontSize = 18.sp, fontWeight = FontWeight.Bold)
@@ -569,22 +789,40 @@ private fun RatingTipPopup() {
                         .clickable { tipAmount = tip }
                         .padding(horizontal = 14.dp, vertical = 8.dp)
                 ) {
-                    Text(text = "+₹$tip", color = TextWhite, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                    Text(text = "+₹$tip", color = TextWhite, fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
                 }
             }
         }
         Spacer(modifier = Modifier.height(16.dp))
-        NeoButton(text = "Submit Rating & ₹$tipAmount Tip", backgroundColor = SapphirePrimary, onClick = {
-            val rideId = RiderRepository.activeRide.value?.id ?: "ride-latest"
-            CoroutineScope(Dispatchers.IO).launch {
-                RiderRepository.submitRating(rideId, rating, "Rating via dialog popup")
-                if (tipAmount > 0) {
-                    RiderRepository.submitTip(rideId, tipAmount)
+        NeoButton(
+            text = if (isSubmitting) "Submitting..." else "Submit Rating & ₹$tipAmount Tip",
+            backgroundColor = SapphirePrimary,
+            enabled = !isSubmitting,
+            onClick = {
+                val rideId = RiderRepository.activeRide.value?.id
+                if (rideId.isNullOrBlank()) {
+                    DialogController.dismiss()
+                    DialogController.showToast("Missing active ride for rating.")
+                    return@NeoButton
+                }
+                isSubmitting = true
+                scope.launch {
+                    val rateRes = withContext(Dispatchers.IO) {
+                        RiderRepository.submitRating(rideId, rating, "Rating via dialog popup")
+                    }
+                    val tipRes = if (rateRes.isSuccess && tipAmount > 0) {
+                        withContext(Dispatchers.IO) { RiderRepository.submitTip(rideId, tipAmount) }
+                    } else null
+                    isSubmitting = false
+                    if (rateRes.isSuccess && rateRes.getOrNull() == true && (tipRes == null || tipRes.isSuccess)) {
+                        DialogController.dismiss()
+                        DialogController.showToast("Rating & ₹$tipAmount tip recorded!")
+                    } else {
+                        DialogController.showToast("Failed to submit rating/tip. Please retry.")
+                    }
                 }
             }
-            DialogController.dismiss()
-            DialogController.showToast("Rating & ₹$tipAmount tip recorded in Supabase!")
-        })
+        )
     }
 }
 
@@ -594,11 +832,11 @@ private fun SurgeNoticePopup() {
     NeoCard(borderColor = AmberGold) {
         Text(text = "⚡ Peak Corridor Demand", color = AmberGold, fontSize = 18.sp, fontWeight = FontWeight.Bold)
         Spacer(modifier = Modifier.height(8.dp))
-        Text(text = "High demand near Anand Vihar Metro. Fares are 1.35x standard tariff to mobilize nearby pilots.", color = TextMuted, fontSize = 13.sp)
+        Text(text = "High demand nearby. Peak fares mobilize additional nearby EV pilots.", color = TextMuted, fontSize = 13.sp)
         Spacer(modifier = Modifier.height(16.dp))
-        NeoButton(text = "Accept 1.35x Surge", backgroundColor = AmberGold, textColor = CanvasBlack, onClick = {
+        NeoButton(text = "Acknowledge Surge", backgroundColor = AmberGold, textColor = CanvasBlack, onClick = {
             DialogController.dismiss()
-            DialogController.showToast("1.35x Surge tariff accepted.")
+            DialogController.showToast("Surge tariff acknowledged.")
         })
     }
 }
@@ -609,7 +847,7 @@ private fun OutOfGeofencePopup() {
     NeoCard(borderColor = AmberGold) {
         Text(text = "🗺️ Outside Transit Geofence", color = AmberGold, fontSize = 18.sp, fontWeight = FontWeight.Bold)
         Spacer(modifier = Modifier.height(8.dp))
-        Text(text = "Destination pin is 4.5 km beyond our electric 3-wheeler operating boundary. Please select a point within Delhi NCR urban corridor.", color = TextMuted, fontSize = 13.sp)
+        Text(text = "Destination pin is outside our electric 3-wheeler operating boundary. Please select a point within an active urban corridor.", color = TextMuted, fontSize = 13.sp)
         Spacer(modifier = Modifier.height(16.dp))
         NeoButton(text = "Adjust Drop-off Pin", backgroundColor = SapphirePrimary, onClick = { DialogController.dismiss() })
     }
@@ -621,11 +859,11 @@ private fun GpsCalibrationPopup() {
     NeoCard {
         Text(text = "📡 Calibrate GPS Precision", color = TextWhite, fontSize = 18.sp, fontWeight = FontWeight.Bold)
         Spacer(modifier = Modifier.height(8.dp))
-        Text(text = "Enable Wi-Fi location scanning for sub-3-meter pickup beacon accuracy.", color = TextMuted, fontSize = 13.sp)
+        Text(text = "Enable Wi-Fi location scanning for high-precision pickup beacon accuracy.", color = TextMuted, fontSize = 13.sp)
         Spacer(modifier = Modifier.height(16.dp))
         NeoButton(text = "Calibrate Location", backgroundColor = SapphirePrimary, onClick = {
             DialogController.dismiss()
-            DialogController.showToast("GPS Precision: ±2.5m (Optimal)")
+            DialogController.showToast("Location calibration requested.")
         })
     }
 }
@@ -633,18 +871,34 @@ private fun GpsCalibrationPopup() {
 // 14. Biometric Passkey
 @Composable
 private fun BiometricPasskeyPopup() {
+    val scope = rememberCoroutineScope()
+    var isEnrolling by remember { mutableStateOf(false) }
+
     NeoCard {
         Text(text = "🛡️ Enable Biometric Passkey", color = TextWhite, fontSize = 18.sp, fontWeight = FontWeight.Bold)
         Spacer(modifier = Modifier.height(8.dp))
         Text(text = "Use Fingerprint or Face ID for instant 1-tap ride authorization without SMS OTP delays.", color = TextMuted, fontSize = 13.sp)
         Spacer(modifier = Modifier.height(16.dp))
-        NeoButton(text = "Enrol Hardware Biometrics", backgroundColor = SapphirePrimary, onClick = {
-            CoroutineScope(Dispatchers.IO).launch {
-                RiderRepository.registerPasskey("passkey-hw-cred-modal", "secp256r1-public-key-blob")
+        NeoButton(
+            text = if (isEnrolling) "Enrolling Passkey..." else "Enrol Hardware Biometrics",
+            backgroundColor = SapphirePrimary,
+            enabled = !isEnrolling,
+            onClick = {
+                isEnrolling = true
+                scope.launch {
+                    val res = withContext(Dispatchers.IO) {
+                        RiderRepository.registerPasskey("passkey-hw-cred-modal", "secp256r1-public-key-blob")
+                    }
+                    isEnrolling = false
+                    if (res.isSuccess) {
+                        DialogController.dismiss()
+                        DialogController.showToast("Biometric Passkey Enrolled!")
+                    } else {
+                        DialogController.showToast("Enrollment failed: ${res.exceptionOrNull()?.message ?: "Please retry"}")
+                    }
+                }
             }
-            DialogController.dismiss()
-            DialogController.showToast("Biometric Passkey Enrolled in Supabase!")
-        })
+        )
     }
 }
 
@@ -688,32 +942,40 @@ private fun AirportDelayPopup() {
 
                     val currentRide = activeRide
                     if (currentRide != null) {
-                        val res = RiderRepository.syncFlightDelay(currentRide.id, flightCode.trim())
-                        isRescheduling = false
-                        DialogController.dismiss()
+                        val res = withContext(Dispatchers.IO) {
+                            RiderRepository.syncFlightDelay(currentRide.id, flightCode.trim())
+                        }
                         if (res.isSuccess) {
-                            DialogController.showToast("Chauffeur pickup rescheduled to +45 mins via FastAPI!")
+                            isRescheduling = false
+                            DialogController.dismiss()
+                            DialogController.showToast("Chauffeur pickup rescheduled to +45 mins!")
                         } else {
-                            val res2 = RiderRepository.rescheduleRide(currentRide.id, newPickupTimeIso, "Flight delay auto-reschedule", flightCode.trim())
+                            val res2 = withContext(Dispatchers.IO) {
+                                RiderRepository.rescheduleRide(currentRide.id, newPickupTimeIso, "Flight delay auto-reschedule", flightCode.trim())
+                            }
+                            isRescheduling = false
                             if (res2.isSuccess) {
-                                DialogController.showToast("Chauffeur pickup rescheduled via FastAPI.")
+                                DialogController.dismiss()
+                                DialogController.showToast("Chauffeur pickup rescheduled.")
                             } else {
-                                DialogController.showToast("Could not reschedule ride: ${res.exceptionOrNull()?.message}")
+                                DialogController.showToast("Could not reschedule ride: ${res2.exceptionOrNull()?.message}")
                             }
                         }
                     } else {
                         val draft = RiderRepository.bookingDraft.value
                         val dest = draft.destinationAddress
-                        val res = RiderRepository.scheduleRideBooking(
-                            pickup = "IGI Airport Terminal 3 VIP Hub",
-                            dest = dest,
-                            pickupTimeIso = newPickupTimeIso,
-                            pickupLat = 28.5562,
-                            pickupLng = 77.1000
-                        )
+                        val res = withContext(Dispatchers.IO) {
+                            RiderRepository.scheduleRideBooking(
+                                pickup = "IGI Airport Terminal 3 VIP Hub",
+                                dest = dest,
+                                pickupTimeIso = newPickupTimeIso,
+                                pickupLat = 28.5562,
+                                pickupLng = 77.1000
+                            )
+                        }
                         isRescheduling = false
-                        DialogController.dismiss()
                         if (res.isSuccess) {
+                            DialogController.dismiss()
                             DialogController.showToast("New airport pickup scheduled for delayed flight $flightCode.")
                         } else {
                             DialogController.showToast("Booking failed: ${res.exceptionOrNull()?.message}")
@@ -724,4 +986,3 @@ private fun AirportDelayPopup() {
         )
     }
 }
-

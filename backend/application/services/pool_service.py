@@ -1,3 +1,4 @@
+import asyncio
 import math
 import uuid
 import secrets
@@ -151,8 +152,51 @@ class PoolService:
         eligible_candidates: List[Dict[str, Any]] = []
         rejection_logs: List[Dict[str, Any]] = []
 
-        direct_route = await self.maps_provider.get_route(pickup_lat, pickup_lng, dest_lat, dest_lng)
+        seat_eligible_trips = [
+            trip for trip in candidate_trips
+            if (trip.max_seats - trip.reserved_seats) >= seats_requested
+        ]
+        stops_by_trip: Dict[str, List[PooledTripStop]] = {}
+        if seat_eligible_trips:
+            trip_ids = [trip.id for trip in seat_eligible_trips]
+            stops_stmt = (
+                select(PooledTripStop)
+                .where(
+                    PooledTripStop.pooled_trip_id.in_(trip_ids),
+                    PooledTripStop.status != "SKIPPED",
+                )
+                .order_by(PooledTripStop.pooled_trip_id.asc(), PooledTripStop.sequence_order.asc())
+            )
+            stops_res = await self.db.execute(stops_stmt)
+            for stop in stops_res.scalars().all():
+                stops_by_trip.setdefault(stop.pooled_trip_id, []).append(stop)
+
+        sem = asyncio.Semaphore(5)
+
+        async def _bounded_get_route(lat1: float, lng1: float, lat2: float, lng2: float):
+            async with sem:
+                return await self.maps_provider.get_route(lat1, lng1, lat2, lng2)
+
+        route_tasks = []
+        trips_needing_routes: List[PooledTrip] = []
+        for trip in seat_eligible_trips:
+            existing_stops = stops_by_trip.get(trip.id, [])
+            if existing_stops:
+                first_stop = existing_stops[0]
+                last_stop = existing_stops[-1]
+                trips_needing_routes.append(trip)
+                route_tasks.append(_bounded_get_route(first_stop.latitude, first_stop.longitude, pickup_lat, pickup_lng))
+                route_tasks.append(_bounded_get_route(dest_lat, dest_lng, last_stop.latitude, last_stop.longitude))
+
+        direct_route_task = _bounded_get_route(pickup_lat, pickup_lng, dest_lat, dest_lng)
+        gathered = await asyncio.gather(direct_route_task, *route_tasks)
+        direct_route = gathered[0]
+        route_results = gathered[1:]
         direct_dist = direct_route.distance_km
+
+        trip_legs: Dict[str, Tuple[Any, Any]] = {}
+        for idx, trip in enumerate(trips_needing_routes):
+            trip_legs[trip.id] = (route_results[idx * 2], route_results[idx * 2 + 1])
 
         for trip in candidate_trips:
             trip_remaining_seats = trip.max_seats - trip.reserved_seats
@@ -164,14 +208,7 @@ class PoolService:
                 })
                 continue
 
-            # Load active stops for this trip
-            stops_stmt = select(PooledTripStop).where(
-                PooledTripStop.pooled_trip_id == trip.id,
-                PooledTripStop.status != "SKIPPED"
-            ).order_by(PooledTripStop.sequence_order)
-            stops_res = await self.db.execute(stops_stmt)
-            existing_stops = stops_res.scalars().all()
-
+            existing_stops = stops_by_trip.get(trip.id, [])
             if not existing_stops:
                 # Open trip with no stops yet
                 eligible_candidates.append({
@@ -186,15 +223,11 @@ class PoolService:
 
             # Heuristic detour calculation:
             # Distance from first stop to new pickup, and from new dropoff to last stop
-            first_stop = existing_stops[0]
-            last_stop = existing_stops[-1]
+            leg1, leg2 = trip_legs[trip.id]
 
-            leg1 = await self.maps_provider.get_route(first_stop.latitude, first_stop.longitude, pickup_lat, pickup_lng)
-            leg2 = await self.maps_provider.get_route(dest_lat, dest_lng, last_stop.latitude, last_stop.longitude)
-            
             # Detour estimate
             detour_km = round(max(0.0, (leg1.distance_km + leg2.distance_km) - (direct_dist * 0.5)), 2)
-            
+
             if detour_km > max_detour_km:
                 rejection_logs.append({
                     "trip_id": trip.id,

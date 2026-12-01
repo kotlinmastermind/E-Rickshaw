@@ -1,13 +1,103 @@
 package com.vaisentra.mobility.driver.data
 
 import android.util.Log
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
 import org.json.JSONObject
-import java.util.concurrent.TimeUnit
+
+/**
+ * Pure JSON parser for DISPATCH_OFFER WebSocket frames.
+ */
+internal fun parseDispatchOfferJson(raw: String): DispatchOfferDto? {
+    val element = try {
+        com.google.gson.JsonParser.parseString(raw)
+    } catch (_: Exception) {
+        return null
+    }
+    if (!element.isJsonObject) return null
+    val json = element.asJsonObject
+
+    fun optString(key: String, fallback: String = ""): String {
+        val el = json.get(key) ?: return fallback
+        return if (!el.isJsonNull && el.isJsonPrimitive) el.asString else fallback
+    }
+    fun optInt(key: String, fallback: Int): Int {
+        val el = json.get(key) ?: return fallback
+        return if (!el.isJsonNull && el.isJsonPrimitive) {
+            try { el.asInt } catch (_: Exception) { fallback }
+        } else fallback
+    }
+    fun optLongOrNull(key: String): Long? {
+        val el = json.get(key) ?: return null
+        return if (!el.isJsonNull && el.isJsonPrimitive) {
+            try { el.asLong } catch (_: Exception) { null }
+        } else null
+    }
+    fun optDoubleOrNull(key: String): Double? {
+        val el = json.get(key) ?: return null
+        return if (!el.isJsonNull && el.isJsonPrimitive) {
+            try { el.asDouble } catch (_: Exception) { null }
+        } else null
+    }
+    fun optBooleanOrNull(key: String): Boolean? {
+        val el = json.get(key) ?: return null
+        return if (!el.isJsonNull && el.isJsonPrimitive) {
+            try { el.asBoolean } catch (_: Exception) { null }
+        } else null
+    }
+
+    val rideId = optString("ride_id")
+    val assignmentId = optString("assignment_id")
+    val expiresAt = optString("expires_at")
+    val timeoutSeconds = optInt("timeout_seconds", 0)
+    if (rideId.isBlank() || assignmentId.isBlank() || expiresAt.isBlank() || timeoutSeconds <= 0) {
+        return null
+    }
+
+    val fareCents = optLongOrNull("estimated_fare_cents")
+        ?: optDoubleOrNull("estimated_fare_rupees")?.let { (it * 100.0).toLong() }
+        ?: 0L
+
+    val driverEarningsCents = optLongOrNull("estimated_driver_earnings_cents") ?: 0L
+    val commissionCents = optLongOrNull("estimated_commission_cents")
+    val commissionPercentage = optDoubleOrNull("estimated_commission_percentage")
+    val commissionClassification = optString("commission_classification").takeIf { it.isNotBlank() }
+    val commissionEstimateAvailable = optBooleanOrNull("commission_estimate_available")
+        ?: (commissionCents != null)
+
+    return DispatchOfferDto(
+        rideId = rideId,
+        assignmentId = assignmentId,
+        passengerName = optString("passenger_name"),
+        passengerPhone = optString("passenger_phone"),
+        passengerRating = optDoubleOrNull("passenger_rating") ?: 0.0,
+        pickupAddress = optString("pickup_address"),
+        destinationAddress = optString("destination_address").ifBlank { optString("destination_area") },
+        vehicleCategory = optString("vehicle_category"),
+        distanceKm = optDoubleOrNull("estimated_trip_distance_km")
+            ?: optDoubleOrNull("distance_km")
+            ?: 0.0,
+        pickupDistanceKm = optDoubleOrNull("pickup_distance_km"),
+        pickupDurationMinutes = optInt("pickup_duration_minutes", -1).takeIf { it >= 0 },
+        tripDurationMinutes = optInt("trip_duration_minutes", -1).takeIf { it >= 0 },
+        estimatedFareCents = fareCents,
+        estimatedDriverEarningsCents = driverEarningsCents,
+        estimatedCommissionCents = commissionCents,
+        estimatedCommissionPercentage = commissionPercentage,
+        commissionClassification = commissionClassification,
+        commissionEstimateAvailable = commissionEstimateAvailable,
+        paymentMode = optString("payment_mode"),
+        expiresAt = expiresAt,
+        escalationLevel = optInt("escalation_level", 0),
+        timeoutSeconds = timeoutSeconds
+    )
+}
 
 /**
  * Real-time WebSocket Client for DriverGo Pilot Cockpit
@@ -22,9 +112,18 @@ object DriverWebSocketClient {
     private var rideTrackingWebSocket: WebSocket? = null
     private var activeTrackingRideId: String? = null
     private var dispatchReconnectAttempt: Int = 0
+    private var rideTrackingReconnectAttempt: Int = 0
     @Volatile
     private var isManualShutdown: Boolean = false
     private val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
+    private var pendingDispatchReconnect: Runnable? = null
+    private var pendingRideTrackingReconnect: Runnable? = null
+
+    private val _isDispatchConnected = MutableStateFlow(false)
+    val isDispatchConnected: StateFlow<Boolean> = _isDispatchConnected.asStateFlow()
+
+    private val _isRideTrackingConnected = MutableStateFlow(false)
+    val isRideTrackingConnected: StateFlow<Boolean> = _isRideTrackingConnected.asStateFlow()
 
     private fun handleSessionRevoked() {
         isManualShutdown = true
@@ -34,22 +133,44 @@ object DriverWebSocketClient {
         mainHandler.post { DriverNetworkClient.onAuthExpired?.invoke() }
     }
 
+    internal fun computeReconnectDelayMs(attempt: Int): Long {
+        return (1500L shl attempt.coerceAtMost(4)).coerceAtMost(24_000L)
+    }
+
     private fun scheduleDispatchReconnect() {
-        if (isManualShutdown || DriverNetworkClient.authToken.isNullOrBlank()) return
-        val delayMs = (1500L shl dispatchReconnectAttempt.coerceAtMost(4)).coerceAtMost(24_000L)
+        if (isManualShutdown || !DriverRepository.isOnline.value || DriverNetworkClient.authToken.isNullOrBlank()) return
+        pendingDispatchReconnect?.let { mainHandler.removeCallbacks(it) }
+        val delayMs = computeReconnectDelayMs(dispatchReconnectAttempt)
         dispatchReconnectAttempt++
-        mainHandler.postDelayed({
-            if (!isManualShutdown && dispatchWebSocket == null && !DriverNetworkClient.authToken.isNullOrBlank()) {
+        val task = Runnable {
+            pendingDispatchReconnect = null
+            if (!isManualShutdown && DriverRepository.isOnline.value && dispatchWebSocket == null && !DriverNetworkClient.authToken.isNullOrBlank()) {
                 connectDispatchChannel()
             }
-        }, delayMs)
+        }
+        pendingDispatchReconnect = task
+        mainHandler.postDelayed(task, delayMs)
+    }
+
+    private fun scheduleRideTrackingReconnect(rideId: String) {
+        val activeRideId = DriverRepository.activeRide.value?.id
+        if (isManualShutdown || activeRideId != rideId || DriverNetworkClient.authToken.isNullOrBlank()) return
+        pendingRideTrackingReconnect?.let { mainHandler.removeCallbacks(it) }
+        val delayMs = computeReconnectDelayMs(rideTrackingReconnectAttempt)
+        rideTrackingReconnectAttempt++
+        val task = Runnable {
+            pendingRideTrackingReconnect = null
+            val currentActive = DriverRepository.activeRide.value?.id
+            if (!isManualShutdown && currentActive == rideId && rideTrackingWebSocket == null && !DriverNetworkClient.authToken.isNullOrBlank()) {
+                connectRideTracking(rideId)
+            }
+        }
+        pendingRideTrackingReconnect = task
+        mainHandler.postDelayed(task, delayMs)
     }
 
     private val client: OkHttpClient by lazy {
-        OkHttpClient.Builder()
-            .readTimeout(0, TimeUnit.MILLISECONDS)
-            .pingInterval(25, TimeUnit.SECONDS)
-            .build()
+        DriverNetworkClient.newWebSocketClient(pingIntervalSeconds = 25L)
     }
 
     private fun buildWsBaseUrl(): String {
@@ -69,6 +190,8 @@ object DriverWebSocketClient {
         }
         if (dispatchWebSocket != null) return
         isManualShutdown = false
+        pendingDispatchReconnect?.let { mainHandler.removeCallbacks(it) }
+        pendingDispatchReconnect = null
 
         val targetUrl = "${buildWsBaseUrl()}/api/v1/ws/driver/dispatch"
         val request = Request.Builder()
@@ -79,7 +202,9 @@ object DriverWebSocketClient {
         Log.i(TAG, "Connecting Driver Dispatch WebSocket: $targetUrl")
         dispatchWebSocket = client.newWebSocket(request, object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
+                if (this@DriverWebSocketClient.dispatchWebSocket !== webSocket) return
                 dispatchReconnectAttempt = 0
+                _isDispatchConnected.value = true
                 Log.i(TAG, "Driver Dispatch WebSocket connected.")
             }
 
@@ -96,60 +221,16 @@ object DriverWebSocketClient {
                             handleSessionRevoked()
                         }
                         eventType == "DISPATCH_OFFER" -> {
-                            val rideId = json.optString("ride_id", "")
-                            val assignmentId = json.optString("assignment_id", "")
-                            val expiresAt = json.optString("expires_at", "")
-                            val timeoutSeconds = json.optInt("timeout_seconds", 0)
-                            if (rideId.isBlank() || assignmentId.isBlank() || expiresAt.isBlank() || timeoutSeconds <= 0) {
+                            val offer = parseDispatchOfferJson(text)
+                            if (offer == null) {
                                 Log.w(TAG, "Ignoring dispatch offer without a live persisted assignment identity/expiry.")
                                 return
                             }
 
-                            val fareCents = when {
-                                json.has("estimated_fare_cents") && !json.isNull("estimated_fare_cents") ->
-                                    json.optLong("estimated_fare_cents", 0L)
-                                json.has("estimated_fare_rupees") ->
-                                    (json.optDouble("estimated_fare_rupees", 0.0) * 100).toLong()
-                                else -> 0L
-                            }
-
-                            val pickupDistKm = if (json.has("pickup_distance_km") && !json.isNull("pickup_distance_km")) {
-                                json.optDouble("pickup_distance_km", 0.0)
-                            } else null
-
-                            val pickupEta = if (json.has("pickup_duration_minutes") && !json.isNull("pickup_duration_minutes")) {
-                                json.optInt("pickup_duration_minutes", 3)
-                            } else null
-
-                            val tripEta = if (json.has("trip_duration_minutes") && !json.isNull("trip_duration_minutes")) {
-                                json.optInt("trip_duration_minutes", 12)
-                            } else null
-
-                            val offer = DispatchOfferDto(
-                                rideId = rideId,
-                                assignmentId = assignmentId,
-                                passengerName = json.optString("passenger_name", ""),
-                                passengerPhone = json.optString("passenger_phone", ""),
-                                passengerRating = json.optDouble("passenger_rating", 0.0),
-                                pickupAddress = json.optString("pickup_address", ""),
-                                destinationAddress = json.optString(
-                                    "destination_address",
-                                    json.optString("destination_area", "")
-                                ),
-                                distanceKm = json.optDouble("estimated_trip_distance_km", json.optDouble("distance_km", 0.0)),
-                                pickupDistanceKm = pickupDistKm,
-                                pickupDurationMinutes = pickupEta,
-                                tripDurationMinutes = tripEta,
-                                estimatedFareCents = fareCents,
-                                paymentMode = json.optString("payment_mode", ""),
-                                expiresAt = expiresAt,
-                                timeoutSeconds = timeoutSeconds
-                            )
-
                             // Send delivery acknowledgement expected by backend ws.py
                             val ackPayload = JSONObject().apply {
                                 put("type", "OFFER_ACK")
-                                put("ride_id", rideId)
+                                put("ride_id", offer.rideId)
                             }
                             webSocket.send(ackPayload.toString())
 
@@ -165,6 +246,7 @@ object DriverWebSocketClient {
                 Log.i(TAG, "Driver Dispatch WebSocket closed: $code $reason")
                 if (this@DriverWebSocketClient.dispatchWebSocket === webSocket) {
                     this@DriverWebSocketClient.dispatchWebSocket = null
+                    _isDispatchConnected.value = false
                     if (code != 1000 && code != 1008) scheduleDispatchReconnect()
                 }
             }
@@ -173,6 +255,7 @@ object DriverWebSocketClient {
                 Log.w(TAG, "Driver Dispatch WebSocket failure (${response?.code}): ${t.message}")
                 if (this@DriverWebSocketClient.dispatchWebSocket === webSocket) {
                     this@DriverWebSocketClient.dispatchWebSocket = null
+                    _isDispatchConnected.value = false
                     if (response?.code != 401 && response?.code != 403) scheduleDispatchReconnect()
                 }
             }
@@ -187,6 +270,7 @@ object DriverWebSocketClient {
         }
         if (rideTrackingWebSocket != null && activeTrackingRideId == rideId) return
         disconnectRideTracking()
+        isManualShutdown = false
         activeTrackingRideId = rideId
 
         val targetUrl = "${buildWsBaseUrl()}/api/v1/ws/rides/$rideId/tracking"
@@ -198,6 +282,9 @@ object DriverWebSocketClient {
         Log.i(TAG, "Connecting Pilot Ride Tracking WebSocket: $targetUrl")
         rideTrackingWebSocket = client.newWebSocket(request, object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
+                if (this@DriverWebSocketClient.rideTrackingWebSocket !== webSocket) return
+                rideTrackingReconnectAttempt = 0
+                _isRideTrackingConnected.value = true
                 Log.i(TAG, "Pilot Ride Tracking WebSocket connected for $rideId")
             }
 
@@ -257,7 +344,12 @@ object DriverWebSocketClient {
             override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
                 if (rideTrackingWebSocket === webSocket && activeTrackingRideId == rideId) {
                     rideTrackingWebSocket = null
-                    activeTrackingRideId = null
+                    _isRideTrackingConnected.value = false
+                    if (code != 1000 && code != 1008) {
+                        scheduleRideTrackingReconnect(rideId)
+                    } else {
+                        activeTrackingRideId = null
+                    }
                 }
             }
 
@@ -265,25 +357,40 @@ object DriverWebSocketClient {
                 Log.w(TAG, "Ride tracking WebSocket failure: ${t.message}")
                 if (rideTrackingWebSocket === webSocket && activeTrackingRideId == rideId) {
                     rideTrackingWebSocket = null
-                    activeTrackingRideId = null
+                    _isRideTrackingConnected.value = false
+                    if (response?.code != 401 && response?.code != 403) {
+                        scheduleRideTrackingReconnect(rideId)
+                    } else {
+                        activeTrackingRideId = null
+                    }
                 }
             }
         })
     }
 
     fun disconnectRideTracking() {
+        pendingRideTrackingReconnect?.let { mainHandler.removeCallbacks(it) }
+        pendingRideTrackingReconnect = null
+        rideTrackingReconnectAttempt = 0
         try {
             rideTrackingWebSocket?.close(1000, "Trip concluded")
         } catch (_: Exception) {}
         rideTrackingWebSocket = null
         activeTrackingRideId = null
+        _isRideTrackingConnected.value = false
     }
 
     fun disconnectAll() {
+        isManualShutdown = true
+        mainHandler.removeCallbacksAndMessages(null)
+        pendingDispatchReconnect = null
+        pendingRideTrackingReconnect = null
+        dispatchReconnectAttempt = 0
         disconnectRideTracking()
         try {
             dispatchWebSocket?.close(1000, "Driver went offline")
         } catch (_: Exception) {}
         dispatchWebSocket = null
+        _isDispatchConnected.value = false
     }
 }

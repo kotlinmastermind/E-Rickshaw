@@ -4,6 +4,7 @@ Combines H3 concentric hexagonal grid search with Redis fast telemetry,
 driver status verification, active cooldown checks, and vehicle eligibility.
 """
 import logging
+import time
 from typing import Optional, Dict, Any, List, Set
 from dataclasses import dataclass
 
@@ -74,6 +75,56 @@ class DriverEligibilityService:
 
         return True
 
+    async def _batch_filter_eligible_drivers(
+        self,
+        driver_ids: List[str],
+        ride_id: Optional[str] = None,
+        max_age_seconds: int = FRESHNESS_THRESHOLD_SECONDS,
+    ) -> List[str]:
+        """Batch-check dispatch lock, ride cooldown, and GPS freshness in one Redis pipeline."""
+        if not driver_ids:
+            return []
+
+        async def _run_pipeline() -> List[Any]:
+            async with redis_client.pipeline() as pipe:
+                for d_id in driver_ids:
+                    pipe.exists(f"dispatch:lock:{d_id}")
+                    if ride_id:
+                        pipe.exists(f"cooldown:{d_id}:{ride_id}")
+                    pipe.get(f"driver:last_seen:{d_id}")
+                return await pipe.execute()
+
+        try:
+            results = await _run_pipeline()
+        except Exception:
+            results = await _run_pipeline()
+
+        stride = 3 if ride_id else 2
+        now_epoch = time.time()
+        eligible: List[str] = []
+        for idx, d_id in enumerate(driver_ids):
+            offset = idx * stride
+            is_locked = bool(results[offset])
+            if is_locked:
+                continue
+            if ride_id:
+                on_cooldown = bool(results[offset + 1])
+                if on_cooldown:
+                    continue
+                last_seen_raw = results[offset + 2]
+            else:
+                last_seen_raw = results[offset + 1]
+
+            if not last_seen_raw:
+                continue
+            try:
+                age_seconds = now_epoch - float(last_seen_raw)
+            except (ValueError, TypeError):
+                continue
+            if 0 <= age_seconds <= max_age_seconds:
+                eligible.append(d_id)
+        return eligible
+
     async def discover_eligible_candidates(
         self,
         pickup_lat: float,
@@ -112,93 +163,100 @@ class DriverEligibilityService:
         pickup_cell = h3_service.get_h3_cell(pickup_lat, pickup_lng)
         search_rings = h3_service.get_progressive_search_rings(pickup_cell, max_rings=max_rings)
 
-        # Cold-start & Redis recovery check: if no drivers in cells and DB is present, rebuild index
-        if self.db:
-            all_target_cells: Set[str] = set()
-            for ring in search_rings:
-                all_target_cells.update(ring)
-            if not await self.live_loc.get_drivers_in_cells(all_target_cells):
-                await self.live_loc.rebuild_h3_index_from_db()
+        async def _scan_rings() -> tuple[List[CandidateDriver], Set[str]]:
+            collected: List[CandidateDriver] = []
+            seen_ids: Set[str] = set()
 
-        all_candidate_drivers: List[CandidateDriver] = []
-        already_seen_driver_ids: Set[str] = set()
+            for ring_idx, ring_cells in enumerate(search_rings):
+                # Fast O(1) Redis set lookup for all drivers in this ring
+                driver_ids_in_ring = await self.live_loc.get_drivers_in_cells(ring_cells)
+                candidate_ids_in_ring = [
+                    d_id for d_id in driver_ids_in_ring if d_id not in seen_ids
+                ]
+                if not candidate_ids_in_ring:
+                    continue
 
-        for ring_idx, ring_cells in enumerate(search_rings):
-            # Fast O(1) Redis set union for all drivers in this ring
-            driver_ids_in_ring = await self.live_loc.get_drivers_in_cells(ring_cells)
-            candidate_ids_in_ring = [
-                d_id for d_id in driver_ids_in_ring if d_id not in already_seen_driver_ids
-            ]
+                seen_ids.update(candidate_ids_in_ring)
 
-            if not candidate_ids_in_ring:
-                continue
-
-            # Filter candidates through Redis fast eligibility checks
-            eligible_ring_ids: List[str] = []
-            for d_id in candidate_ids_in_ring:
-                already_seen_driver_ids.add(d_id)
-                if await self.is_driver_eligible_for_offer(d_id, ride_id=ride_id):
-                    eligible_ring_ids.append(d_id)
-
-            if not eligible_ring_ids:
-                continue
-
-            # Batch retrieve database profiles and vehicle assignments if DB session is available
-            db_profile_map: Dict[str, Dict[str, Any]] = {}
-            if self.db:
-                if required_service_area_id:
-                    from backend.application.services.service_area_service import ServiceAreaService
-                    assigned_ids = await ServiceAreaService(self.db).active_driver_ids(
-                        required_service_area_id, eligible_ring_ids
-                    )
-                    eligible_ring_ids = [driver_id for driver_id in eligible_ring_ids if driver_id in assigned_ids]
-                db_profile_map = await self._batch_fetch_driver_profiles(
-                    eligible_ring_ids, required_category_id=required_category_id
+                # Batch-check lock, cooldown, and freshness via single Redis pipeline
+                eligible_ring_ids = await self._batch_filter_eligible_drivers(
+                    candidate_ids_in_ring, ride_id=ride_id
                 )
-                # Keep only those approved and matching required category
-                eligible_ring_ids = [d_id for d_id in eligible_ring_ids if d_id in db_profile_map]
-
-            # Construct CandidateDriver objects
-            for d_id in eligible_ring_ids:
-                loc = await self.live_loc.get_driver_live_location(d_id)
-                if not loc:
+                if not eligible_ring_ids:
                     continue
 
-                lat = loc.get("latitude")
-                lng = loc.get("longitude")
-                if lat is None or lng is None:
+                # Batch retrieve database profiles and vehicle assignments if DB session is available
+                db_profile_map: Dict[str, Dict[str, Any]] = {}
+                if self.db:
+                    if required_service_area_id:
+                        from backend.application.services.service_area_service import ServiceAreaService
+                        assigned_ids = await ServiceAreaService(self.db).active_driver_ids(
+                            required_service_area_id, eligible_ring_ids
+                        )
+                        eligible_ring_ids = [driver_id for driver_id in eligible_ring_ids if driver_id in assigned_ids]
+                    db_profile_map = await self._batch_fetch_driver_profiles(
+                        eligible_ring_ids, required_category_id=required_category_id
+                    )
+                    # Keep only those approved and matching required category
+                    eligible_ring_ids = [d_id for d_id in eligible_ring_ids if d_id in db_profile_map]
+
+                if not eligible_ring_ids:
                     continue
-                if area_boundary:
-                    from backend.application.services.service_area_service import ServiceAreaService
-                    if not ServiceAreaService.location_is_inside_boundary(
-                        lat, lng, area_boundary[0], area_boundary[1]
-                    ):
+
+                # Batch-fetch live locations via MGET instead of per-driver GETs
+                live_locations_map = await self.live_loc.get_drivers_live_locations_batch(eligible_ring_ids)
+
+                # Construct CandidateDriver objects
+                for d_id in eligible_ring_ids:
+                    loc = live_locations_map.get(d_id)
+                    if not loc:
                         continue
 
-                h_dist = h3_service.haversine_distance_km(pickup_lat, pickup_lng, lat, lng)
+                    lat = loc.get("latitude")
+                    lng = loc.get("longitude")
+                    if lat is None or lng is None:
+                        continue
+                    if area_boundary:
+                        from backend.application.services.service_area_service import ServiceAreaService
+                        if not ServiceAreaService.location_is_inside_boundary(
+                            lat, lng, area_boundary[0], area_boundary[1]
+                        ):
+                            continue
 
-                prof = db_profile_map.get(d_id, {})
-                candidate = CandidateDriver(
-                    driver_id=d_id,
-                    user_id=prof.get("user_id"),
-                    latitude=lat,
-                    longitude=lng,
-                    heading=loc.get("heading"),
-                    speed_mps=loc.get("speed_mps"),
-                    accuracy_m=loc.get("accuracy_m"),
-                    h3_cell=loc.get("h3_cell") or h3_service.get_h3_cell(lat, lng),
-                    ring_index=ring_idx,
-                    haversine_distance_km=round(h_dist, 3),
-                    rating_average=prof.get("rating_average"),
-                    total_trips=prof.get("total_trips", 0),
-                    wallet_balance_cents=prof.get("wallet_balance_cents", 0),
-                    vehicle_category_id=prof.get("vehicle_category_id")
-                )
-                all_candidate_drivers.append(candidate)
+                    h_dist = h3_service.haversine_distance_km(pickup_lat, pickup_lng, lat, lng)
 
-            # If we've gathered enough candidates, we don't need to expand to further outer rings
-            if len(all_candidate_drivers) >= max_candidates:
-                break
+                    prof = db_profile_map.get(d_id, {})
+                    candidate = CandidateDriver(
+                        driver_id=d_id,
+                        user_id=prof.get("user_id"),
+                        latitude=lat,
+                        longitude=lng,
+                        heading=loc.get("heading"),
+                        speed_mps=loc.get("speed_mps"),
+                        accuracy_m=loc.get("accuracy_m"),
+                        h3_cell=loc.get("h3_cell") or h3_service.get_h3_cell(lat, lng),
+                        ring_index=ring_idx,
+                        haversine_distance_km=round(h_dist, 3),
+                        rating_average=prof.get("rating_average"),
+                        total_trips=prof.get("total_trips", 0),
+                        wallet_balance_cents=prof.get("wallet_balance_cents", 0),
+                        vehicle_category_id=prof.get("vehicle_category_id")
+                    )
+                    collected.append(candidate)
+
+                # If we've gathered enough candidates, we don't need to expand to further outer rings
+                if len(collected) >= max_candidates:
+                    break
+
+            return collected, seen_ids
+
+        all_candidate_drivers, already_seen_driver_ids = await _scan_rings()
+
+        # Cold-start & Redis recovery check: only rebuild if ring scan found zero drivers
+        if self.db and not already_seen_driver_ids:
+            rebuilt = await self.live_loc.rebuild_h3_index_from_db()
+            if rebuilt > 0:
+                all_candidate_drivers, _ = await _scan_rings()
 
         # Sort primarily by ring index, then by haversine distance
         all_candidate_drivers.sort(key=lambda c: (c.ring_index, c.haversine_distance_km))

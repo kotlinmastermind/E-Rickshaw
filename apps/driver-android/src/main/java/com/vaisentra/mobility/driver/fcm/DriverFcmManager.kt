@@ -22,7 +22,7 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONObject
-import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 
 object DriverFcmDeepLinkResolver {
     const val EXTRA_FCM_ROUTE = "fcm_route"
@@ -116,26 +116,27 @@ object DriverFcmManager {
     const val CHANNEL_DISPATCH_ALERTS = "dispatch_alerts"
     const val CHANNEL_SAFETY_ALERTS = "safety_alerts"
 
+    private val initialized = AtomicBoolean(false)
     @Volatile
     private var appContext: Context? = null
     @Volatile
     private var inFlightSyncKey: String? = null
     private val syncLock = Any()
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private val logoutHttpClient by lazy {
-        OkHttpClient.Builder()
-            .connectTimeout(15, TimeUnit.SECONDS)
-            .readTimeout(15, TimeUnit.SECONDS)
-            .build()
+    private val logoutHttpClient: OkHttpClient by lazy {
+        DriverNetworkClient.newRawHttpClient(timeoutSeconds = 15L)
     }
 
     private val _pendingNotificationRoute = MutableStateFlow<String?>(null)
     val pendingNotificationRoute: StateFlow<String?> = _pendingNotificationRoute.asStateFlow()
 
     fun init(context: Context) {
+        if (!initialized.compareAndSet(false, true)) return
         val appCtx = context.applicationContext
         appContext = appCtx
-        ensureNotificationChannels(appCtx)
+        scope.launch {
+            ensureNotificationChannels(appCtx)
+        }
     }
 
     fun ensureNotificationChannels(context: Context) {
@@ -190,31 +191,33 @@ object DriverFcmManager {
     fun syncTokenIfAuthenticated(context: Context? = null, force: Boolean = false) {
         val appCtx = (context ?: appContext)?.applicationContext ?: return
         appContext = appCtx
-        ensureNotificationChannels(appCtx)
-        if (!DriverNetworkClient.isAuthenticated()) return
+        scope.launch {
+            ensureNotificationChannels(appCtx)
+            if (!DriverNetworkClient.isAuthenticated()) return@launch
 
-        val stored = getSavedToken(appCtx)
-        if (!stored.isNullOrBlank()) {
-            registerTokenWithBackend(appCtx, stored, force = force)
-        }
+            val stored = getSavedToken(appCtx)
+            if (!stored.isNullOrBlank()) {
+                registerTokenWithBackend(appCtx, stored, force = force)
+            }
 
-        if (!isFirebaseConfigured(appCtx)) {
-            Log.d(TAG, "Firebase config unavailable in this build; skipping FCM token fetch.")
-            return
-        }
+            if (!isFirebaseConfigured(appCtx)) {
+                Log.d(TAG, "Firebase config unavailable in this build; skipping FCM token fetch.")
+                return@launch
+            }
 
-        try {
-            FirebaseMessaging.getInstance().token
-                .addOnSuccessListener { token ->
-                    if (!token.isNullOrBlank()) {
-                        onNewToken(appCtx, token)
+            try {
+                FirebaseMessaging.getInstance().token
+                    .addOnSuccessListener { token ->
+                        if (!token.isNullOrBlank()) {
+                            onNewToken(appCtx, token)
+                        }
                     }
-                }
-                .addOnFailureListener { exc ->
-                    Log.w(TAG, "FCM token retrieval failed: ${exc.message}")
-                }
-        } catch (t: Throwable) {
-            Log.w(TAG, "FCM token retrieval skipped: ${t.message}")
+                    .addOnFailureListener { exc ->
+                        Log.w(TAG, "FCM token retrieval failed: ${exc.message}")
+                    }
+            } catch (t: Throwable) {
+                Log.w(TAG, "FCM token retrieval skipped: ${t.message}")
+            }
         }
     }
 

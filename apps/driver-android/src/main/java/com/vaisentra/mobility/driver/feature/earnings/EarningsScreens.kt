@@ -16,6 +16,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -118,7 +119,7 @@ fun ShiftSummaryScreen(
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Text("Multi-Stop Waypoints", color = CockpitTextPrimary, fontSize = 13.sp)
+                            Text("Multi-Stop Waypoints", color = CockpitTextPrimary, fontSize = 13.sp, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
                             Icon(Icons.Default.ChevronRight, contentDescription = null, tint = ElectricCyan)
                         }
                         HorizontalDivider(color = CockpitBorder)
@@ -127,7 +128,7 @@ fun ShiftSummaryScreen(
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Text("Shared Pool Manifest", color = CockpitTextPrimary, fontSize = 13.sp)
+                            Text("Shared Pool Manifest", color = CockpitTextPrimary, fontSize = 13.sp, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
                             Icon(Icons.Default.ChevronRight, contentDescription = null, tint = ElectricCyan)
                         }
                         HorizontalDivider(color = CockpitBorder)
@@ -136,7 +137,7 @@ fun ShiftSummaryScreen(
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Text("Corridor Waypoints", color = CockpitTextPrimary, fontSize = 13.sp)
+                            Text("Corridor Waypoints", color = CockpitTextPrimary, fontSize = 13.sp, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
                             Icon(Icons.Default.ChevronRight, contentDescription = null, tint = ElectricCyan)
                         }
                         HorizontalDivider(color = CockpitBorder)
@@ -145,7 +146,7 @@ fun ShiftSummaryScreen(
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Text("Co-Passenger Broadcast", color = CockpitTextPrimary, fontSize = 13.sp)
+                            Text("Co-Passenger Broadcast", color = CockpitTextPrimary, fontSize = 13.sp, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
                             Icon(Icons.Default.ChevronRight, contentDescription = null, tint = ElectricCyan)
                         }
                     }
@@ -233,9 +234,9 @@ fun PilotEarningsScreen(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Column {
-                            Text("Payout Accounts", color = CockpitTextPrimary, fontWeight = FontWeight.Bold, fontSize = 14.sp)
-                            Text("Manage bank accounts & UPI VPA", color = CockpitTextSecondary, fontSize = 12.sp)
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Payout Accounts", color = CockpitTextPrimary, fontWeight = FontWeight.Bold, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text("Manage bank accounts & UPI VPA", color = CockpitTextSecondary, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                         IconButton(onClick = onManageBanks) {
                             Icon(Icons.Default.ChevronRight, contentDescription = null, tint = ElectricCyan)
@@ -394,15 +395,17 @@ fun PilotEarningsScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Row(
+                            modifier = Modifier.weight(1f),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
                             Text("🎁", fontSize = 22.sp)
-                            Column {
-                                Text("Gift Cards & Commuter Credits", color = CockpitTextPrimary, fontWeight = FontWeight.Bold, fontSize = 13.sp)
-                                Text("Check voucher balance & commuter guidelines", color = CockpitTextSecondary, fontSize = 11.sp)
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("Gift Cards & Commuter Credits", color = CockpitTextPrimary, fontWeight = FontWeight.Bold, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text("Check voucher balance & commuter guidelines", color = CockpitTextSecondary, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }
                         }
+                        Spacer(Modifier.width(8.dp))
                         Icon(Icons.Default.ChevronRight, contentDescription = null, tint = AmberWarning)
                     }
                 }
@@ -418,7 +421,7 @@ fun PilotEarningsScreen(
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Text("Driver Financial Ledger", color = CockpitTextPrimary, fontSize = 13.sp)
+                            Text("Driver Financial Ledger", color = CockpitTextPrimary, fontSize = 13.sp, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
                             Icon(Icons.Default.ChevronRight, contentDescription = null, tint = ElectricCyan)
                         }
                         HorizontalDivider(color = CockpitBorder)
@@ -427,7 +430,7 @@ fun PilotEarningsScreen(
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Text("Daily Targets & Incentives", color = CockpitTextPrimary, fontSize = 13.sp)
+                            Text("Daily Targets & Incentives", color = CockpitTextPrimary, fontSize = 13.sp, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
                             Icon(Icons.Default.ChevronRight, contentDescription = null, tint = ElectricCyan)
                         }
                         HorizontalDivider(color = CockpitBorder)
@@ -436,7 +439,7 @@ fun PilotEarningsScreen(
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Text("Weekly Tier Goals", color = CockpitTextPrimary, fontSize = 13.sp)
+                            Text("Weekly Tier Goals", color = CockpitTextPrimary, fontSize = 13.sp, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
                             Icon(Icons.Default.ChevronRight, contentDescription = null, tint = ElectricCyan)
                         }
                         HorizontalDivider(color = CockpitBorder)
@@ -445,7 +448,7 @@ fun PilotEarningsScreen(
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Text("Streak Missions & Badges", color = CockpitTextPrimary, fontSize = 13.sp)
+                            Text("Streak Missions & Badges", color = CockpitTextPrimary, fontSize = 13.sp, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
                             Icon(Icons.Default.ChevronRight, contentDescription = null, tint = ElectricCyan)
                         }
                         HorizontalDivider(color = CockpitBorder)
@@ -454,7 +457,7 @@ fun PilotEarningsScreen(
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Text("Today's Shift Summary", color = CockpitTextPrimary, fontSize = 13.sp)
+                            Text("Today's Shift Summary", color = CockpitTextPrimary, fontSize = 13.sp, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
                             Icon(Icons.Default.ChevronRight, contentDescription = null, tint = ElectricCyan)
                         }
                     }
@@ -934,7 +937,10 @@ fun PayoutAccountsScreen(
                     }
                 }
             } else {
-                items(accounts) { acc ->
+                items(
+                    items = accounts,
+                    key = { acc -> acc.id.ifBlank { acc.upiVpa ?: acc.accountNumberMask ?: acc.hashCode().toString() } }
+                ) { acc ->
                     CockpitCard(glow = acc.isPrimary) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -1296,7 +1302,10 @@ fun DriverLedgerScreen(
                     }
                 }
             } else {
-                items(liveLedger) { item ->
+                items(
+                    items = liveLedger,
+                    key = { item -> item.id.ifBlank { "${item.timestamp}_${item.category}_${item.amountCents}" } }
+                ) { item ->
                     val isCredit = item.type.uppercase() == "CREDIT"
                     val amtColor = if (isCredit) EmeraldPrimary else CrimsonAlert
                     val sign = if (isCredit) "+" else "-"
@@ -1312,7 +1321,9 @@ fun DriverLedgerScreen(
                                     text = item.title.ifBlank { item.category },
                                     color = CockpitTextPrimary,
                                     fontWeight = FontWeight.Bold,
-                                    fontSize = 14.sp
+                                    fontSize = 14.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
                                 )
                                 Spacer(Modifier.height(2.dp))
                                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -1325,11 +1336,14 @@ fun DriverLedgerScreen(
                                         Text(
                                             text = item.timestamp.take(19).replace("T", " "),
                                             color = CockpitTextMuted,
-                                            fontSize = 10.sp
+                                            fontSize = 10.sp,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
                                         )
                                     }
                                 }
                             }
+                            Spacer(Modifier.width(8.dp))
                             Column(horizontalAlignment = Alignment.End) {
                                 Text(
                                     text = "$sign₹${"%.2f".format(item.amountRupees)}",
@@ -1360,9 +1374,18 @@ private fun SummaryRow(label: String, value: String, color: Color = CockpitTextP
         modifier = Modifier
             .fillMaxWidth()
             .padding(vertical = 3.dp),
-        horizontalArrangement = Arrangement.SpaceBetween
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
     ) {
-        Text(label, color = CockpitTextSecondary, fontSize = 12.sp)
+        Text(
+            text = label,
+            color = CockpitTextSecondary,
+            fontSize = 12.sp,
+            modifier = Modifier.weight(1f),
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+        Spacer(Modifier.width(8.dp))
         Text(value, color = color, fontSize = 13.sp, fontWeight = if (isBold) FontWeight.Bold else FontWeight.Normal)
     }
 }

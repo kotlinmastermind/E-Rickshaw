@@ -119,19 +119,23 @@ object RiderFcmManager {
     private var appContext: Context? = null
     @Volatile
     private var inFlightSyncKey: String? = null
+    private val initialized = java.util.concurrent.atomic.AtomicBoolean(false)
+    private val channelsCreated = java.util.concurrent.atomic.AtomicBoolean(false)
     private val syncLock = Any()
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val logoutHttpClient by lazy {
-        OkHttpClient.Builder()
-            .connectTimeout(15, TimeUnit.SECONDS)
-            .readTimeout(15, TimeUnit.SECONDS)
-            .build()
+        NetworkClient.newDirectClient(
+            connectTimeoutSeconds = 15,
+            readTimeoutSeconds = 15,
+            retryOnConnectionFailure = false
+        )
     }
 
     private val _pendingNotificationRoute = MutableStateFlow<String?>(null)
     val pendingNotificationRoute: StateFlow<String?> = _pendingNotificationRoute.asStateFlow()
 
     fun init(context: Context) {
+        if (!initialized.compareAndSet(false, true)) return
         val appCtx = context.applicationContext
         appContext = appCtx
         ensureNotificationChannels(appCtx)
@@ -139,6 +143,7 @@ object RiderFcmManager {
 
     fun ensureNotificationChannels(context: Context) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
+        if (!channelsCreated.compareAndSet(false, true)) return
         val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
 
         val rideChannel = NotificationChannel(
@@ -188,31 +193,33 @@ object RiderFcmManager {
     fun syncTokenIfAuthenticated(context: Context? = null, force: Boolean = false) {
         val appCtx = (context ?: appContext)?.applicationContext ?: return
         appContext = appCtx
-        ensureNotificationChannels(appCtx)
         if (!NetworkClient.isAuthenticated()) return
 
-        val stored = getSavedToken(appCtx)
-        if (!stored.isNullOrBlank()) {
-            registerTokenWithBackend(appCtx, stored, force = force)
-        }
+        scope.launch {
+            init(appCtx)
+            val stored = getSavedToken(appCtx)
+            if (!stored.isNullOrBlank()) {
+                registerTokenWithBackend(appCtx, stored, force = force)
+            }
 
-        if (!isFirebaseConfigured(appCtx)) {
-            Log.d(TAG, "Firebase config unavailable in this build; skipping FCM token fetch.")
-            return
-        }
+            if (!isFirebaseConfigured(appCtx)) {
+                Log.d(TAG, "Firebase config unavailable in this build; skipping FCM token fetch.")
+                return@launch
+            }
 
-        try {
-            FirebaseMessaging.getInstance().token
-                .addOnSuccessListener { token ->
-                    if (!token.isNullOrBlank()) {
-                        onNewToken(appCtx, token)
+            try {
+                FirebaseMessaging.getInstance().token
+                    .addOnSuccessListener { token ->
+                        if (!token.isNullOrBlank()) {
+                            onNewToken(appCtx, token)
+                        }
                     }
-                }
-                .addOnFailureListener { exc ->
-                    Log.w(TAG, "FCM token retrieval failed: ${exc.message}")
-                }
-        } catch (t: Throwable) {
-            Log.w(TAG, "FCM token retrieval skipped: ${t.message}")
+                    .addOnFailureListener { exc ->
+                        Log.w(TAG, "FCM token retrieval failed: ${exc.message}")
+                    }
+            } catch (t: Throwable) {
+                Log.w(TAG, "FCM token retrieval skipped: ${t.message}")
+            }
         }
     }
 

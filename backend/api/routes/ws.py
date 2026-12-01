@@ -15,7 +15,10 @@ from backend.core.config import settings
 from backend.infrastructure.security.crypto import decode_jwt_token
 from backend.infrastructure.cache.redis_client import redis_client
 from backend.infrastructure.database.session import async_session_maker
-from backend.domain.models import User, Session, AdminUserRole, AdminRole, AdminRolePermission, AdminPermission, DriverProfile, CustomerProfile, RideAssignment, Ride
+from backend.domain.models import (
+    User, Session, AdminUserRole, AdminRole, AdminRolePermission, AdminPermission,
+    DriverProfile, DriverAvailability, CustomerProfile, RideAssignment, Ride, VehicleCategory
+)
 from backend.api.deps import get_current_user, security_scheme
 
 logger = logging.getLogger("backend.ws")
@@ -631,8 +634,9 @@ async def driver_dispatch_websocket(
         now = datetime.now(timezone.utc)
         async with async_session_maker() as db:
             recon_stmt = (
-                select(RideAssignment, Ride)
+                select(RideAssignment, Ride, VehicleCategory.name)
                 .join(Ride, Ride.id == RideAssignment.ride_id)
+                .outerjoin(VehicleCategory, VehicleCategory.id == Ride.vehicle_category_id)
                 .where(
                     RideAssignment.driver_id == driver_id,
                     RideAssignment.status == "OFFERED",
@@ -646,7 +650,7 @@ async def driver_dispatch_websocket(
             recon_res = await db.execute(recon_stmt)
             recon_row = recon_res.first()
             if recon_row:
-                assignment, ride = recon_row
+                assignment, ride, vehicle_category_name = recon_row
                 fare_cents = ride.final_fare_cents if ride.final_fare_cents is not None else ride.estimated_fare_cents
                 from backend.application.services.commission_service import CommissionService
                 commission_estimate = await CommissionService.estimate_for_ride(db, ride)
@@ -658,6 +662,7 @@ async def driver_dispatch_websocket(
                     "event": "DISPATCH_OFFER",
                     "ride_id": ride.id,
                     "assignment_id": assignment.id,
+                    "vehicle_category": vehicle_category_name or "Vehicle category",
                     "pickup_address": ride.pickup_address,
                     "pickup_latitude": ride.pickup_latitude,
                     "pickup_longitude": ride.pickup_longitude,
@@ -742,10 +747,29 @@ async def driver_dispatch_websocket(
         logger.info(f"Driver {driver_id} disconnected from /ws/driver/dispatch.")
     finally:
         ws_manager.disconnect_driver_with_pubsub(driver_id, user_id)
-        # Task 073: Clean up active state and notify admin on driver disconnection
+        # Task 073 / DRV-019: Clean up active state and canonical driver location keys only if offline/disconnected
         try:
-            await redis_client.release_lock(f"active_driver:{driver_id}", driver_conn_token)
-            await redis_client.delete(f"driver_loc:{user_id}")
+            released = await redis_client.release_lock(f"active_driver:{driver_id}", driver_conn_token)
+            still_connected = bool(ws_manager.driver_channels.get(driver_id)) or bool(
+                await redis_client.exists(f"active_driver:{driver_id}")
+            )
+            if released and not still_connected:
+                is_offline = True
+                async with async_session_maker() as db:
+                    avail = (
+                        await db.execute(
+                            select(DriverAvailability).where(DriverAvailability.driver_id == driver_id)
+                        )
+                    ).scalar_one_or_none()
+                    if avail and avail.is_online:
+                        is_offline = False
+                    if is_offline:
+                        from backend.application.services.live_location_service import LiveLocationService
+                        await LiveLocationService(db=db).remove_driver_from_h3_index(driver_id)
+                        await redis_client.delete_many(
+                            f"driver:location:{driver_id}",
+                            f"driver:last_seen:{driver_id}",
+                        )
             await ws_manager.broadcast_admin({
                 "event_type": "DRIVER_OFFLINE",
                 "payload": {
@@ -965,45 +989,111 @@ async def location_telemetry_websocket(
         await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
         return
 
-    async def current_session_is_valid() -> bool:
+    METADATA_CACHE_TTL_SECONDS = 15.0
+    cached_meta: Optional[Dict[str, Any]] = None
+    cached_meta_at = 0.0
+    # Customer ride authorization cache: ride_id -> monotonic timestamp
+    authorized_customer_rides: Dict[str, float] = {}
+
+    async def refresh_session_and_metadata(force: bool = False) -> Optional[Dict[str, Any]]:
+        nonlocal cached_meta, cached_meta_at
+        now_mono = time.monotonic()
+        if not force and cached_meta is not None and (now_mono - cached_meta_at) < METADATA_CACHE_TTL_SECONDS:
+            return cached_meta
+
         if not raw_token.startswith("TICKET:"):
             try:
                 token_payload = decode_jwt_token(raw_token)
                 exp = token_payload.get("exp")
                 if exp and datetime.now(timezone.utc).timestamp() >= float(exp):
-                    return False
+                    return None
             except Exception:
-                return False
+                return None
 
         if (
             await redis_client.exists(f"revoked_session:{session_id}")
             or await redis_client.exists(f"revoked_user:{user_id}")
         ):
-            return False
+            return None
 
         try:
             async with async_session_maker() as db:
-                user = (await db.execute(
-                    select(User).where(User.id == user_id, User.is_active.is_(True))
-                )).scalar_one_or_none()
-                session = (await db.execute(
-                    select(Session).where(
-                        Session.id == session_id,
-                        Session.user_id == user_id,
-                        Session.is_revoked.is_(False),
-                        Session.expires_at > datetime.now(timezone.utc)
-                    )
-                )).scalar_one_or_none()
-                return bool(
-                    user
-                    and str(user.role or "").strip().lower() == role
-                    and session
-                )
+                now_utc = datetime.now(timezone.utc)
+                if role == "driver":
+                    row = (await db.execute(
+                        select(
+                            User.id.label("user_id"),
+                            User.role.label("user_role"),
+                            DriverProfile.id.label("driver_id"),
+                            DriverProfile.approval_status.label("approval_status"),
+                            DriverAvailability.is_online.label("is_online"),
+                            DriverAvailability.is_busy.label("is_busy"),
+                        )
+                        .join(Session, Session.user_id == User.id)
+                        .outerjoin(DriverProfile, DriverProfile.user_id == User.id)
+                        .outerjoin(DriverAvailability, DriverAvailability.driver_id == DriverProfile.id)
+                        .where(
+                            User.id == user_id,
+                            User.is_active.is_(True),
+                            Session.id == session_id,
+                            Session.user_id == user_id,
+                            Session.is_revoked.is_(False),
+                            Session.expires_at > now_utc,
+                        )
+                    )).first()
+                    if not row or str(row.user_role or "").strip().lower() != role:
+                        return None
+
+                    active_ride_ids: list[str] = []
+                    if row.driver_id and row.approval_status == "APPROVED":
+                        active_ride_ids = list((await db.execute(
+                            select(Ride.id).where(
+                                Ride.assigned_driver_id == row.driver_id,
+                                Ride.status.in_(("ASSIGNED", "ARRIVED", "IN_PROGRESS", "PAUSED")),
+                            ).limit(2)
+                        )).scalars().all())
+
+                    cached_meta = {
+                        "role": "driver",
+                        "driver_id": row.driver_id,
+                        "approval_status": row.approval_status,
+                        "is_online": bool(row.is_online),
+                        "is_busy": bool(row.is_busy),
+                        "active_ride_ids": active_ride_ids,
+                    }
+                else:
+                    row = (await db.execute(
+                        select(
+                            User.id.label("user_id"),
+                            User.role.label("user_role"),
+                            CustomerProfile.id.label("customer_id"),
+                        )
+                        .join(Session, Session.user_id == User.id)
+                        .outerjoin(CustomerProfile, CustomerProfile.user_id == User.id)
+                        .where(
+                            User.id == user_id,
+                            User.is_active.is_(True),
+                            Session.id == session_id,
+                            Session.user_id == user_id,
+                            Session.is_revoked.is_(False),
+                            Session.expires_at > now_utc,
+                        )
+                    )).first()
+                    if not row or str(row.user_role or "").strip().lower() != role:
+                        return None
+
+                    cached_meta = {
+                        "role": "customer",
+                        "customer_id": row.customer_id,
+                    }
+
+                cached_meta_at = time.monotonic()
+                return cached_meta
         except Exception:
             logger.exception("Location WebSocket session revalidation failed for user %s.", user_id)
-            return False
+            return None
 
-    if not await current_session_is_valid():
+    if not await refresh_session_and_metadata(force=True):
         await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
         return
 
@@ -1025,7 +1115,7 @@ async def location_telemetry_websocket(
 
             now_monotonic = time.monotonic()
             if data is None or data == "ping" or now_monotonic - last_reauth_time >= reauth_interval:
-                if not await current_session_is_valid():
+                if not await refresh_session_and_metadata(force=True):
                     await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
                     break
                 last_reauth_time = now_monotonic
@@ -1061,93 +1151,75 @@ async def location_telemetry_websocket(
                 ):
                     continue
 
-                async with async_session_maker() as db:
-                    user = (await db.execute(
-                        select(User).where(User.id == user_id, User.is_active.is_(True))
-                    )).scalar_one_or_none()
-                    session = (await db.execute(
-                        select(Session).where(
-                            Session.id == session_id,
-                            Session.user_id == user_id,
-                            Session.is_revoked.is_(False),
-                            Session.expires_at > datetime.now(timezone.utc)
-                        )
-                    )).scalar_one_or_none()
-                    if not user or not session or str(user.role or "").strip().lower() != role:
+                meta = await refresh_session_and_metadata(force=False)
+                if not meta:
+                    await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
+                    break
+
+                if role == "driver":
+                    driver_id = meta.get("driver_id")
+                    if not driver_id or meta.get("approval_status") != "APPROVED":
                         await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
                         break
 
-                    if role == "driver":
-                        from backend.domain.models import DriverAvailability
-                        driver = (await db.execute(
-                            select(DriverProfile).where(DriverProfile.user_id == user_id)
-                        )).scalar_one_or_none()
-                        if not driver or driver.approval_status != "APPROVED":
-                            await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
-                            break
+                    active_ride_ids = meta.get("active_ride_ids") or []
+                    if len(active_ride_ids) > 1:
+                        logger.error("Driver %s has multiple active rides; location broadcast denied.", driver_id)
+                        await websocket.close(code=status.WS_1011_INTERNAL_ERROR)
+                        break
 
-                        availability = (await db.execute(
-                            select(DriverAvailability).where(DriverAvailability.driver_id == driver.id)
-                        )).scalar_one_or_none()
-                        active_ride_ids = (await db.execute(
-                            select(Ride.id).where(
-                                Ride.assigned_driver_id == driver.id,
-                                Ride.status.in_(("ASSIGNED", "ARRIVED", "IN_PROGRESS", "PAUSED"))
-                            ).limit(2)
-                        )).scalars().all()
-                        if len(active_ride_ids) > 1:
-                            logger.error("Driver %s has multiple active rides; location broadcast denied.", driver.id)
-                            await websocket.close(code=status.WS_1011_INTERNAL_ERROR)
-                            break
-
-                        from backend.application.services.live_location_service import LiveLocationService
+                    from backend.application.services.live_location_service import LiveLocationService
+                    async with async_session_maker() as db:
                         await LiveLocationService(db=db).ingest_driver_location(
-                            driver_id=driver.id,
+                            driver_id=driver_id,
                             latitude=lat,
                             longitude=lng,
                             heading=heading,
                             speed_mps=speed_mps,
                             location_source=source,
-                            is_online=bool(availability and availability.is_online),
-                            is_busy=bool(availability and availability.is_busy),
-                            active_ride_id=active_ride_ids[0] if active_ride_ids else None
+                            is_online=meta.get("is_online", False),
+                            is_busy=meta.get("is_busy", False),
+                            active_ride_id=active_ride_ids[0] if active_ride_ids else None,
                         )
-                    else:
-                        customer = (await db.execute(
-                            select(CustomerProfile).where(CustomerProfile.user_id == user_id)
-                        )).scalar_one_or_none()
-                        ride_id = str(msg.get("ride_id") or "").strip()
-                        if not customer or not ride_id:
-                            await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
-                            break
+                else:
+                    customer_id = meta.get("customer_id")
+                    ride_id = str(msg.get("ride_id") or "").strip()
+                    if not customer_id or not ride_id:
+                        await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
+                        break
 
-                        customer_ride = (await db.execute(
-                            select(Ride).where(
-                                Ride.id == ride_id,
-                                Ride.customer_id == customer.id,
-                                Ride.status.in_(("REQUESTED", "ASSIGNED", "ARRIVED", "IN_PROGRESS", "PAUSED"))
-                            )
-                        )).scalar_one_or_none()
+                    ride_cached_at = authorized_customer_rides.get(ride_id)
+                    if ride_cached_at is None or (time.monotonic() - ride_cached_at) >= METADATA_CACHE_TTL_SECONDS:
+                        async with async_session_maker() as db:
+                            customer_ride = (await db.execute(
+                                select(Ride.id).where(
+                                    Ride.id == ride_id,
+                                    Ride.customer_id == customer_id,
+                                    Ride.status.in_(("REQUESTED", "ASSIGNED", "ARRIVED", "IN_PROGRESS", "PAUSED")),
+                                )
+                            )).scalar_one_or_none()
                         if not customer_ride:
+                            authorized_customer_rides.pop(ride_id, None)
                             await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
                             break
+                        authorized_customer_rides[ride_id] = time.monotonic()
 
-                        now_iso = datetime.now(timezone.utc).isoformat()
-                        location_data = {
-                            "user_id": user_id,
-                            "latitude": lat,
-                            "longitude": lng,
-                            "heading": heading,
-                            "speed_mps": speed_mps,
-                            "source": source,
-                            "updated_at": now_iso
-                        }
-                        await redis_client.set_json(f"customer_loc:{user_id}", location_data, ex=120)
-                        await ws_manager.broadcast_ride_update(ride_id, {
-                            "event_type": "CUSTOMER_LOCATION_UPDATE",
-                            "ride_id": ride_id,
-                            "payload": location_data
-                        })
+                    now_iso = datetime.now(timezone.utc).isoformat()
+                    location_data = {
+                        "user_id": user_id,
+                        "latitude": lat,
+                        "longitude": lng,
+                        "heading": heading,
+                        "speed_mps": speed_mps,
+                        "source": source,
+                        "updated_at": now_iso,
+                    }
+                    await redis_client.set_json(f"customer_loc:{user_id}", location_data, ex=120)
+                    await ws_manager.broadcast_ride_update(ride_id, {
+                        "event_type": "CUSTOMER_LOCATION_UPDATE",
+                        "ride_id": ride_id,
+                        "payload": location_data,
+                    })
 
                 last_update_ts = now_ts
             except WebSocketDisconnect:

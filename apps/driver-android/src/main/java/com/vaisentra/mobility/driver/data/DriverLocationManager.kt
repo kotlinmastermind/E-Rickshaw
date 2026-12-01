@@ -15,12 +15,16 @@ import android.util.Log
 import androidx.core.content.ContextCompat
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.roundToInt
 
 data class DriverLiveLocation(
@@ -61,25 +65,99 @@ object DriverLocationManager {
         return loc.isLiveGps && NativeLocationEvaluator.isValidCoordinate(loc.latitude, loc.longitude)
     }
 
+    private val initialized = AtomicBoolean(false)
     private var appContext: Context? = null
     private var locationManager: LocationManager? = null
     private var activeListener: LocationListener? = null
     private var lastAcceptedSample: LocationSample? = null
     private var refreshCancellationSignal: CancellationSignal? = null
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private var heartbeatJob: Job? = null
     @Volatile private var isTracking = false
 
-    private var lastBackendPingMs: Long = 0L
+    @Volatile private var lastBackendPingMs: Long = 0L
     private var lastGeocodedLat: Double = 0.0
     private var lastGeocodedLng: Double = 0.0
     private var lastGeocodedTimeMs: Long = 0L
     @Volatile private var isGeocodingInProgress: Boolean = false
 
     fun init(context: Context) {
+        if (!initialized.compareAndSet(false, true)) return
         val app = context.applicationContext
         appContext = app
         if (locationManager == null) {
             locationManager = app.getSystemService(Context.LOCATION_SERVICE) as? LocationManager
+        }
+    }
+
+    fun onDriverOnlineStatusChanged(isOnline: Boolean) {
+        if (!isOnline) {
+            heartbeatJob?.cancel()
+            heartbeatJob = null
+            return
+        }
+
+        // Immediate location ping when going online so backend 60s freshness is satisfied right away.
+        val current = _currentLocation.value
+        val now = System.currentTimeMillis()
+        if (current.hasValidCoordinates()) {
+            lastBackendPingMs = now
+            DriverRepository.pingLocation(
+                lat = current.latitude,
+                lng = current.longitude,
+                heading = current.heading,
+                speedMps = current.speedKmh / 3.6,
+                accuracyM = current.accuracyMeters.toDouble(),
+                locationSource = current.providerSource
+            )
+        } else {
+            appContext?.let { ctx ->
+                scope.launch(Dispatchers.Main) {
+                    refreshCurrentLocation(ctx) { refreshed ->
+                        if (refreshed.hasValidCoordinates() && DriverRepository.isOnline.value) {
+                            lastBackendPingMs = System.currentTimeMillis()
+                            DriverRepository.pingLocation(
+                                lat = refreshed.latitude,
+                                lng = refreshed.longitude,
+                                heading = refreshed.heading,
+                                speedMps = refreshed.speedKmh / 3.6,
+                                accuracyM = refreshed.accuracyMeters.toDouble(),
+                                locationSource = refreshed.providerSource
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // 25s stationary heartbeat while online so parked drivers stay within backend 60s freshness.
+        heartbeatJob?.cancel()
+        heartbeatJob = scope.launch {
+            while (isActive && DriverRepository.isOnline.value) {
+                delay(25_000L)
+                if (!DriverRepository.isOnline.value) break
+                val ts = System.currentTimeMillis()
+                if (ts - lastBackendPingMs >= 24_000L) {
+                    val latest = _currentLocation.value
+                    if (latest.hasValidCoordinates()) {
+                        lastBackendPingMs = ts
+                        DriverRepository.pingLocation(
+                            lat = latest.latitude,
+                            lng = latest.longitude,
+                            heading = latest.heading,
+                            speedMps = latest.speedKmh / 3.6,
+                            accuracyM = latest.accuracyMeters.toDouble(),
+                            locationSource = latest.providerSource
+                        )
+                    } else {
+                        appContext?.let { ctx ->
+                            launch(Dispatchers.Main) {
+                                refreshCurrentLocation(ctx)
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 

@@ -13,6 +13,9 @@ import retrofit2.http.*
 interface DriverApiService {
 
     // --- Live Turn-by-Turn Navigation, Geocoding & Guidance ---
+    @GET("api/v1/location/config")
+    suspend fun getLocationConfig(): Response<LocationConfigDto>
+
     @GET("api/v1/location/navigation-guidance")
     suspend fun getNavigationGuidance(
         @Query("origin_lat") originLat: Double,
@@ -67,6 +70,9 @@ interface DriverApiService {
     @POST("api/v1/auth/recovery/reset-password")
     suspend fun resetPassword(@Body request: PasswordResetRequest): Response<Map<String, Any>>
 
+    @POST("api/v1/auth/password/reset-with-otp")
+    suspend fun resetPasswordWithOtp(@Body request: PasswordResetWithOtpRequest): Response<DriverTokenResponse>
+
     @GET("api/v1/drivers/profile")
     suspend fun getProfile(): Response<DriverProfileDto>
 
@@ -97,6 +103,9 @@ interface DriverApiService {
     suspend fun updateActiveVehicle(@Body body: VehicleUpdateDto): Response<Map<String, Any>>
 
     // --- Duty, Availability & Telemetry ---
+    @GET("api/v1/drivers/availability")
+    suspend fun getAvailability(): Response<DriverAvailabilityDto>
+
     @POST("api/v1/drivers/availability")
     suspend fun toggleAvailability(@Body payload: DutyStatusUpdateRequest): Response<Map<String, Any>>
 
@@ -308,8 +317,11 @@ interface DriverApiService {
         @Query("radius_km") radiusKm: Double = 25.0
     ): Response<List<RoadRestrictionDto>>
 
-    @DELETE("api/v1/location/road-restrictions/{restriction_id}")
-    suspend fun clearRoadRestriction(@Path("restriction_id") restrictionId: String): Response<Map<String, Any>>
+    @POST("api/v1/location/road-restrictions/{restriction_id}/report-cleared")
+    suspend fun clearRoadRestriction(
+        @Path("restriction_id") restrictionId: String,
+        @Body body: RoadRestrictionClearReportRequest = RoadRestrictionClearReportRequest()
+    ): Response<Map<String, Any>>
 
     @POST("api/v1/rides/{ride_id}/actions/reroute")
     suspend fun rerouteRide(@Path("ride_id") rideId: String, @Body body: RerouteRideRequest = RerouteRideRequest()): Response<Map<String, Any>>

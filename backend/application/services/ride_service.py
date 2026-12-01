@@ -1,8 +1,9 @@
 import json
+import logging
 import os
 import uuid
 from datetime import datetime, timezone, timedelta
-from typing import Dict, Any, Optional, List
+from typing import Dict, Any, Optional, List, Tuple
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, update, and_, or_
 from sqlalchemy.orm import joinedload
@@ -19,6 +20,8 @@ from backend.domain.state_machine.ride_state_machine import (
 from backend.infrastructure.security.crypto import generate_secure_otp, verify_otp_constant_time
 from backend.integrations.notifications.provider import get_notification_provider
 from backend.application.services.promo_pass_service import PromoPassService
+
+logger = logging.getLogger("backend.rides")
 
 class RideService:
     ROUTE_ESTIMATE_COORDINATE_TOLERANCE_KM = 0.1
@@ -391,15 +394,56 @@ class RideService:
         await self.db.commit()
         await self.db.refresh(ride)
 
-        # Persist a generic dispatch wake-up notice. The delivery worker applies the
-        # driver's consent, quiet hours, rate caps and provider retry policy.
+        # MAP-008: Persist planned RideRoute geometry without ever failing booking if routing degrades
+        intermediate_coords = [
+            (float(s["latitude"]), float(s["longitude"]))
+            for s in (stops or [])
+            if s.get("latitude") is not None and s.get("longitude") is not None
+        ] or None
+        await self.persist_ride_route(ride, intermediate_stops=intermediate_coords)
+
+        # Persist a generic dispatch wake-up notice scoped to H3-nearby/service-area drivers
+        # (fallback to online service-area drivers if H3 index is empty).
+        scoped_rows: List[Tuple[str, str]] = []
         try:
-            from backend.domain.models import DriverAvailability, DriverProfile, Notification
-            stmt_drivers = select(DriverProfile.user_id).join(
-                DriverAvailability, DriverAvailability.driver_id == DriverProfile.id
-            ).where(DriverAvailability.is_online.is_(True)).distinct()
-            driver_user_ids = (await self.db.execute(stmt_drivers)).scalars().all()
-            for driver_user_id in driver_user_ids:
+            from backend.domain.models import (
+                DriverAvailability, DriverProfile, DriverServiceAreaAssignment, Notification
+            )
+            from backend.application.services.h3_geospatial_service import h3_service
+            from backend.application.services.live_location_service import LiveLocationService
+
+            nearby_driver_ids: List[str] = []
+            pickup_cell = h3_service.get_h3_cell(ride.pickup_latitude, ride.pickup_longitude)
+            if pickup_cell:
+                target_cells = h3_service.get_h3_disk(pickup_cell, k=3)
+                nearby_driver_ids = list(await LiveLocationService(self.db).get_drivers_in_cells(target_cells))
+
+            def _scoped_query(filter_driver_ids: Optional[List[str]] = None):
+                stmt = (
+                    select(DriverProfile.id, DriverProfile.user_id)
+                    .join(DriverAvailability, DriverAvailability.driver_id == DriverProfile.id)
+                )
+                if ride.service_area_id:
+                    stmt = stmt.join(
+                        DriverServiceAreaAssignment,
+                        and_(
+                            DriverServiceAreaAssignment.driver_id == DriverProfile.id,
+                            DriverServiceAreaAssignment.service_area_id == ride.service_area_id,
+                            DriverServiceAreaAssignment.is_active.is_(True),
+                        ),
+                    )
+                stmt = stmt.where(DriverAvailability.is_online.is_(True))
+                if filter_driver_ids is not None:
+                    stmt = stmt.where(DriverProfile.id.in_(filter_driver_ids))
+                return stmt.distinct()
+
+            if nearby_driver_ids:
+                scoped_rows = list((await self.db.execute(_scoped_query(nearby_driver_ids))).all())
+            if not scoped_rows:
+                scoped_rows = list((await self.db.execute(_scoped_query(None))).all())
+
+            scoped_user_ids = sorted({uid for _, uid in scoped_rows if uid})
+            for driver_user_id in scoped_user_ids:
                 self.db.add(Notification(
                     user_id=driver_user_id,
                     title="New dispatch activity",
@@ -409,7 +453,8 @@ class RideService:
                     dedupe_key=f"dispatch-refresh:{ride.id}:{driver_user_id}",
                     delivery_status="QUEUED",
                 ))
-            await self.db.commit()
+            if scoped_user_ids:
+                await self.db.commit()
         except Exception:
             await self.db.rollback()
 
@@ -417,8 +462,11 @@ class RideService:
         try:
             from backend.api.routes.ws import ws_manager
             dispatch_ws = {"type": "DISPATCH_REFRESH", "timestamp": ride.requested_at.isoformat()}
-            for d_uid in list(ws_manager.driver_channels.keys()):
-                await ws_manager.dispatch_to_driver(d_uid, dispatch_ws)
+            for did, uid in scoped_rows:
+                for target_key in (uid, did):
+                    if target_key and target_key in ws_manager.driver_channels:
+                        await ws_manager.dispatch_to_driver(target_key, dispatch_ws)
+                        break
         except Exception:
             pass
 
@@ -440,6 +488,29 @@ class RideService:
             "destination_address": ride.destination_address,
             "requested_at": ride.requested_at.isoformat()
         }
+
+    async def persist_ride_route(
+        self,
+        ride: Ride,
+        intermediate_stops: Optional[List[Tuple[float, float]]] = None,
+    ) -> None:
+        """Persist planned RideRoute geometry on booking or destination update without blocking flow."""
+        try:
+            from backend.application.services.mapbox_modular_services import MapRoutingService
+            routing_service = MapRoutingService()
+            route_data = await routing_service.calculate_route(
+                origin=(ride.pickup_latitude, ride.pickup_longitude),
+                destination=(ride.destination_latitude, ride.destination_longitude),
+                intermediate_stops=intermediate_stops,
+            )
+            if isinstance(route_data, dict) and route_data.get("success", True):
+                await routing_service.save_ride_route(self.db, ride.id, route_data)
+        except Exception as route_err:
+            logger.warning("Failed to persist planned RideRoute for ride %s: %s", ride.id, route_err)
+            try:
+                await self.db.rollback()
+            except Exception:
+                pass
 
     @staticmethod
     async def _background_dispatch(ride_id: str) -> None:
