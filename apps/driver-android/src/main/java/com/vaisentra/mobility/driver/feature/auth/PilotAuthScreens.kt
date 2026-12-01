@@ -65,6 +65,9 @@ fun PilotLoginScreen(onNavigate: (String) -> Unit) {
             if (isRequesting) return@DriverGoLoginScreen
 
             DriverRepository.pendingAuthPhone = fullPhone
+            // Persist the OTP stage before the request starts so process death cannot
+            // send the user back to phone entry while an SMS may already be in flight.
+            DriverRepository.pendingOtpPhone = fullPhone
             val activeCooldown = DriverRepository.getOtpCooldownRemainingSeconds(fullPhone)
             if (activeCooldown > 0) {
                 DriverDialogController.showToast("Verification code already sent. Wait ${activeCooldown}s to resend.")
@@ -81,8 +84,13 @@ fun PilotLoginScreen(onNavigate: (String) -> Unit) {
                     onNavigate("auth_otp")
                 } else {
                     DriverDialogController.showToast(
-                        otpRes.exceptionOrNull()?.message ?: "Unable to send verification code. Please try again."
+                        otpRes.exceptionOrNull()?.message ?: "Unable to confirm code delivery. You can retry from the verification screen."
                     )
+                    // Keep OTP visible when delivery is ambiguous; hard 4xx responses
+                    // clear the pending marker in DriverRepository.
+                    if (DriverRepository.pendingOtpPhone == fullPhone) {
+                        onNavigate("auth_otp")
+                    }
                 }
             }
         },
@@ -589,7 +597,7 @@ fun PilotOtpScreen(onNavigate: (String) -> Unit) {
     val scope = rememberCoroutineScope()
     val targetPhone = DriverRepository.pendingAuthPhone
     var secondsRemaining by rememberSaveable(targetPhone) {
-        mutableIntStateOf(DriverRepository.getOtpCooldownRemainingSeconds(targetPhone).takeIf { it > 0 } ?: 60)
+        mutableIntStateOf(DriverRepository.getOtpCooldownRemainingSeconds(targetPhone))
     }
     var isVerifying by remember { mutableStateOf(false) }
 
@@ -646,9 +654,6 @@ fun PilotOtpScreen(onNavigate: (String) -> Unit) {
                     DriverDialogController.showToast(errorMsg)
                 }
             }
-        },
-        onChangeNumberClick = {
-            onNavigate("auth_login")
         },
         onResendClick = {
             if (secondsRemaining == 0 && targetPhone.isNotBlank()) {

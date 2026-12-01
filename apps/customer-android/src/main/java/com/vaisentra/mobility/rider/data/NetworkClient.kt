@@ -32,6 +32,9 @@ object NetworkClient {
     private const val KEY_REFRESH_TOKEN = "refresh_token"
     private const val KEY_TOKEN_ENC = "access_token_enc"
     private const val KEY_REFRESH_TOKEN_ENC = "refresh_token_enc"
+    private const val KEY_PENDING_OTP_PHONE = "pending_otp_phone"
+    private const val KEY_PENDING_OTP_PHONE_ENC = "pending_otp_phone_enc"
+    private const val KEY_PENDING_OTP_COOLDOWN_UNTIL_MS = "pending_otp_cooldown_until_ms"
     private const val KEYSTORE_PROVIDER = "AndroidKeyStore"
     private const val KEYSTORE_ALIAS = "ridergo_auth_token_aes_key"
     private const val AES_GCM_TRANSFORMATION = "AES/GCM/NoPadding"
@@ -42,6 +45,8 @@ object NetworkClient {
     @Volatile
     private var appContext: Context? = null
     private var sharedPrefs: android.content.SharedPreferences? = null
+    @Volatile private var pendingOtpPhone: String? = null
+    @Volatile private var pendingOtpCooldownUntilMs: Long = 0L
     var onAuthExpired: (() -> Unit)? = null
 
     val checkoutSessionStore: CheckoutSessionStore by lazy {
@@ -70,6 +75,9 @@ object NetworkClient {
 
         authToken = readTokenFromPrefs(prefs, KEY_TOKEN_ENC, KEY_TOKEN)
         refreshToken = readTokenFromPrefs(prefs, KEY_REFRESH_TOKEN_ENC, KEY_REFRESH_TOKEN)
+        pendingOtpPhone = readTokenFromPrefs(prefs, KEY_PENDING_OTP_PHONE_ENC, KEY_PENDING_OTP_PHONE)
+            ?: pendingOtpPhone
+        pendingOtpCooldownUntilMs = prefs.getLong(KEY_PENDING_OTP_COOLDOWN_UNTIL_MS, pendingOtpCooldownUntilMs)
 
         if (authToken != null && isTokenExpired(authToken)) {
             val currentRefresh = refreshToken
@@ -125,14 +133,81 @@ object NetworkClient {
         }
     }
 
+    /**
+     * Persist the in-progress OTP phone using the same Android Keystore-backed encryption
+     * as auth tokens. A non-empty value means the app must resume at OTP verification.
+     */
+    fun savePendingOtpPhone(phone: String?) {
+        val cleanPhone = phone?.trim()?.takeIf { it.isNotBlank() }
+        if (cleanPhone != pendingOtpPhone) {
+            pendingOtpCooldownUntilMs = 0L
+            sharedPrefs?.edit { remove(KEY_PENDING_OTP_COOLDOWN_UNTIL_MS) }
+        }
+        pendingOtpPhone = cleanPhone
+        val prefs = sharedPrefs ?: return
+        if (cleanPhone == null) {
+            prefs.edit {
+                remove(KEY_PENDING_OTP_PHONE)
+                remove(KEY_PENDING_OTP_PHONE_ENC)
+                remove(KEY_PENDING_OTP_COOLDOWN_UNTIL_MS)
+            }
+        } else {
+            writeTokenToPrefs(prefs, KEY_PENDING_OTP_PHONE_ENC, KEY_PENDING_OTP_PHONE, cleanPhone)
+        }
+    }
+
+    fun getPendingOtpPhone(): String? {
+        pendingOtpPhone?.takeIf { it.isNotBlank() }?.let { return it }
+        val prefs = sharedPrefs ?: return null
+        return readTokenFromPrefs(prefs, KEY_PENDING_OTP_PHONE_ENC, KEY_PENDING_OTP_PHONE)
+            ?.also { pendingOtpPhone = it }
+    }
+
+    fun savePendingOtpCooldownSeconds(phone: String, seconds: Int) {
+        if (!phone.equals(getPendingOtpPhone(), ignoreCase = true)) return
+        val deadline = if (seconds > 0) {
+            System.currentTimeMillis() + seconds.coerceAtMost(86_400) * 1000L
+        } else {
+            0L
+        }
+        pendingOtpCooldownUntilMs = deadline
+        sharedPrefs?.edit {
+            if (deadline > 0L) putLong(KEY_PENDING_OTP_COOLDOWN_UNTIL_MS, deadline)
+            else remove(KEY_PENDING_OTP_COOLDOWN_UNTIL_MS)
+        }
+    }
+
+    fun getPendingOtpCooldownRemainingSeconds(phone: String): Int {
+        if (!phone.equals(getPendingOtpPhone(), ignoreCase = true)) return 0
+        val remainingMs = pendingOtpCooldownUntilMs - System.currentTimeMillis()
+        if (remainingMs <= 0L) {
+            pendingOtpCooldownUntilMs = 0L
+            sharedPrefs?.edit { remove(KEY_PENDING_OTP_COOLDOWN_UNTIL_MS) }
+            return 0
+        }
+        return ((remainingMs + 999L) / 1000L).toInt()
+    }
+
+    /** Re-read persisted pending state to exercise process-restart restoration in tests. */
+    internal fun reloadPendingOtpStateForTesting() {
+        val prefs = sharedPrefs ?: return
+        pendingOtpPhone = readTokenFromPrefs(prefs, KEY_PENDING_OTP_PHONE_ENC, KEY_PENDING_OTP_PHONE)
+        pendingOtpCooldownUntilMs = prefs.getLong(KEY_PENDING_OTP_COOLDOWN_UNTIL_MS, 0L)
+    }
+
     fun clearAuthToken() {
         authToken = null
         refreshToken = null
+        pendingOtpPhone = null
+        pendingOtpCooldownUntilMs = 0L
         sharedPrefs?.edit {
             remove(KEY_TOKEN)
             remove(KEY_TOKEN_ENC)
             remove(KEY_REFRESH_TOKEN)
             remove(KEY_REFRESH_TOKEN_ENC)
+            remove(KEY_PENDING_OTP_PHONE)
+            remove(KEY_PENDING_OTP_PHONE_ENC)
+            remove(KEY_PENDING_OTP_COOLDOWN_UNTIL_MS)
         }
     }
 

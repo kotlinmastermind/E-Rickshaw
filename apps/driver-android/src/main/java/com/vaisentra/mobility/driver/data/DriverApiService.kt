@@ -44,7 +44,10 @@ interface DriverApiService {
     suspend fun refreshToken(@Body request: TokenRefreshRequest): Response<DriverTokenResponse>
 
     @POST("api/v1/auth/otp/send")
-    suspend fun sendOtp(@Body request: OtpSendRequest): Response<Map<String, Any>>
+    suspend fun sendOtp(
+        @Body request: OtpSendRequest,
+        @Header("Idempotency-Key") idempotencyKey: String
+    ): Response<Map<String, Any>>
 
     @POST("api/v1/auth/otp/request")
     suspend fun requestOtp(@Body request: OtpSendRequest): Response<Map<String, Any>>
