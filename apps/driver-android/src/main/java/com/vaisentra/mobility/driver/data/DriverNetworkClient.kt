@@ -189,6 +189,12 @@ object DriverNetworkClient {
         return ((remainingMs + 999L) / 1000L).toInt()
     }
 
+    /** Re-read persisted pending state to exercise process-restart restoration in tests. */
+    internal fun reloadPendingOtpStateForTesting() {
+        pendingOtpPhone = readProtectedPref(KEY_PENDING_OTP_PHONE)
+        pendingOtpCooldownUntilMs = sharedPrefs?.getLong(KEY_PENDING_OTP_COOLDOWN_UNTIL_MS, 0L) ?: 0L
+    }
+
     fun clearAuthToken() {
         authToken = null
         refreshToken = null
