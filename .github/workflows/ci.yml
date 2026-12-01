@@ -235,15 +235,20 @@ jobs:
             :apps:driver-android:lintDevDebug \
             --no-daemon
 
+      # GitHub-hosted Linux runners may not expose KVM. The emulator action then
+      # uses -accel off; Android requires this opt-in for TCG software emulation.
       - name: Run Customer and Driver Compose UI instrumentation tests
         uses: reactivecircus/android-emulator-runner@v2
         env:
           MAPBOX_DOWNLOADS_TOKEN: ${{ secrets.MAPBOX_DOWNLOADS_TOKEN }}
           MAPBOX_PUBLIC_TOKEN: ${{ secrets.MAPBOX_PUBLIC_TOKEN }}
+          ANDROID_I_WANT_MY_TCG: "yes"
         with:
           api-level: 34
           target: google_apis
           arch: x86_64
+          disable-linux-hw-accel: true
+          emulator-boot-timeout: 1200
           disable-animations: true
           script: |
             ./gradlew \
