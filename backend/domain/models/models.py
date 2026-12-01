@@ -348,6 +348,17 @@ class FareRule(Base):
     approved_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
     approval_reason: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
 
+    # Keep ORM metadata aligned with the PostgreSQL partial unique index created by migration 0004.
+    __table_args__ = (
+        Index(
+            "uq_fare_rules_active_category_city",
+            "category_id",
+            "city_code",
+            unique=True,
+            postgresql_where=text("is_active = TRUE"),
+        ),
+    )
+
     category: Mapped["VehicleCategory"] = relationship(back_populates="fare_rules")
 
 
