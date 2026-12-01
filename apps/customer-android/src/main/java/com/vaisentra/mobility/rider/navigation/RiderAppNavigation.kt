@@ -183,9 +183,26 @@ fun RiderAppNavigation() {
         sessionChecked = true
     }
 
-    // Prevent hardware back from exiting OTP / KYC / Biometric verification back to phone entry
+    // Restore the locked OTP stage even if Navigation Compose restored an older phone-entry back stack.
+    LaunchedEffect(currentRoute, sessionChecked) {
+        val pendingPhone = RiderRepository.pendingOtpPhone
+        if (
+            sessionChecked &&
+            !NetworkClient.isAuthenticated() &&
+            pendingPhone.isNotBlank() &&
+            currentRoute != "auth_otp"
+        ) {
+            authPhone = pendingPhone
+            navController.navigate("auth_otp") {
+                popUpTo(0) { inclusive = true }
+                launchSingleTop = true
+            }
+        }
+    }
+
+    // Prevent hardware Back from exiting OTP / KYC / Biometric verification.
     BackHandler(enabled = currentRoute in VERIFICATION_LOCKED_ROUTES) {
-        // Intentionally consumed: user completes verification or uses explicit header control
+        // Intentionally consumed until the verification stage completes.
     }
 
     DisposableEffect(Unit) {
