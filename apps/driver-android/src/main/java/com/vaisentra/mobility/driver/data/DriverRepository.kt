@@ -200,6 +200,7 @@ object DriverRepository {
         otpCooldownDeadlinesMs.clear()
         otpIdempotencyKeys.clear()
         pendingOtpPhone = ""
+        pendingAuthPhone = ""
     }
 
     init {
@@ -503,7 +504,6 @@ object DriverRepository {
         return try {
             val normalizedPhone = normalizeIndianPhone(phone)
                 ?: return Result.failure(IllegalArgumentException("Please enter a valid 10-digit mobile number"))
-            pendingOtpPhone = normalizedPhone
             val idempotencyKey = otpIdempotencyKeys.getOrPut(normalizedPhone) {
                 "otp_driver_${java.util.UUID.randomUUID()}"
             }
