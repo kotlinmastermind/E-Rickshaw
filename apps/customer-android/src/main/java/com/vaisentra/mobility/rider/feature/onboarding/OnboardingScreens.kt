@@ -191,8 +191,13 @@ fun PhoneAuthScreen(
                                 onOtpSent(normalizedPhone)
                             }.onFailure { err ->
                                 DialogController.showToast(
-                                    err.message ?: "Unable to send verification code. Please try again."
+                                    err.message ?: "Unable to confirm code delivery. You can retry from the verification screen."
                                 )
+                                // Keep the user on OTP if delivery is ambiguous (timeout/5xx).
+                                // Definitive 4xx responses clear the pending phone in the repository.
+                                if (RiderRepository.pendingOtpPhone == normalizedPhone) {
+                                    onOtpSent(normalizedPhone)
+                                }
                             }
                         } finally {
                             isRequestingOtp = false
@@ -224,13 +229,13 @@ fun PhoneAuthScreen(
 @Composable
 fun OtpVerifyScreen(
     phone: String,
-    onNavigate: (String) -> Unit,
-    onBack: (() -> Unit)? = null
+    onNavigate: (String) -> Unit
 ) {
     val effectivePhone = remember(phone) {
         phone.ifBlank { RiderRepository.pendingOtpPhone }
     }
-    var otpCode by rememberSaveable { mutableStateOf("") }
+    // OTP digits stay in memory only and are not restored from saved instance state.
+    var otpCode by remember { mutableStateOf("") }
     var isLoading by remember { mutableStateOf(false) }
     var isResending by remember { mutableStateOf(false) }
     var secondsRemaining by remember(effectivePhone) {
@@ -253,16 +258,16 @@ fun OtpVerifyScreen(
             .imePadding()
             .padding(24.dp)
     ) {
+        // OTP is a locked authentication stage; there is intentionally no Back control.
         NeoHeader(
             title = "Verification Code",
-            subtitle = "Enter 6-digit security code",
-            onBack = { onBack?.invoke() ?: onNavigate("auth_phone") }
+            subtitle = "Enter 6-digit security code"
         )
         Spacer(modifier = Modifier.height(30.dp))
 
         NeoCard {
             Text(
-                text = "Code sent via Twilio Verify to $effectivePhone",
+                text = "Enter the 6-digit verification code for $effectivePhone. If it has not arrived, use Resend when available.",
                 color = TextMuted,
                 fontSize = 13.sp
             )

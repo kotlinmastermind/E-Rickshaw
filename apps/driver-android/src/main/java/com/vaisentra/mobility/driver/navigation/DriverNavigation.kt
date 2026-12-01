@@ -199,11 +199,17 @@ fun resolveRoute(route: String): DriverScreen? {
  * or in-progress trip from the backend before setting the initial screen.
  */
 fun resolveStartRoute(): DriverScreen {
-    return if (DriverNetworkClient.isAuthenticated()) {
-        DriverScreen.DUTY_DASHBOARD
-    } else {
-        DriverScreen.PILOT_LOGIN
+    if (DriverNetworkClient.isAuthenticated()) {
+        return DriverScreen.DUTY_DASHBOARD
     }
+
+    val pendingPhone = DriverRepository.pendingOtpPhone
+    if (pendingPhone.isNotBlank()) {
+        // Rehydrate the phone consumed by PilotOtpScreen before the NavHost is created.
+        DriverRepository.pendingAuthPhone = pendingPhone
+        return DriverScreen.PILOT_OTP
+    }
+    return DriverScreen.PILOT_LOGIN
 }
 
 /**
@@ -321,9 +327,25 @@ fun DriverNavigation() {
     val currentBackStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = currentBackStackEntry?.destination?.route ?: startDestination
 
-    // Prevent back navigation from OTP screen back to login after pressing Next
+    // Restore the persisted OTP stage if Navigation Compose restored an older login back stack.
+    LaunchedEffect(currentRoute) {
+        val pendingPhone = DriverRepository.pendingOtpPhone
+        if (
+            !DriverNetworkClient.isAuthenticated() &&
+            pendingPhone.isNotBlank() &&
+            currentRoute != DriverScreen.PILOT_OTP.name
+        ) {
+            DriverRepository.pendingAuthPhone = pendingPhone
+            navController.navigate(DriverScreen.PILOT_OTP.name) {
+                popUpTo(0) { inclusive = true }
+                launchSingleTop = true
+            }
+        }
+    }
+
+    // OTP is a locked authentication stage. Complete verification before leaving it.
     BackHandler(enabled = currentRoute == DriverScreen.PILOT_OTP.name) {
-        // Intentionally consumed; use explicit "Change number" action if needed
+        // Intentionally consume system Back; no Change Number action is exposed.
     }
 
     val activeTripBackRoutes = setOf(

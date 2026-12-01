@@ -141,6 +141,7 @@ object DriverRepository {
 
     internal var elapsedRealtimeProvider: () -> Long = { SystemClock.elapsedRealtime() }
     private val otpCooldownDeadlinesMs = ConcurrentHashMap<String, Long>()
+    private val otpIdempotencyKeys = ConcurrentHashMap<String, String>()
 
     fun setMapboxToken(token: String) {
         val clean = token.trim()
@@ -172,13 +173,17 @@ object DriverRepository {
 
     fun getOtpCooldownRemainingSeconds(phone: String): Int {
         val key = normalizeIndianPhone(phone) ?: return 0
-        val deadline = otpCooldownDeadlinesMs[key] ?: return 0
-        val remainingMs = deadline - elapsedRealtimeProvider()
-        if (remainingMs <= 0L) {
+        val deadline = otpCooldownDeadlinesMs[key]
+        if (deadline != null) {
+            val remainingMs = deadline - elapsedRealtimeProvider()
+            if (remainingMs > 0L) {
+                return ((remainingMs + 999L) / 1000L).toInt()
+            }
             otpCooldownDeadlinesMs.remove(key)
+            DriverNetworkClient.savePendingOtpCooldownSeconds(key, 0)
             return 0
         }
-        return ((remainingMs + 999L) / 1000L).toInt()
+        return DriverNetworkClient.getPendingOtpCooldownRemainingSeconds(key)
     }
 
     fun setOtpCooldownSeconds(phone: String, seconds: Int) {
@@ -188,10 +193,14 @@ object DriverRepository {
         } else {
             otpCooldownDeadlinesMs.remove(key)
         }
+        DriverNetworkClient.savePendingOtpCooldownSeconds(key, seconds)
     }
 
     internal fun clearOtpCooldownsForTests() {
         otpCooldownDeadlinesMs.clear()
+        otpIdempotencyKeys.clear()
+        pendingOtpPhone = ""
+        pendingAuthPhone = ""
     }
 
     init {
@@ -487,14 +496,23 @@ object DriverRepository {
     @Volatile
     var pendingAuthPhone: String = ""
 
+    var pendingOtpPhone: String
+        get() = DriverNetworkClient.getPendingOtpPhone().orEmpty()
+        set(value) { DriverNetworkClient.savePendingOtpPhone(value) }
+
     suspend fun requestOtp(phone: String): Result<Boolean> {
         return try {
             val normalizedPhone = normalizeIndianPhone(phone)
                 ?: return Result.failure(IllegalArgumentException("Please enter a valid 10-digit mobile number"))
+            val idempotencyKey = otpIdempotencyKeys.getOrPut(normalizedPhone) {
+                "otp_driver_${java.util.UUID.randomUUID()}"
+            }
             val res = DriverNetworkClient.apiService.sendOtp(
-                OtpSendRequest(phoneNumber = normalizedPhone, role = "driver")
+                OtpSendRequest(phoneNumber = normalizedPhone, role = "driver"),
+                idempotencyKey
             )
             if (res.isSuccessful) {
+                otpIdempotencyKeys.remove(normalizedPhone, idempotencyKey)
                 val cooldownSec = (res.body()?.get("resend_cooldown_seconds") as? Number)?.toInt() ?: 60
                 setOtpCooldownSeconds(normalizedPhone, cooldownSec)
                 Result.success(true)
@@ -505,16 +523,26 @@ object DriverRepository {
                     "Unable to send verification code (HTTP ${res.code()}). Please try again."
                 )
                 if (res.code() == 429) {
+                    otpIdempotencyKeys.remove(normalizedPhone, idempotencyKey)
                     val headerRetry = res.headers()["Retry-After"]?.toIntOrNull()
                     val parsedWait = Regex("wait\\s+(\\d+)\\s+second", RegexOption.IGNORE_CASE)
                         .find(errMsg)?.groupValues?.getOrNull(1)?.toIntOrNull()
                     val cooldownSec = headerRetry ?: parsedWait ?: 60
                     setOtpCooldownSeconds(normalizedPhone, cooldownSec)
+                    // A 429 means an OTP is already within the server-enforced resend window.
+                    Result.success(true)
+                } else {
+                    if (res.code() in 400..499) {
+                        otpIdempotencyKeys.remove(normalizedPhone, idempotencyKey)
+                        pendingOtpPhone = ""
+                    }
+                    Log.w(TAG, "requestOtp failed: HTTP ${res.code()}")
+                    Result.failure(IllegalStateException(errMsg))
                 }
-                Log.w(TAG, "requestOtp failed: HTTP ${res.code()}")
-                Result.failure(IllegalStateException(errMsg))
             }
         } catch (e: Exception) {
+            // Keep pending phone and idempotency key after an ambiguous network failure:
+            // the provider may have accepted the SMS even if this response was lost.
             Log.e(TAG, "requestOtp exception: ${e.message}", e)
             Result.failure(e)
         }
@@ -561,7 +589,12 @@ object DriverRepository {
                 return Result.failure(IllegalStateException("Backend returned an empty access token"))
             }
 
+            // Persist the authenticated session before clearing the OTP restore marker.
             DriverNetworkClient.setAuthToken(token, body.refreshToken)
+            otpCooldownDeadlinesMs.remove(normalizedPhone)
+            otpIdempotencyKeys.remove(normalizedPhone)
+            pendingOtpPhone = ""
+            DriverNetworkClient.savePendingOtpCooldownSeconds(normalizedPhone, 0)
             launchPostLoginSync()
             Result.success(body)
         } catch (e: Exception) {

@@ -140,6 +140,32 @@ class OtpAndMapSearchContractTest {
     }
 
     @Test
+    fun requestOtp_onTransientServerFailureKeepsPendingPhoneForOtpScreenRestore() = runBlocking {
+        RiderRepository.clearOtpCooldownStateForTesting()
+        try {
+            val rawError = okhttp3.Response.Builder()
+                .request(okhttp3.Request.Builder().url("https://api.example.com/api/v1/auth/otp/send").build())
+                .protocol(okhttp3.Protocol.HTTP_1_1)
+                .code(503)
+                .message("Service Unavailable")
+                .build()
+
+            val result = RiderRepository.requestOtpInternal("9876543210") { _, _ ->
+                Response.error(
+                    """{"detail":"Verification service is temporarily unavailable."}"""
+                        .toResponseBody("application/json".toMediaType()),
+                    rawError
+                )
+            }
+
+            assertTrue(result.isFailure)
+            assertEquals("+919876543210", RiderRepository.pendingOtpPhone)
+        } finally {
+            RiderRepository.clearOtpCooldownStateForTesting()
+        }
+    }
+
+    @Test
     fun loginRequest_serializesIdentifierAndPasswordLoginType() {
         val req = LoginRequest(phoneNumber = "+919876543210", password = "StrongPassword123")
         val jsonObj = gson.toJsonTree(req).asJsonObject

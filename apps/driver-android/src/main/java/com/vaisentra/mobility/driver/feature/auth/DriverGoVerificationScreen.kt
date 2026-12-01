@@ -26,7 +26,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -54,10 +54,10 @@ fun DriverGoVerificationScreen(
     isVerifying: Boolean = false,
     canResend: Boolean = resendTimerText == "00:00",
     onVerifyClick: (String) -> Unit = {},
-    onChangeNumberClick: () -> Unit = {},
     onResendClick: () -> Unit = {},
 ) {
-    var code by rememberSaveable { mutableStateOf(initialCode) }
+    // OTP digits stay in memory only and are not written into saved instance state.
+    var code by remember { mutableStateOf(initialCode) }
 
     Column(
         modifier = modifier
@@ -97,35 +97,16 @@ fun DriverGoVerificationScreen(
 
                 Spacer(modifier = Modifier.height(20.dp))
 
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(
-                        text = if (canResend) "Resend code" else stringResource(id = R.string.resend_code_in, resendTimerText),
-                        color = if (canResend && !isVerifying) Color(0xFFFF5A26) else Color(0xFF6E6862),
-                        fontSize = 14.sp,
-                        fontWeight = if (canResend) FontWeight.Bold else FontWeight.Normal,
-                        textDecoration = if (canResend) TextDecoration.Underline else TextDecoration.None,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier
-                            .weight(1f)
-                            .clickable(enabled = canResend && !isVerifying) { onResendClick() },
-                    )
-
-                    Spacer(modifier = Modifier.width(8.dp))
-
-                    Text(
-                        text = stringResource(id = R.string.change_number),
-                        color = if (!isVerifying) Color(0xFF141210) else Color(0xFF9E9E9E),
-                        fontSize = 14.sp,
-                        fontWeight = FontWeight.Medium,
-                        textDecoration = TextDecoration.Underline,
-                        modifier = Modifier.clickable(enabled = !isVerifying) { onChangeNumberClick() },
-                    )
-                }
+                Text(
+                    text = if (canResend) "Resend code" else stringResource(id = R.string.resend_code_in, resendTimerText),
+                    color = if (canResend && !isVerifying) Color(0xFFFF5A26) else Color(0xFF6E6862),
+                    fontSize = 14.sp,
+                    fontWeight = if (canResend) FontWeight.Bold else FontWeight.Normal,
+                    textDecoration = if (canResend) TextDecoration.Underline else TextDecoration.None,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.clickable(enabled = canResend && !isVerifying) { onResendClick() },
+                )
 
                 Spacer(modifier = Modifier.height(24.dp))
 
