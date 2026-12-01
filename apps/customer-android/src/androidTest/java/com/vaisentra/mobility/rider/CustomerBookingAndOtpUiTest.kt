@@ -137,7 +137,7 @@ class CustomerBookingAndOtpUiTest {
     }
 
     @Test
-    fun otpFlow_locksVerificationScreenAndPersistsPendingPhone() {
+    fun otpFlow_locksVerificationScreenAndRestoresPersistedPhoneAfterProcessCacheReload() {
         NetworkClient.clearAuthToken()
         composeRule.setContent {
             RiderGoTheme {
@@ -167,6 +167,7 @@ class CustomerBookingAndOtpUiTest {
             composeRule.onAllNodesWithText("Verification Code").fetchSemanticsNodes().isNotEmpty()
         }
         assertEquals(1, otpSendCalls.get())
+        NetworkClient.reloadPendingOtpStateForTesting()
         assertEquals("+919876543210", RiderRepository.pendingOtpPhone)
         assertEquals("auth_otp", resolveCustomerStartDestination())
         assertTrue(
