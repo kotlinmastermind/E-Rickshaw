@@ -321,9 +321,20 @@ fun DriverNavigation() {
     val currentBackStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = currentBackStackEntry?.destination?.route ?: startDestination
 
-    // Prevent back navigation from OTP screen back to login after pressing Next
+    // OTP is a locked verification stage until verification succeeds.
     BackHandler(enabled = currentRoute == DriverScreen.PILOT_OTP.name) {
-        // Intentionally consumed; use explicit "Change number" action if needed
+        // Intentionally consumed.
+    }
+
+    // Hardware Back keeps the former fare-screen header behavior without UI controls.
+    BackHandler(enabled = currentRoute == DriverScreen.TRIP_COMPLETED_FARE.name) {
+        router.returnToDutyDashboard()
+    }
+    BackHandler(
+        enabled = currentRoute == DriverScreen.CASH_COLLECTION.name ||
+            currentRoute == DriverScreen.UPI_SETTLEMENT.name
+    ) {
+        router.popBack()
     }
 
     val activeTripBackRoutes = setOf(

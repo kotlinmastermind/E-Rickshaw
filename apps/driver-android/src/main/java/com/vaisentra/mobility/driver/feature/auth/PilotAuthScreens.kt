@@ -7,6 +7,8 @@ import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -444,6 +446,9 @@ fun PilotPasswordRecoveryScreen(onNavigate: (String) -> Unit) {
     var recoveryCode by rememberSaveable { mutableStateOf("") }
     var newPassword by rememberSaveable { mutableStateOf("") }
     var step by rememberSaveable { mutableIntStateOf(1) } // 1 = Request Code, 2 = Verify & Reset Password
+    BackHandler(enabled = step == 2) {
+        step = 1
+    }
     var isLoading by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
 

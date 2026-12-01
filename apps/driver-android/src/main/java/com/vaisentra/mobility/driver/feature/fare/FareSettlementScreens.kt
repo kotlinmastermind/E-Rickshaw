@@ -362,12 +362,6 @@ fun UpiSettlementScreen(
                     },
                     modifier = Modifier.fillMaxWidth()
                 )
-                CockpitButton(
-                    text = "Back to supported settlement options",
-                    onClick = onNavigateBack,
-                    modifier = Modifier.fillMaxWidth(),
-                    isOutlined = true
-                )
             }
         }
     }
