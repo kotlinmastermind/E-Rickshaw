@@ -283,12 +283,7 @@ jobs:
             echo "Checking emulator readiness before instrumentation tests..."
             adb devices -l
             adb wait-for-device
-            adb shell getprop sys.boot_completed | grep -q '^1
-        run: |
-          test -f apps/customer-android/proguard-rules.pro
-          test -f apps/driver-android/proguard-rules.pro
-          grep -q "com.razorpay" apps/customer-android/proguard-rules.pro
- || {
+            adb shell getprop sys.boot_completed | grep -q '^1$' || {
               echo "::error::Emulator has not completed boot."
               collect_android_diagnostics
               exit 1
@@ -300,7 +295,7 @@ jobs:
             INSTALL_RC=$?
             set -e
             if [ "$INSTALL_RC" -ne 0 ]; then
-              echo "::error::Direct Customer APK installation failed (adb exit $INSTALL_RC). See android-ci-diagnostics artifact."
+              echo "::error::Direct Customer APK installation failed (adb exit $INSTALL_RC). See android-instrumentation-diagnostics artifact."
               collect_android_diagnostics
               exit "$INSTALL_RC"
             fi
