@@ -252,7 +252,9 @@ jobs:
           disable-animations: true
           script: |
             set -u
-            DIAG_DIR="$GITHUB_WORKSPACE/artifacts/android-ci"
+            # The emulator-runner script does not reliably inherit GITHUB_WORKSPACE.
+            # Relative paths resolve from the checked-out workspace (also used by the APK paths below).
+            DIAG_DIR="artifacts/android-ci"
             mkdir -p "$DIAG_DIR"
 
             collect_android_diagnostics() {
