@@ -369,11 +369,11 @@ fun AccountSettingsHubScreen(onNavigate: (String) -> Unit) {
     LaunchedEffect(Unit) {
         RiderRepository.fetchEmergencyContacts()
         RiderRepository.fetchCurrentUserMe()?.let { user ->
-            userName = user.fullName ?: "RiderGo User"
-            userId = user.id.take(12)
+            userName = user.fullName?.takeIf { it.isNotBlank() } ?: "RiderGo User"
+            userId = listOfNotNull(user.id).firstOrNull()?.take(12)?.ifBlank { "..." } ?: "..."
             mobileNo = user.phoneNumber ?: "N/A"
             emailId = user.email ?: "Not Linked"
-            userRole = user.role.uppercase()
+            userRole = (listOfNotNull(user.role).firstOrNull()?.ifBlank { "customer" } ?: "customer").uppercase()
             passkeyStatus = if (user.hasPasskey) "ACTIVE ✓" else "NOT SET"
             avatarUrl = user.avatarUrl
         }
