@@ -174,18 +174,16 @@ object DriverRepository {
     fun getOtpCooldownRemainingSeconds(phone: String): Int {
         val key = normalizeIndianPhone(phone) ?: return 0
         val deadline = otpCooldownDeadlinesMs[key]
-        val inMemoryRemaining = if (deadline == null) {
-            0
-        } else {
+        if (deadline != null) {
             val remainingMs = deadline - elapsedRealtimeProvider()
-            if (remainingMs <= 0L) {
-                otpCooldownDeadlinesMs.remove(key)
-                0
-            } else {
-                ((remainingMs + 999L) / 1000L).toInt()
+            if (remainingMs > 0L) {
+                return ((remainingMs + 999L) / 1000L).toInt()
             }
+            otpCooldownDeadlinesMs.remove(key)
+            DriverNetworkClient.savePendingOtpCooldownSeconds(key, 0)
+            return 0
         }
-        return maxOf(inMemoryRemaining, DriverNetworkClient.getPendingOtpCooldownRemainingSeconds(key))
+        return DriverNetworkClient.getPendingOtpCooldownRemainingSeconds(key)
     }
 
     fun setOtpCooldownSeconds(phone: String, seconds: Int) {
