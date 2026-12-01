@@ -22,6 +22,7 @@ import com.vaisentra.mobility.rider.feature.booking.DestinationSearchScreen
 import com.vaisentra.mobility.rider.feature.booking.VehicleFareMatrixScreen
 import com.vaisentra.mobility.rider.feature.onboarding.OtpVerifyScreen
 import com.vaisentra.mobility.rider.feature.onboarding.PhoneAuthScreen
+import com.vaisentra.mobility.rider.navigation.resolveCustomerStartDestination
 import com.vaisentra.mobility.rider.theme.RiderGoTheme
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -136,7 +137,8 @@ class CustomerBookingAndOtpUiTest {
     }
 
     @Test
-    fun otpFlow_backPressAndResubmitSamePhone_doesNotSendDuplicateSms() {
+    fun otpFlow_locksVerificationScreenAndPersistsPendingPhone() {
+        NetworkClient.clearAuthToken()
         composeRule.setContent {
             RiderGoTheme {
                 var step by remember { mutableStateOf("phone") }
@@ -152,8 +154,7 @@ class CustomerBookingAndOtpUiTest {
                 } else {
                     OtpVerifyScreen(
                         phone = phone,
-                        onNavigate = { step = it },
-                        onBack = { step = "phone" }
+                        onNavigate = { step = it }
                     )
                 }
             }
@@ -166,19 +167,12 @@ class CustomerBookingAndOtpUiTest {
             composeRule.onAllNodesWithText("Verification Code").fetchSemanticsNodes().isNotEmpty()
         }
         assertEquals(1, otpSendCalls.get())
-
-        // Tap Back header from OTP screen -> returns to PhoneAuthScreen with phone preserved
-        composeRule.onNodeWithText("←").performClick()
-        composeRule.waitUntil(5000) {
-            composeRule.onAllNodesWithText("Send 6-Digit OTP").fetchSemanticsNodes().isNotEmpty()
-        }
-
-        // Tap Send 6-Digit OTP again within cooldown -> navigates back to OTP WITHOUT duplicate SMS
-        composeRule.onNodeWithText("Send 6-Digit OTP").performClick()
-        composeRule.waitUntil(5000) {
-            composeRule.onAllNodesWithText("Verification Code").fetchSemanticsNodes().isNotEmpty()
-        }
-        assertEquals("Duplicate SMS was triggered after Back press!", 1, otpSendCalls.get())
+        assertEquals("+919876543210", RiderRepository.pendingOtpPhone)
+        assertEquals("auth_otp", resolveCustomerStartDestination())
+        assertTrue(
+            "OTP screen must not expose a Back control",
+            composeRule.onAllNodesWithText("←").fetchSemanticsNodes().isEmpty()
+        )
     }
 
     @Test
