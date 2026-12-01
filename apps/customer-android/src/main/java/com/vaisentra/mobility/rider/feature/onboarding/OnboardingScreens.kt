@@ -229,7 +229,8 @@ fun OtpVerifyScreen(
     val effectivePhone = remember(phone) {
         phone.ifBlank { RiderRepository.pendingOtpPhone }
     }
-    var otpCode by rememberSaveable { mutableStateOf("") }
+    // OTP digits stay in memory only and are not restored from saved instance state.
+    var otpCode by remember { mutableStateOf("") }
     var isLoading by remember { mutableStateOf(false) }
     var isResending by remember { mutableStateOf(false) }
     var secondsRemaining by remember(effectivePhone) {
