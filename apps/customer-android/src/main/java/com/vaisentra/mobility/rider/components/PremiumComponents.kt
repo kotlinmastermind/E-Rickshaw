@@ -15,6 +15,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -33,12 +34,13 @@ fun NeoCard(
     cornerRadius: Dp = 20.dp,
     content: @Composable ColumnScope.() -> Unit
 ) {
+    val compactWidth = LocalConfiguration.current.screenWidthDp < 360
     Column(
         modifier = modifier
             .clip(RoundedCornerShape(cornerRadius))
             .background(backgroundColor)
             .border(1.dp, borderColor, RoundedCornerShape(cornerRadius))
-            .padding(16.dp),
+            .padding(if (compactWidth) 12.dp else 16.dp),
         content = content
     )
 }
@@ -54,6 +56,7 @@ fun NeoButton(
     icon: String? = null,
     fillMaxWidth: Boolean = true
 ) {
+    val compactWidth = LocalConfiguration.current.screenWidthDp < 360
     val buttonModifier = if (fillMaxWidth) {
         modifier
             .fillMaxWidth()
@@ -67,7 +70,7 @@ fun NeoButton(
         enabled = enabled,
         modifier = buttonModifier,
         shape = RoundedCornerShape(16.dp),
-        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+        contentPadding = PaddingValues(horizontal = if (compactWidth) 10.dp else 14.dp, vertical = 10.dp),
         colors = ButtonDefaults.buttonColors(
             containerColor = backgroundColor,
             disabledContainerColor = SurfaceCard
@@ -89,10 +92,10 @@ fun NeoButton(
             Text(
                 text = text,
                 color = if (enabled) textColor else TextDim,
-                fontSize = 15.sp,
+                fontSize = if (compactWidth) 14.sp else 15.sp,
                 fontWeight = FontWeight.Bold,
-                maxLines = 1,
-                softWrap = false,
+                maxLines = 2,
+                softWrap = true,
                 overflow = TextOverflow.Ellipsis
             )
         }
@@ -195,6 +198,7 @@ fun NeoTextField(
 }
 
 @Composable
+@Suppress("UNUSED_PARAMETER")
 fun NeoHeader(
     title: String,
     subtitle: String? = null,
@@ -202,33 +206,20 @@ fun NeoHeader(
     actionIcon: String? = null,
     onAction: (() -> Unit)? = null
 ) {
+    val compactWidth = LocalConfiguration.current.screenWidthDp < 360
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(vertical = 12.dp, horizontal = 16.dp),
+            .padding(vertical = 12.dp, horizontal = if (compactWidth) 12.dp else 16.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        if (onBack != null) {
-            Box(
-                modifier = Modifier
-                    .size(40.dp)
-                    .clip(CircleShape)
-                    .background(SurfaceElevated)
-                    .clickable { onBack() },
-                contentAlignment = Alignment.Center
-            ) {
-                Text(text = "←", color = TextWhite, fontSize = 18.sp, fontWeight = FontWeight.Bold)
-            }
-            Spacer(modifier = Modifier.width(12.dp))
-        }
-
         Column(modifier = Modifier.weight(1f)) {
             Text(
                 text = title,
                 color = TextWhite,
-                fontSize = 18.sp,
+                fontSize = if (compactWidth) 16.sp else 18.sp,
                 fontWeight = FontWeight.Bold,
-                maxLines = 1,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis
             )
             if (subtitle != null) {

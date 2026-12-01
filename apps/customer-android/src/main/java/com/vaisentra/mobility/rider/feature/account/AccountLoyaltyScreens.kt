@@ -45,6 +45,7 @@ import android.util.Base64
 import androidx.compose.foundation.Image
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.TextButton
 // Screen 46: Refer & Earn Electric Cash
@@ -343,6 +344,7 @@ fun SavedPlacesScreen(onNavigate: (String) -> Unit) {
 // Screen 50: Account Settings & Privacy Hub
 @Composable
 fun AccountSettingsHubScreen(onNavigate: (String) -> Unit) {
+    val compactWidth = LocalConfiguration.current.screenWidthDp < 360
     val activeToken = NetworkClient.authToken
     val tokenStatus = if (!activeToken.isNullOrBlank()) {
         "ACTIVE (${activeToken.take(10)}...)"
@@ -417,7 +419,7 @@ fun AccountSettingsHubScreen(onNavigate: (String) -> Unit) {
             .background(CanvasBlack)
             .imePadding()
             .verticalScroll(rememberScrollState())
-            .padding(16.dp)
+            .padding(if (compactWidth) 12.dp else 16.dp)
     ) {
         NeoHeader(
             title = "Account & Privacy Hub",
@@ -448,7 +450,7 @@ fun AccountSettingsHubScreen(onNavigate: (String) -> Unit) {
 
                 Box(
                     modifier = Modifier
-                        .size(72.dp)
+                        .size(if (compactWidth) 60.dp else 72.dp)
                         .clip(CircleShape)
                         .background(SapphireGlow)
                         .border(2.dp, ElectricCyan, CircleShape)
@@ -478,8 +480,10 @@ fun AccountSettingsHubScreen(onNavigate: (String) -> Unit) {
                     Text(
                         text = userName,
                         color = TextWhite,
-                        fontSize = 18.sp,
-                        fontWeight = FontWeight.Bold
+                        fontSize = if (compactWidth) 16.sp else 18.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
                     )
                     Spacer(modifier = Modifier.height(2.dp))
                     Text(
@@ -910,6 +914,7 @@ private fun exportAndShareJsonFile(context: Context, data: Map<String, Any>) {
 
 @Composable
 private fun ProfileDetailRow(label: String, value: String) {
+    val compactWidth = LocalConfiguration.current.screenWidthDp < 360
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -920,17 +925,21 @@ private fun ProfileDetailRow(label: String, value: String) {
         Text(
             text = label,
             color = TextMuted,
-            fontSize = 12.sp,
-            modifier = Modifier.weight(1f),
-            maxLines = 1,
+            fontSize = if (compactWidth) 11.sp else 12.sp,
+            modifier = Modifier.weight(0.42f),
+            maxLines = 2,
+            softWrap = true,
             overflow = TextOverflow.Ellipsis
         )
         Text(
             text = value,
             color = TextWhite,
-            fontSize = 13.sp,
+            fontSize = if (compactWidth) 12.sp else 13.sp,
             fontWeight = FontWeight.SemiBold,
-            maxLines = 1,
+            textAlign = TextAlign.End,
+            modifier = Modifier.weight(0.58f),
+            maxLines = if (compactWidth) 3 else 2,
+            softWrap = true,
             overflow = TextOverflow.Ellipsis
         )
     }

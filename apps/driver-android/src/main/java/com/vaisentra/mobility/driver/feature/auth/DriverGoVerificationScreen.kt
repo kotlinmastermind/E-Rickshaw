@@ -54,7 +54,6 @@ fun DriverGoVerificationScreen(
     isVerifying: Boolean = false,
     canResend: Boolean = resendTimerText == "00:00",
     onVerifyClick: (String) -> Unit = {},
-    onChangeNumberClick: () -> Unit = {},
     onResendClick: () -> Unit = {},
 ) {
     var code by rememberSaveable { mutableStateOf(initialCode) }
@@ -99,7 +98,7 @@ fun DriverGoVerificationScreen(
 
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
+                    horizontalArrangement = Arrangement.Start,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
@@ -110,20 +109,7 @@ fun DriverGoVerificationScreen(
                         textDecoration = if (canResend) TextDecoration.Underline else TextDecoration.None,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier
-                            .weight(1f)
-                            .clickable(enabled = canResend && !isVerifying) { onResendClick() },
-                    )
-
-                    Spacer(modifier = Modifier.width(8.dp))
-
-                    Text(
-                        text = stringResource(id = R.string.change_number),
-                        color = if (!isVerifying) Color(0xFF141210) else Color(0xFF9E9E9E),
-                        fontSize = 14.sp,
-                        fontWeight = FontWeight.Medium,
-                        textDecoration = TextDecoration.Underline,
-                        modifier = Modifier.clickable(enabled = !isVerifying) { onChangeNumberClick() },
+                        modifier = Modifier.clickable(enabled = canResend && !isVerifying) { onResendClick() },
                     )
                 }
 

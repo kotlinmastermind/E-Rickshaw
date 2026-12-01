@@ -28,6 +28,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -166,18 +167,6 @@ fun PilotSignupScreen(onNavigate: (String) -> Unit) {
             .verticalScroll(rememberScrollState())
     ) {
         Spacer(modifier = Modifier.height(24.dp))
-
-        // Back / Top Bar
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            TextButton(onClick = { onNavigate("auth_login") }) {
-                Text("← Back to Sign In", color = PilotElectricCyan, fontSize = 14.sp, fontWeight = FontWeight.Bold)
-            }
-        }
-
-        Spacer(modifier = Modifier.height(8.dp))
 
         Text(
             text = "Pilot Registration",
@@ -647,9 +636,6 @@ fun PilotOtpScreen(onNavigate: (String) -> Unit) {
                 }
             }
         },
-        onChangeNumberClick = {
-            onNavigate("auth_login")
-        },
         onResendClick = {
             if (secondsRemaining == 0 && targetPhone.isNotBlank()) {
                 scope.launch {
@@ -681,6 +667,7 @@ fun PilotOtpScreen(onNavigate: (String) -> Unit) {
 // Screen 4: Pilot Profile, Photo & Account Settings (GET & PUT /api/v1/drivers/profile)
 @Composable
 fun PilotProfileScreen(onNavigate: (String) -> Unit) {
+    val compactWidth = LocalConfiguration.current.screenWidthDp < 360
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val profile by DriverRepository.profile.collectAsState()
@@ -750,7 +737,7 @@ fun PilotProfileScreen(onNavigate: (String) -> Unit) {
         modifier = Modifier
             .fillMaxSize()
             .background(PilotCanvas)
-            .padding(16.dp)
+            .padding(horizontal = if (compactWidth) 12.dp else 16.dp, vertical = 16.dp)
             .verticalScroll(rememberScrollState())
     ) {
         CockpitHeader(
@@ -804,7 +791,11 @@ fun PilotProfileScreen(onNavigate: (String) -> Unit) {
                     Text(
                         text = profile.phoneNumber.ifBlank { "Registered Mobile" },
                         color = PilotTextMuted,
-                        fontSize = 13.sp
+                        fontSize = if (compactWidth) 12.sp else 13.sp,
+                        modifier = Modifier.weight(1f),
+                        maxLines = 2,
+                        softWrap = true,
+                        overflow = TextOverflow.Ellipsis
                     )
                     Spacer(modifier = Modifier.width(8.dp))
                     CockpitBadge(
@@ -910,21 +901,23 @@ fun PilotProfileScreen(onNavigate: (String) -> Unit) {
                         Text(
                             text = label,
                             color = PilotTextMuted,
-                            fontSize = 12.sp,
-                            maxLines = 1,
+                            fontSize = if (compactWidth) 11.sp else 12.sp,
+                            maxLines = 2,
+                            softWrap = true,
                             overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(0.45f)
+                            modifier = Modifier.weight(0.40f)
                         )
                         Spacer(modifier = Modifier.width(8.dp))
                         Text(
                             text = value,
                             color = PilotTextWhite,
-                            fontSize = 13.sp,
+                            fontSize = if (compactWidth) 12.sp else 13.sp,
                             fontWeight = FontWeight.SemiBold,
                             textAlign = TextAlign.End,
-                            maxLines = 2,
+                            maxLines = if (compactWidth) 3 else 2,
+                            softWrap = true,
                             overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(0.55f)
+                            modifier = Modifier.weight(0.60f)
                         )
                     }
                 }

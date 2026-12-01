@@ -4,6 +4,10 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.width
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.junit4.createComposeRule
@@ -20,6 +24,7 @@ import com.vaisentra.mobility.rider.data.NetworkClient
 import com.vaisentra.mobility.rider.data.RiderRepository
 import com.vaisentra.mobility.rider.feature.booking.DestinationSearchScreen
 import com.vaisentra.mobility.rider.feature.booking.VehicleFareMatrixScreen
+import com.vaisentra.mobility.rider.feature.account.AccountSettingsHubScreen
 import com.vaisentra.mobility.rider.feature.onboarding.OtpVerifyScreen
 import com.vaisentra.mobility.rider.feature.onboarding.PhoneAuthScreen
 import com.vaisentra.mobility.rider.theme.RiderGoTheme
@@ -136,7 +141,7 @@ class CustomerBookingAndOtpUiTest {
     }
 
     @Test
-    fun otpFlow_backPressAndResubmitSamePhone_doesNotSendDuplicateSms() {
+    fun otpVerificationScreen_hasNoVirtualBackButton() {
         composeRule.setContent {
             RiderGoTheme {
                 var step by remember { mutableStateOf("phone") }
@@ -150,39 +155,41 @@ class CustomerBookingAndOtpUiTest {
                         }
                     )
                 } else {
-                    OtpVerifyScreen(
-                        phone = phone,
-                        onNavigate = { step = it },
-                        onBack = { step = "phone" }
-                    )
+                    OtpVerifyScreen(phone = phone, onNavigate = { step = it })
                 }
             }
         }
-
         composeRule.onNodeWithText("+91 XXXXX XXXXX").performTextInput("9876543210")
         composeRule.onNodeWithText("Send 6-Digit OTP").performClick()
-
         composeRule.waitUntil(5000) {
             composeRule.onAllNodesWithText("Verification Code").fetchSemanticsNodes().isNotEmpty()
         }
         assertEquals(1, otpSendCalls.get())
-
-        // Tap Back header from OTP screen -> returns to PhoneAuthScreen with phone preserved
-        composeRule.onNodeWithText("←").performClick()
-        composeRule.waitUntil(5000) {
-            composeRule.onAllNodesWithText("Send 6-Digit OTP").fetchSemanticsNodes().isNotEmpty()
-        }
-
-        // Tap Send 6-Digit OTP again within cooldown -> navigates back to OTP WITHOUT duplicate SMS
-        composeRule.onNodeWithText("Send 6-Digit OTP").performClick()
-        composeRule.waitUntil(5000) {
-            composeRule.onAllNodesWithText("Verification Code").fetchSemanticsNodes().isNotEmpty()
-        }
-        assertEquals("Duplicate SMS was triggered after Back press!", 1, otpSendCalls.get())
+        assertTrue(composeRule.onAllNodesWithText("←").fetchSemanticsNodes().isEmpty())
     }
 
     @Test
-    fun destinationSearch_opensBottomUpVehicleSelectionSheet_withHorizontalNonClippedText() {
+    fun destinationSearch_opensBottomUpVehicleSelectionSheet_withHorizontalNonClippedText() {    @Test
+    fun compactCustomerProfile_keepsContactRowsHorizontalAndWithinBounds() {
+        composeRule.setContent {
+            RiderGoTheme {
+                Box(modifier = Modifier.width(320.dp).height(720.dp)) {
+                    AccountSettingsHubScreen(onNavigate = {})
+                }
+            }
+        }
+        composeRule.waitUntil(5000) {
+            composeRule.onAllNodesWithText("Email Address").fetchSemanticsNodes().isNotEmpty()
+        }
+        val rootBounds = composeRule.onRoot().getUnclippedBoundsInRoot()
+        val labelBounds = composeRule.onNodeWithText("Email Address").getUnclippedBoundsInRoot()
+        val valueBounds = composeRule.onNodeWithText("Not Linked").getUnclippedBoundsInRoot()
+        assertTrue(valueBounds.left > labelBounds.left)
+        assertTrue(labelBounds.top < valueBounds.bottom && valueBounds.top < labelBounds.bottom)
+        assertTrue(valueBounds.right <= rootBounds.right + 1.dp)
+    }
+
+
         RiderRepository.updatePickupLocation(25.6093, 85.1376, "Patna Junction")
         composeRule.setContent {
             RiderGoTheme {

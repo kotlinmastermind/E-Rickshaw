@@ -21,6 +21,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.VisualTransformation
@@ -40,12 +41,13 @@ fun CockpitCard(
     cornerRadius: Dp = 18.dp,
     content: @Composable ColumnScope.() -> Unit
 ) {
+    val compactWidth = LocalConfiguration.current.screenWidthDp < 360
     Column(
         modifier = modifier
             .clip(RoundedCornerShape(cornerRadius))
             .background(backgroundColor)
             .border(if (glow) 1.5.dp else 1.dp, borderColor, RoundedCornerShape(cornerRadius))
-            .padding(16.dp),
+            .padding(if (compactWidth) 12.dp else 16.dp),
         content = content
     )
 }
@@ -62,6 +64,7 @@ fun CockpitButton(
     textColor: Color = if (isOutlined) PilotOnlineGreen else PilotCanvas,
     icon: String? = null
 ) {
+    val compactWidth = LocalConfiguration.current.screenWidthDp < 360
     Button(
         onClick = onClick,
         enabled = enabled,
@@ -70,6 +73,7 @@ fun CockpitButton(
             .heightIn(min = 56.dp)
             .then(if (isOutlined) Modifier.border(1.dp, PilotOnlineGreen, RoundedCornerShape(16.dp)) else Modifier),
         shape = RoundedCornerShape(16.dp),
+        contentPadding = PaddingValues(horizontal = if (compactWidth) 10.dp else 16.dp, vertical = 10.dp),
         colors = ButtonDefaults.buttonColors(
             containerColor = backgroundColor,
             disabledContainerColor = PilotCard
@@ -85,7 +89,7 @@ fun CockpitButton(
             Text(
                 text = text,
                 color = if (enabled) textColor else PilotTextDim,
-                fontSize = 15.sp,
+                fontSize = if (compactWidth) 14.sp else 15.sp,
                 fontWeight = FontWeight.ExtraBold,
                 letterSpacing = 0.5.sp,
                 textAlign = TextAlign.Center,
@@ -170,6 +174,7 @@ fun CockpitTextField(
 }
 
 @Composable
+@Suppress("UNUSED_PARAMETER")
 fun CockpitHeader(
     title: String,
     subtitle: String? = null,
@@ -177,33 +182,20 @@ fun CockpitHeader(
     actionIcon: String? = null,
     onAction: (() -> Unit)? = null
 ) {
+    val compactWidth = LocalConfiguration.current.screenWidthDp < 360
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(vertical = 12.dp, horizontal = 16.dp),
+            .padding(vertical = 12.dp, horizontal = if (compactWidth) 12.dp else 16.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        if (onBack != null) {
-            Box(
-                modifier = Modifier
-                    .size(40.dp)
-                    .clip(CircleShape)
-                    .background(PilotSurfaceElevated)
-                    .clickable { onBack() },
-                contentAlignment = Alignment.Center
-            ) {
-                Text(text = "←", color = PilotTextWhite, fontSize = 18.sp, fontWeight = FontWeight.Bold)
-            }
-            Spacer(modifier = Modifier.width(12.dp))
-        }
-
         Column(modifier = Modifier.weight(1f)) {
             Text(
                 text = title,
                 color = PilotTextWhite,
-                fontSize = 17.sp,
+                fontSize = if (compactWidth) 15.sp else 17.sp,
                 fontWeight = FontWeight.Bold,
-                maxLines = 1,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis
             )
             if (subtitle != null) {
