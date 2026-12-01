@@ -191,8 +191,13 @@ fun PhoneAuthScreen(
                                 onOtpSent(normalizedPhone)
                             }.onFailure { err ->
                                 DialogController.showToast(
-                                    err.message ?: "Unable to send verification code. Please try again."
+                                    err.message ?: "Unable to confirm code delivery. You can retry from the verification screen."
                                 )
+                                // Keep the user on OTP if delivery is ambiguous (timeout/5xx).
+                                // Definitive 4xx responses clear the pending phone in the repository.
+                                if (RiderRepository.pendingOtpPhone == normalizedPhone) {
+                                    onOtpSent(normalizedPhone)
+                                }
                             }
                         } finally {
                             isRequestingOtp = false
@@ -262,7 +267,7 @@ fun OtpVerifyScreen(
 
         NeoCard {
             Text(
-                text = "Code sent via Twilio Verify to $effectivePhone",
+                text = "Enter the 6-digit verification code for $effectivePhone. If it has not arrived, use Resend when available.",
                 color = TextMuted,
                 fontSize = 13.sp
             )
