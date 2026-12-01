@@ -151,13 +151,30 @@ jobs:
           REDIS_TEST_URL: "redis://127.0.0.1:6379/15"
           PYTHONFAULTHANDLER: "1"
         run: |
+          set +e
           pytest backend/tests -rs -v --tb=short \
             --ignore=backend/tests/integration/test_postgres_financial_concurrency.py \
             --ignore=backend/tests/integration/test_redis_distributed_lock.py \
             --timeout=180 \
             --timeout-method=thread \
             -o faulthandler_timeout=120 \
-            --durations=30
+            --durations=30 \
+            --junitxml=/tmp/pytest-full.xml
+          rc=$?
+          if [ "$rc" -ne 0 ] && [ -f /tmp/pytest-full.xml ]; then
+            python - <<'PY'
+          import xml.etree.ElementTree as ET
+          root = ET.parse("/tmp/pytest-full.xml").getroot()
+          for tc in root.iter("testcase"):
+              for tag in ("failure", "error"):
+                  el = tc.find(tag)
+                  if el is not None:
+                      name = f"{tc.attrib.get('classname', '')}::{tc.attrib.get('name', '')}"
+                      msg = (el.text or el.attrib.get("message", "")).replace("\n", " | ")[:1200]
+                      print(f"::error title=Pytest {tag}: {name}::{msg}")
+          PY
+          fi
+          exit $rc
 
   android-build-and-unit-tests:
     runs-on: ubuntu-latest
