@@ -1,6 +1,13 @@
 package com.vaisentra.mobility.driver
 
+import android.content.res.Configuration
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.width
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -8,7 +15,6 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
-import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
@@ -20,6 +26,7 @@ import com.vaisentra.mobility.driver.data.DriverNetworkClient
 import com.vaisentra.mobility.driver.data.DriverRepository
 import com.vaisentra.mobility.driver.feature.auth.DriverGoLoginScreen
 import com.vaisentra.mobility.driver.feature.auth.PilotLoginScreen
+import com.vaisentra.mobility.driver.feature.auth.PilotProfileScreen
 import com.vaisentra.mobility.driver.feature.auth.PilotOtpScreen
 import com.vaisentra.mobility.driver.navigation.DriverScreen
 import com.vaisentra.mobility.driver.navigation.resolveStartRoute
@@ -146,22 +153,19 @@ class DriverUiAndOtpFlowTest {
         composeRule.setContent {
             DriverGoTheme {
                 var screen by remember { mutableStateOf("auth_login") }
-                if (screen == "auth_login") {
-                    PilotLoginScreen(onNavigate = { screen = it })
-                } else {
-                    PilotOtpScreen(onNavigate = { screen = it })
-                }
+                if (screen == "auth_login") PilotLoginScreen(onNavigate = { screen = it })
+                else PilotOtpScreen(onNavigate = { screen = it })
             }
         }
-
         val nextLabel = InstrumentationRegistry.getInstrumentation().targetContext
             .getString(com.vaisentra.mobility.driver.R.string.next_button_text)
         composeRule.onNodeWithText("98765 43210").performTextInput("9876543210")
         composeRule.onNodeWithText(nextLabel).performClick()
-
-        composeRule.waitUntil(5000) {
-            composeRule.onAllNodesWithText("Verify").fetchSemanticsNodes().isNotEmpty() ||
-                composeRule.onAllNodesWithText("Verification Code").fetchSemanticsNodes().isNotEmpty()
+        composeRule.waitUntil(15000) {
+            otpSendCalls.get() == 1 && (
+                composeRule.onAllNodesWithText("Verify").fetchSemanticsNodes().isNotEmpty() ||
+                    composeRule.onAllNodesWithText("Verification Code").fetchSemanticsNodes().isNotEmpty()
+                )
         }
         assertEquals(1, otpSendCalls.get())
         DriverRepository.pendingAuthPhone = ""
@@ -172,18 +176,44 @@ class DriverUiAndOtpFlowTest {
             "OTP screen must not expose Change number",
             composeRule.onAllNodesWithText("Change number").fetchSemanticsNodes().isEmpty()
         )
+        assertTrue(composeRule.onAllNodesWithText("←").fetchSemanticsNodes().isEmpty())
     }
 
     @Test
-    fun shiftStart_backButton_returnsDutyDashboardWithoutMutatingShift() {
+    fun shiftStart_hasNoVirtualBackButtonAndDoesNotMutateShift() {
         var navigatedTo: String? = null
         composeRule.setContent {
-            DriverGoTheme {
-                ShiftStartScreen(onNavigate = { navigatedTo = it })
-            }
+            DriverGoTheme { ShiftStartScreen(onNavigate = { navigatedTo = it }) }
         }
-        composeRule.onAllNodesWithText("←").onFirst().performClick()
-        assertEquals("duty_dashboard", navigatedTo)
+        assertTrue(composeRule.onAllNodesWithText("←").fetchSemanticsNodes().isEmpty())
+        assertEquals(null, navigatedTo)
         assertFalse("Back button must not activate shift!", DriverRepository.isShiftActive.value)
     }
+
+    @Test
+    fun compactDriverProfile_keepsLongDetailRowsHorizontal() {
+        composeRule.setContent {
+            val compactConfiguration = Configuration(LocalConfiguration.current).apply {
+                screenWidthDp = 320
+                screenHeightDp = 720
+            }
+            CompositionLocalProvider(LocalConfiguration provides compactConfiguration) {
+                DriverGoTheme {
+                    Box(modifier = Modifier.width(320.dp).height(720.dp)) {
+                        PilotProfileScreen(onNavigate = {})
+                    }
+                }
+            }
+        }
+        composeRule.waitUntil(15000) {
+            composeRule.onAllNodesWithText("Commercial Driving License").fetchSemanticsNodes().isNotEmpty()
+        }
+        val labelBounds = composeRule.onNodeWithText("Commercial Driving License").getUnclippedBoundsInRoot()
+        val valueBounds = composeRule.onNodeWithText("Pending verification").getUnclippedBoundsInRoot()
+        assertTrue(valueBounds.left > labelBounds.left)
+        assertTrue(labelBounds.top < valueBounds.bottom && valueBounds.top < labelBounds.bottom)
+        assertTrue(valueBounds.right <= 321.dp)
+    }
+
+
 }

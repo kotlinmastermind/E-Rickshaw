@@ -229,11 +229,48 @@ jobs:
           ./gradlew \
             :apps:customer-android:assembleDevDebug \
             :apps:driver-android:assembleDevDebug \
+            :apps:customer-android:assembleDevDebugAndroidTest \
+            :apps:driver-android:assembleDevDebugAndroidTest \
             :apps:customer-android:testDevDebugUnitTest \
             :apps:driver-android:testDevDebugUnitTest \
             :apps:customer-android:lintDevDebug \
             :apps:driver-android:lintDevDebug \
             --no-daemon
+
+      # GitHub-hosted Linux runners may not expose KVM. The emulator action then
+      # uses -accel off; Android requires this opt-in for TCG software emulation.
+      # reactivecircus/android-emulator-runner@v2 executes each line of `script`
+      # in a separate `/usr/bin/sh -c` invocation, so run a single script file.
+      - name: Run Customer and Driver Compose UI instrumentation tests
+        uses: reactivecircus/android-emulator-runner@v2
+        env:
+          MAPBOX_DOWNLOADS_TOKEN: ${{ secrets.MAPBOX_DOWNLOADS_TOKEN }}
+          MAPBOX_PUBLIC_TOKEN: ${{ secrets.MAPBOX_PUBLIC_TOKEN }}
+          ANDROID_I_WANT_MY_TCG: "yes"
+        with:
+          api-level: 34
+          target: google_apis
+          arch: x86_64
+          disable-linux-hw-accel: true
+          emulator-boot-timeout: 1200
+          disable-animations: true
+          script: bash .github/scripts/run-android-instrumentation.sh
+
+      - name: Upload Android instrumentation diagnostics and reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-instrumentation-diagnostics
+          path: |
+            artifacts/android-ci/**
+            apps/customer-android/build/reports/androidTests/connected/**
+            apps/customer-android/build/outputs/apk/dev/debug/*.apk
+            apps/customer-android/build/outputs/apk/androidTest/dev/debug/*.apk
+            apps/driver-android/build/reports/androidTests/connected/**
+            apps/driver-android/build/outputs/apk/dev/debug/*.apk
+            apps/driver-android/build/outputs/apk/androidTest/dev/debug/*.apk
+          if-no-files-found: warn
+          retention-days: 7
 
       - name: Verify Android ProGuard and FCM release config
         run: |

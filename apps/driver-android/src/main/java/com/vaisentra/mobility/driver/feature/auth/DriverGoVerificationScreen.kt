@@ -97,16 +97,22 @@ fun DriverGoVerificationScreen(
 
                 Spacer(modifier = Modifier.height(20.dp))
 
-                Text(
-                    text = if (canResend) "Resend code" else stringResource(id = R.string.resend_code_in, resendTimerText),
-                    color = if (canResend && !isVerifying) Color(0xFFFF5A26) else Color(0xFF6E6862),
-                    fontSize = 14.sp,
-                    fontWeight = if (canResend) FontWeight.Bold else FontWeight.Normal,
-                    textDecoration = if (canResend) TextDecoration.Underline else TextDecoration.None,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.clickable(enabled = canResend && !isVerifying) { onResendClick() },
-                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.Start,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = if (canResend) "Resend code" else stringResource(id = R.string.resend_code_in, resendTimerText),
+                        color = if (canResend && !isVerifying) Color(0xFFFF5A26) else Color(0xFF6E6862),
+                        fontSize = 14.sp,
+                        fontWeight = if (canResend) FontWeight.Bold else FontWeight.Normal,
+                        textDecoration = if (canResend) TextDecoration.Underline else TextDecoration.None,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.clickable(enabled = canResend && !isVerifying) { onResendClick() },
+                    )
+                }
 
                 Spacer(modifier = Modifier.height(24.dp))
 

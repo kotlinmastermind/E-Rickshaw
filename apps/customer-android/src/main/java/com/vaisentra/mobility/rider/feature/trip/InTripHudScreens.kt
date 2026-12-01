@@ -1,5 +1,6 @@
 package com.vaisentra.mobility.rider.feature.trip
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -539,6 +540,10 @@ fun VehicleRcDocumentScreen(onNavigate: (String) -> Unit) {
 fun PilotArrivedScreen(onNavigate: (String) -> Unit) {
     val activeRide by RiderRepository.activeRide.collectAsState()
 
+    BackHandler {
+        onNavigate(if (activeRide == null) "map_home" else "pilot_assigned")
+    }
+
     if (activeRide == null) {
         Column(
             modifier = Modifier
@@ -550,7 +555,6 @@ fun PilotArrivedScreen(onNavigate: (String) -> Unit) {
         ) {
             Text(text = "No active ride in progress.", color = TextMuted, fontSize = 14.sp)
             Spacer(modifier = Modifier.height(16.dp))
-            NeoButton(text = "Back to Home", onClick = { onNavigate("map_home") })
         }
         return
     }
