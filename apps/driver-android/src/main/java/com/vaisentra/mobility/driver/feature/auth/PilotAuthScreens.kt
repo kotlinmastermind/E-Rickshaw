@@ -84,8 +84,13 @@ fun PilotLoginScreen(onNavigate: (String) -> Unit) {
                     onNavigate("auth_otp")
                 } else {
                     DriverDialogController.showToast(
-                        otpRes.exceptionOrNull()?.message ?: "Unable to send verification code. Please try again."
+                        otpRes.exceptionOrNull()?.message ?: "Unable to confirm code delivery. You can retry from the verification screen."
                     )
+                    // Keep OTP visible when delivery is ambiguous; hard 4xx responses
+                    // clear the pending marker in DriverRepository.
+                    if (DriverRepository.pendingOtpPhone == fullPhone) {
+                        onNavigate("auth_otp")
+                    }
                 }
             }
         },
