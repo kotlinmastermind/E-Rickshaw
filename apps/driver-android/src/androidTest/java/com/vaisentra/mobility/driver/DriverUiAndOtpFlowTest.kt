@@ -23,7 +23,6 @@ import com.vaisentra.mobility.driver.data.DriverNetworkClient
 import com.vaisentra.mobility.driver.data.DriverRepository
 import com.vaisentra.mobility.driver.feature.auth.DriverGoLoginScreen
 import com.vaisentra.mobility.driver.feature.auth.PilotLoginScreen
-import com.vaisentra.mobility.driver.feature.auth.PilotLoginScreen
 import com.vaisentra.mobility.driver.feature.auth.PilotProfileScreen
 import com.vaisentra.mobility.driver.feature.auth.PilotOtpScreen
 import com.vaisentra.mobility.driver.feature.duty.ShiftStartScreen
