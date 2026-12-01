@@ -111,6 +111,14 @@ fun RiderAppNavigation() {
                     restoreState = true
                 }
             }
+            route in setOf("destination_search", "fare_matrix", "wallet_hub", "account_hub", "gift_cards_hub", "support_tickets") -> {
+                val popped = navController.popBackStack(route, inclusive = false)
+                if (!popped) {
+                    navController.navigate(route) {
+                        launchSingleTop = true
+                    }
+                }
+            }
             else -> {
                 navController.navigate(route) {
                     launchSingleTop = true

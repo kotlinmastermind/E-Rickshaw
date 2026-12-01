@@ -82,6 +82,21 @@ object NetworkClient {
     // Default from BuildConfig environment flavor (configurable at runtime)
     @Volatile
     var baseUrl: String = com.vaisentra.mobility.rider.BuildConfig.API_BASE_URL
+        set(value) {
+            val normalized = if (value.endsWith("/")) value else "$value/"
+            if (field != normalized) {
+                field = normalized
+                synchronized(this) {
+                    cachedBaseUrl = null
+                    cachedApiService = null
+                }
+            }
+        }
+
+    @Volatile
+    private var cachedBaseUrl: String? = null
+    @Volatile
+    private var cachedApiService: RiderApiService? = null
 
     @Volatile
     var mapboxPublicToken: String = ""
@@ -462,13 +477,27 @@ object NetworkClient {
             .build()
     }
 
-    val apiService: RiderApiService by lazy {
-        Retrofit.Builder()
-            .baseUrl(baseUrl)
-            .client(okHttpClient)
-            .addConverterFactory(GsonConverterFactory.create())
-            .build()
-            .create(RiderApiService::class.java)
-    }
+    val apiService: RiderApiService
+        get() {
+            val current = baseUrl
+            val cached = cachedApiService
+            if (cached != null && cachedBaseUrl == current) return cached
+            return synchronized(this) {
+                val recheck = cachedApiService
+                if (recheck != null && cachedBaseUrl == current) {
+                    recheck
+                } else {
+                    val created = Retrofit.Builder()
+                        .baseUrl(current)
+                        .client(okHttpClient)
+                        .addConverterFactory(GsonConverterFactory.create())
+                        .build()
+                        .create(RiderApiService::class.java)
+                    cachedBaseUrl = current
+                    cachedApiService = created
+                    created
+                }
+            }
+        }
 }
 
