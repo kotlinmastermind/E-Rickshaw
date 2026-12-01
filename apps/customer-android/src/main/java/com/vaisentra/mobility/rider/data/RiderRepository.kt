@@ -47,8 +47,9 @@ object RiderRepository {
     private val otpCooldownEndElapsedMs = ConcurrentHashMap<String, Long>()
     private val otpIdempotencyKeys = ConcurrentHashMap<String, String>()
 
-    @Volatile
-    var pendingOtpPhone: String = ""
+    var pendingOtpPhone: String
+        get() = NetworkClient.getPendingOtpPhone().orEmpty()
+        set(value) { NetworkClient.savePendingOtpPhone(value) }
 
     @Volatile
     var lastOtpIdempotencyKey: String? = null
@@ -69,13 +70,20 @@ object RiderRepository {
     fun getOtpCooldownRemainingSeconds(phone: String): Int {
         val normalized = normalizeIndianPhone(phone)
         if (normalized.isBlank()) return 0
-        val deadline = otpCooldownEndElapsedMs[normalized] ?: return 0
-        val remainingMs = deadline - monotonicClockMs()
-        if (remainingMs <= 0L) {
-            otpCooldownEndElapsedMs.remove(normalized)
-            return 0
+        val deadline = otpCooldownEndElapsedMs[normalized]
+        val inMemoryRemaining = if (deadline == null) {
+            0
+        } else {
+            val remainingMs = deadline - monotonicClockMs()
+            if (remainingMs <= 0L) {
+                otpCooldownEndElapsedMs.remove(normalized)
+                0
+            } else {
+                ((remainingMs + 999L) / 1000L).toInt().coerceAtLeast(1)
+            }
         }
-        return ((remainingMs + 999L) / 1000L).toInt().coerceAtLeast(1)
+        val persistedRemaining = NetworkClient.getPendingOtpCooldownRemainingSeconds(normalized)
+        return maxOf(inMemoryRemaining, persistedRemaining)
     }
 
     fun isOtpCooldownActive(phone: String): Boolean = getOtpCooldownRemainingSeconds(phone) > 0
@@ -331,6 +339,7 @@ object RiderRepository {
                 val body = res.body() ?: OtpResponse()
                 val cooldownSeconds = (body.resendCooldownSeconds ?: 60).coerceAtLeast(1)
                 otpCooldownEndElapsedMs[normalized] = monotonicClockMs() + cooldownSeconds * 1000L
+                NetworkClient.savePendingOtpCooldownSeconds(normalized, cooldownSeconds)
                 Result.success(
                     body.copy(
                         resendCooldownSeconds = cooldownSeconds,
@@ -347,6 +356,7 @@ object RiderRepository {
                 }
                 val waitSeconds = (headerRetry ?: bodyRetry ?: 60).coerceAtLeast(1)
                 otpCooldownEndElapsedMs[normalized] = monotonicClockMs() + waitSeconds * 1000L
+                NetworkClient.savePendingOtpCooldownSeconds(normalized, waitSeconds)
                 val msg = parseApiErrorMessage(
                     rawErr,
                     "Please wait ${waitSeconds}s before requesting another verification code."
@@ -362,6 +372,10 @@ object RiderRepository {
             } else {
                 if (res.code() in 400..499) {
                     otpIdempotencyKeys.remove(normalized)
+                    if (res.code() != 429) {
+                        pendingOtpPhone = ""
+                        NetworkClient.savePendingOtpCooldownSeconds(normalized, 0)
+                    }
                 }
                 val fallbackMsg = if (res.code() == 503) {
                     "Verification service is temporarily unavailable. Please try again shortly."
@@ -414,12 +428,13 @@ object RiderRepository {
                 )
             }
 
+            // Persist the verified session before clearing the pending OTP marker. If the
+            // process stops between these operations, startup sees the authenticated session.
+            NetworkClient.setAuthToken(token, authResponse.refreshToken?.trim())
             otpCooldownEndElapsedMs.remove(normalized)
             otpIdempotencyKeys.remove(normalized)
             pendingOtpPhone = ""
-
-            // Store access and refresh tokens in NetworkClient memory and encrypted prefs.
-            NetworkClient.setAuthToken(token, authResponse.refreshToken?.trim())
+            NetworkClient.savePendingOtpCooldownSeconds(normalized, 0)
             com.vaisentra.mobility.rider.fcm.RiderFcmManager.syncTokenIfAuthenticated(force = true)
 
             Result.success(authResponse)
