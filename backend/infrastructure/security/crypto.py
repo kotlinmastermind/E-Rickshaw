@@ -1,3 +1,4 @@
+import asyncio
 import secrets
 import hashlib
 import hmac
@@ -100,6 +101,10 @@ def hash_password(password: str) -> str:
     salt = bcrypt.gensalt(rounds=12)
     return bcrypt.hashpw(password.encode("utf-8"), salt).decode("utf-8")
 
+async def hash_password_async(password: str) -> str:
+    """Hash password using bcrypt in a worker thread to avoid blocking the event loop."""
+    return await asyncio.to_thread(hash_password, password)
+
 def verify_password(plain_password: str, hashed_password: str) -> bool:
     """Verify password against bcrypt hash in constant time."""
     try:
@@ -107,13 +112,35 @@ def verify_password(plain_password: str, hashed_password: str) -> bool:
     except Exception:
         return False
 
+async def verify_password_async(plain_password: str, hashed_password: str) -> bool:
+    """Verify password against bcrypt hash in a worker thread to avoid blocking the event loop."""
+    return await asyncio.to_thread(verify_password, plain_password, hashed_password)
+
+PIN_PBKDF2_ITERATIONS = 100_000
+
 def hash_pin(pin: str) -> str:
-    """Hash 4-digit security PIN with platform salt."""
-    return hashlib.sha256(f"pin_salt_{pin}_{settings.SECRET_KEY[:8]}".encode("utf-8")).hexdigest()
+    """Hash 4-digit security PIN using PBKDF2-HMAC-SHA256 with a random 16-byte salt."""
+    salt = secrets.token_bytes(16)
+    digest = hashlib.pbkdf2_hmac("sha256", pin.encode("utf-8"), salt, PIN_PBKDF2_ITERATIONS)
+    return f"pbkdf2_sha256${PIN_PBKDF2_ITERATIONS}${salt.hex()}${digest.hex()}"
 
 def verify_pin(pin: str, hashed_pin: str) -> bool:
-    """Verify 4-digit PIN in constant time."""
-    return hmac.compare_digest(hash_pin(pin), hashed_pin)
+    """Verify 4-digit PIN against PBKDF2-SHA256 or legacy SHA-256 hash in constant time."""
+    if not pin or not hashed_pin:
+        return False
+    if hashed_pin.startswith("pbkdf2_sha256$"):
+        try:
+            scheme, iter_str, salt_hex, digest_hex = hashed_pin.split("$", 3)
+            iterations = int(iter_str)
+            if scheme != "pbkdf2_sha256" or iterations <= 0:
+                return False
+            salt = bytes.fromhex(salt_hex)
+            expected_digest = hashlib.pbkdf2_hmac("sha256", pin.encode("utf-8"), salt, iterations).hex()
+            return hmac.compare_digest(expected_digest, digest_hex)
+        except Exception:
+            return False
+    legacy_hash = hashlib.sha256(f"pin_salt_{pin}_{settings.SECRET_KEY[:8]}".encode("utf-8")).hexdigest()
+    return hmac.compare_digest(legacy_hash, hashed_pin)
 
 def generate_mfa_secret() -> str:
     """Generate a base32 MFA secret for TOTP authenticators."""

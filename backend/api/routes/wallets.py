@@ -7,7 +7,7 @@ between ride payments and wallet top-ups.
 import hashlib
 from typing import Optional, List, Dict, Any
 import uuid
-from fastapi import APIRouter, Depends, HTTPException, status, Query
+from fastapi import APIRouter, Depends, HTTPException, status, Query, Response
 from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, or_
@@ -18,6 +18,7 @@ from backend.api.deps import get_current_user, get_current_admin
 from backend.domain.models import User, Payment, PaymentEvent, PaymentOrderAttempt
 from backend.application.services.wallet_service import WalletService
 from backend.application.services.payment_service import PaymentService
+from backend.application.services.settlement_advanced_service import SettlementAdvancedService
 from backend.integrations.payments.provider import get_payment_provider
 from backend.core.config import settings
 
@@ -42,6 +43,12 @@ class CompensateRequest(BaseModel):
     amount_cents: Optional[int] = Field(None, gt=0)
     reason: str = Field(..., min_length=10)
     idempotency_key: Optional[str] = None
+
+class AutoTopupConfigRequest(BaseModel):
+    enabled: bool
+    threshold_cents: int = Field(50000, ge=0, le=MAX_TOPUP_CENTS)
+    amount_cents: int = Field(200000, ge=MIN_TOPUP_CENTS, le=MAX_TOPUP_CENTS)
+    method_id: Optional[str] = Field(None, max_length=64)
 
 
 @router.get("/me")
@@ -226,6 +233,42 @@ async def get_wallet_history(
         }
         for tx in txs
     ]
+
+
+@router.get("/export")
+async def export_wallet_history_csv(
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db)
+):
+    """Export authenticated user's immutable wallet ledger history as CSV."""
+    csv_payload = await SettlementAdvancedService(db).export_wallet_transactions_csv(user.id)
+    return Response(
+        content=csv_payload,
+        media_type="text/csv; charset=utf-8",
+        headers={
+            "Content-Disposition": 'attachment; filename="wallet_transactions.csv"',
+            "X-Content-Type-Options": "nosniff",
+        },
+    )
+
+
+@router.post("/auto-topup/config")
+async def configure_wallet_auto_topup(
+    payload: AutoTopupConfigRequest,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db)
+):
+    """
+    Configure validated wallet auto top-up settings without crediting funds
+    or bypassing payment gateway verification.
+    """
+    return await SettlementAdvancedService(db).configure_auto_topup(
+        user_id=user.id,
+        enabled=payload.enabled,
+        threshold_cents=payload.threshold_cents,
+        amount_cents=payload.amount_cents,
+        method_id=payload.method_id,
+    )
 
 
 @router.post("/admin/compensate")

@@ -10,6 +10,7 @@ from abc import ABC, abstractmethod
 from typing import Dict, Tuple, Optional
 from fastapi import UploadFile, HTTPException, status
 from backend.core.config import settings
+from backend.infrastructure.http.client import get_http_client
 
 ALLOWED_MIME_TYPES = {
     "application/pdf": [b"%PDF"],
@@ -384,7 +385,6 @@ class SupabaseCloudStorageProvider(StorageProvider):
         # If Supabase credentials are configured, persist to remote cloud bucket
         if self.supabase_url and self.supabase_key:
             try:
-                import httpx
                 ext = "pdf" if detected_mime == "application/pdf" else ("png" if detected_mime == "image/png" else ("webp" if detected_mime == "image/webp" else "jpg"))
                 remote_object_name = f"{driver_id}/{document_type.lower()}_{sha256_hash[:12]}.{ext}"
                 upload_url = f"{self.supabase_url.rstrip('/')}/storage/v1/object/{self.bucket}/{remote_object_name}"
@@ -393,12 +393,12 @@ class SupabaseCloudStorageProvider(StorageProvider):
                     file_bytes = f.read()
                     
                 headers = self._auth_headers(content_type=detected_mime, extra={"x-upsert": "true"})
-                async with httpx.AsyncClient() as client:
-                    resp = await client.post(upload_url, content=file_bytes, headers=headers, timeout=12.0)
-                    if resp.status_code in [200, 201]:
-                        # Task 041: Private storage reference - NO public URL
-                        cloud_ref = f"private://{self.bucket}/{remote_object_name}"
-                        return (cloud_ref, detected_mime, file_size, sha256_hash)
+                client = get_http_client()
+                resp = await client.post(upload_url, content=file_bytes, headers=headers, timeout=12.0)
+                if resp.status_code in [200, 201]:
+                    # Task 041: Private storage reference - NO public URL
+                    cloud_ref = f"private://{self.bucket}/{remote_object_name}"
+                    return (cloud_ref, detected_mime, file_size, sha256_hash)
             except Exception:
                 pass # Gracefully return local path on network fallback
                 
@@ -410,16 +410,15 @@ class SupabaseCloudStorageProvider(StorageProvider):
             clean_path = storage_path.removeprefix("private://").removeprefix(f"{self.bucket}/")
             if self.supabase_url and self.supabase_key:
                 try:
-                    import httpx
                     sign_url = f"{self.supabase_url.rstrip('/')}/storage/v1/object/sign/{self.bucket}/{clean_path}"
                     headers = self._auth_headers(content_type="application/json")
-                    async with httpx.AsyncClient() as client:
-                        resp = await client.post(sign_url, json={"expiresIn": expires_in_seconds}, headers=headers, timeout=10.0)
-                        if resp.status_code == 200:
-                            data = resp.json()
-                            signed_suffix = data.get("signedURL")
-                            if signed_suffix:
-                                return f"{self.supabase_url.rstrip('/')}/storage/v1{signed_suffix}"
+                    client = get_http_client()
+                    resp = await client.post(sign_url, json={"expiresIn": expires_in_seconds}, headers=headers, timeout=10.0)
+                    if resp.status_code == 200:
+                        data = resp.json()
+                        signed_suffix = data.get("signedURL")
+                        if signed_suffix:
+                            return f"{self.supabase_url.rstrip('/')}/storage/v1{signed_suffix}"
                 except Exception:
                     pass
         return await self.fallback.generate_signed_url(storage_path, expires_in_seconds)
@@ -429,13 +428,12 @@ class SupabaseCloudStorageProvider(StorageProvider):
             clean_path = storage_path.removeprefix("private://").removeprefix(f"{self.bucket}/")
             if self.supabase_url and self.supabase_key:
                 try:
-                    import httpx
                     download_url = f"{self.supabase_url.rstrip('/')}/storage/v1/object/authenticated/{self.bucket}/{clean_path}"
                     headers = self._auth_headers()
-                    async with httpx.AsyncClient() as client:
-                        resp = await client.get(download_url, headers=headers, timeout=12.0)
-                        if resp.status_code == 200 and resp.content:
-                            return resp.content
+                    client = get_http_client()
+                    resp = await client.get(download_url, headers=headers, timeout=12.0)
+                    if resp.status_code == 200 and resp.content:
+                        return resp.content
                 except Exception:
                     pass
         return await self.fallback.get_document_bytes(storage_path)
@@ -447,7 +445,6 @@ class SupabaseCloudStorageProvider(StorageProvider):
 
         if self.supabase_url and self.supabase_key:
             try:
-                import httpx
                 target_ext = "png" if detected_mime == "image/png" else ("webp" if detected_mime == "image/webp" else "jpg")
                 remote_object_name = f"{driver_id}/{vehicle_id}/{inspection_id}/{photo_category.lower()}_{sha256_hash[:12]}.{target_ext}"
                 upload_url = f"{self.supabase_url.rstrip('/')}/storage/v1/object/{self.inspection_bucket}/{remote_object_name}"
@@ -456,11 +453,11 @@ class SupabaseCloudStorageProvider(StorageProvider):
                     file_bytes = f.read()
 
                 headers = self._auth_headers(content_type=detected_mime, extra={"x-upsert": "true"})
-                async with httpx.AsyncClient() as client:
-                    resp = await client.post(upload_url, content=file_bytes, headers=headers, timeout=15.0)
-                    if resp.status_code in [200, 201]:
-                        cloud_ref = f"private://{self.inspection_bucket}/{remote_object_name}"
-                        return (cloud_ref, detected_mime, file_size, sha256_hash)
+                client = get_http_client()
+                resp = await client.post(upload_url, content=file_bytes, headers=headers, timeout=15.0)
+                if resp.status_code in [200, 201]:
+                    cloud_ref = f"private://{self.inspection_bucket}/{remote_object_name}"
+                    return (cloud_ref, detected_mime, file_size, sha256_hash)
             except Exception:
                 pass
 
@@ -471,16 +468,15 @@ class SupabaseCloudStorageProvider(StorageProvider):
             clean_path = storage_path.removeprefix("private://").removeprefix(f"{self.inspection_bucket}/")
             if self.supabase_url and self.supabase_key:
                 try:
-                    import httpx
                     sign_url = f"{self.supabase_url.rstrip('/')}/storage/v1/object/sign/{self.inspection_bucket}/{clean_path}"
                     headers = self._auth_headers(content_type="application/json")
-                    async with httpx.AsyncClient() as client:
-                        resp = await client.post(sign_url, json={"expiresIn": expires_in_seconds}, headers=headers, timeout=10.0)
-                        if resp.status_code == 200:
-                            data = resp.json()
-                            signed_suffix = data.get("signedURL")
-                            if signed_suffix:
-                                return f"{self.supabase_url.rstrip('/')}/storage/v1{signed_suffix}"
+                    client = get_http_client()
+                    resp = await client.post(sign_url, json={"expiresIn": expires_in_seconds}, headers=headers, timeout=10.0)
+                    if resp.status_code == 200:
+                        data = resp.json()
+                        signed_suffix = data.get("signedURL")
+                        if signed_suffix:
+                            return f"{self.supabase_url.rstrip('/')}/storage/v1{signed_suffix}"
                 except Exception:
                     pass
         return await self.fallback.generate_signed_inspection_url(storage_path, expires_in_seconds)
@@ -490,13 +486,12 @@ class SupabaseCloudStorageProvider(StorageProvider):
             clean_path = storage_path.removeprefix("private://").removeprefix(f"{self.inspection_bucket}/")
             if self.supabase_url and self.supabase_key:
                 try:
-                    import httpx
                     download_url = f"{self.supabase_url.rstrip('/')}/storage/v1/object/authenticated/{self.inspection_bucket}/{clean_path}"
                     headers = self._auth_headers()
-                    async with httpx.AsyncClient() as client:
-                        resp = await client.get(download_url, headers=headers, timeout=15.0)
-                        if resp.status_code == 200 and resp.content:
-                            return resp.content
+                    client = get_http_client()
+                    resp = await client.get(download_url, headers=headers, timeout=15.0)
+                    if resp.status_code == 200 and resp.content:
+                        return resp.content
                 except Exception:
                     pass
         return await self.fallback.get_inspection_photo_bytes(storage_path)
@@ -505,15 +500,14 @@ class SupabaseCloudStorageProvider(StorageProvider):
         local_path, file_size, sha256_hash = await self.fallback.save_audio_segment(ride_id, session_id, segment_sequence, encrypted_bytes)
         if self.supabase_url and self.supabase_key:
             try:
-                import httpx
                 remote_object_name = f"{ride_id}/{session_id}/segment_{segment_sequence:04d}.enc"
                 upload_url = f"{self.supabase_url.rstrip('/')}/storage/v1/object/{self.audio_bucket}/{remote_object_name}"
                 headers = self._auth_headers(content_type="application/octet-stream", extra={"x-upsert": "true"})
-                async with httpx.AsyncClient() as client:
-                    resp = await client.post(upload_url, content=encrypted_bytes, headers=headers, timeout=15.0)
-                    if resp.status_code in [200, 201]:
-                        cloud_ref = f"private://{self.audio_bucket}/{remote_object_name}"
-                        return (cloud_ref, file_size, sha256_hash)
+                client = get_http_client()
+                resp = await client.post(upload_url, content=encrypted_bytes, headers=headers, timeout=15.0)
+                if resp.status_code in [200, 201]:
+                    cloud_ref = f"private://{self.audio_bucket}/{remote_object_name}"
+                    return (cloud_ref, file_size, sha256_hash)
             except Exception:
                 pass
         return (local_path, file_size, sha256_hash)
@@ -523,16 +517,15 @@ class SupabaseCloudStorageProvider(StorageProvider):
             clean_path = storage_path.removeprefix("private://").removeprefix(f"{self.audio_bucket}/")
             if self.supabase_url and self.supabase_key:
                 try:
-                    import httpx
                     sign_url = f"{self.supabase_url.rstrip('/')}/storage/v1/object/sign/{self.audio_bucket}/{clean_path}"
                     headers = self._auth_headers(content_type="application/json")
-                    async with httpx.AsyncClient() as client:
-                        resp = await client.post(sign_url, json={"expiresIn": expires_in_seconds}, headers=headers, timeout=10.0)
-                        if resp.status_code == 200:
-                            data = resp.json()
-                            signed_suffix = data.get("signedURL")
-                            if signed_suffix:
-                                return f"{self.supabase_url.rstrip('/')}/storage/v1{signed_suffix}"
+                    client = get_http_client()
+                    resp = await client.post(sign_url, json={"expiresIn": expires_in_seconds}, headers=headers, timeout=10.0)
+                    if resp.status_code == 200:
+                        data = resp.json()
+                        signed_suffix = data.get("signedURL")
+                        if signed_suffix:
+                            return f"{self.supabase_url.rstrip('/')}/storage/v1{signed_suffix}"
                 except Exception:
                     pass
         return await self.fallback.generate_signed_audio_url(storage_path, expires_in_seconds)
@@ -542,13 +535,12 @@ class SupabaseCloudStorageProvider(StorageProvider):
             clean_path = storage_path.removeprefix("private://").removeprefix(f"{self.audio_bucket}/")
             if self.supabase_url and self.supabase_key:
                 try:
-                    import httpx
                     download_url = f"{self.supabase_url.rstrip('/')}/storage/v1/object/authenticated/{self.audio_bucket}/{clean_path}"
                     headers = self._auth_headers()
-                    async with httpx.AsyncClient() as client:
-                        resp = await client.get(download_url, headers=headers, timeout=15.0)
-                        if resp.status_code == 200 and resp.content:
-                            return resp.content
+                    client = get_http_client()
+                    resp = await client.get(download_url, headers=headers, timeout=15.0)
+                    if resp.status_code == 200 and resp.content:
+                        return resp.content
                 except Exception:
                     pass
         return await self.fallback.get_audio_segment_bytes(storage_path)
@@ -558,13 +550,12 @@ class SupabaseCloudStorageProvider(StorageProvider):
             clean_path = storage_path.removeprefix("private://").removeprefix(f"{self.audio_bucket}/")
             if self.supabase_url and self.supabase_key:
                 try:
-                    import httpx
                     delete_url = f"{self.supabase_url.rstrip('/')}/storage/v1/object/{self.audio_bucket}/{clean_path}"
                     headers = self._auth_headers()
-                    async with httpx.AsyncClient() as client:
-                        resp = await client.delete(delete_url, headers=headers, timeout=10.0)
-                        if resp.status_code in [200, 204]:
-                            return True
+                    client = get_http_client()
+                    resp = await client.delete(delete_url, headers=headers, timeout=10.0)
+                    if resp.status_code in [200, 204]:
+                        return True
                 except Exception:
                     pass
         return await self.fallback.purge_audio_segment(storage_path)

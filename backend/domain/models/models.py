@@ -246,7 +246,7 @@ class Vehicle(Base):
     __tablename__ = "vehicles"
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=generate_uuid)
-    category_id: Mapped[str] = mapped_column(String(36), ForeignKey("vehicle_categories.id"), nullable=False)
+    category_id: Mapped[str] = mapped_column(String(36), ForeignKey("vehicle_categories.id"), nullable=False, index=True)
     make: Mapped[str] = mapped_column(String(64), nullable=False)
     model: Mapped[str] = mapped_column(String(64), nullable=False)
     year: Mapped[int] = mapped_column(Integer, nullable=False)
@@ -272,8 +272,8 @@ class DriverVehicleAssignment(Base):
     __tablename__ = "driver_vehicle_assignments"
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=generate_uuid)
-    driver_id: Mapped[str] = mapped_column(String(36), ForeignKey("driver_profiles.id"), nullable=False)
-    vehicle_id: Mapped[str] = mapped_column(String(36), ForeignKey("vehicles.id"), nullable=False)
+    driver_id: Mapped[str] = mapped_column(String(36), ForeignKey("driver_profiles.id"), nullable=False, index=True)
+    vehicle_id: Mapped[str] = mapped_column(String(36), ForeignKey("vehicles.id"), nullable=False, index=True)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True)
     assigned_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
     unassigned_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
@@ -312,6 +312,10 @@ class DriverLocation(Base):
     source: Mapped[str] = mapped_column(String(24), default="GPS", nullable=False)
     recorded_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, index=True)
 
+    __table_args__ = (
+        Index("ix_driver_locations_driver_recorded", "driver_id", "recorded_at"),
+    )
+
     driver: Mapped["DriverProfile"] = relationship(back_populates="locations")
 
 
@@ -319,7 +323,7 @@ class FareRule(Base):
     __tablename__ = "fare_rules"
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=generate_uuid)
-    category_id: Mapped[str] = mapped_column(String(36), ForeignKey("vehicle_categories.id"), nullable=False)
+    category_id: Mapped[str] = mapped_column(String(36), ForeignKey("vehicle_categories.id"), nullable=False, index=True)
     city_code: Mapped[Optional[str]] = mapped_column(String(32), nullable=True, index=True)
     version: Mapped[int] = mapped_column(Integer, default=1)
     base_fare_cents: Mapped[int] = mapped_column(Integer, nullable=False)
@@ -343,6 +347,18 @@ class FareRule(Base):
     approved_by: Mapped[Optional[str]] = mapped_column(String(36), ForeignKey("users.id"), nullable=True)
     approved_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
     approval_reason: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+
+    # Keep ORM metadata aligned with the PostgreSQL partial unique index created by migration 0004.
+    __table_args__ = (
+        Index(
+            "uq_fare_rules_active_category_city",
+            "category_id",
+            "city_code",
+            unique=True,
+            postgresql_where=text("is_active = TRUE"),
+            sqlite_where=text("is_active = 1"),
+        ),
+    )
 
     category: Mapped["VehicleCategory"] = relationship(back_populates="fare_rules")
 
@@ -413,9 +429,9 @@ class Ride(Base):
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=generate_uuid)
     customer_id: Mapped[str] = mapped_column(String(36), ForeignKey("customer_profiles.id"), nullable=False, index=True)
     assigned_driver_id: Mapped[Optional[str]] = mapped_column(String(36), ForeignKey("driver_profiles.id"), nullable=True, index=True)
-    vehicle_category_id: Mapped[str] = mapped_column(String(36), ForeignKey("vehicle_categories.id"), nullable=False)
-    vehicle_id: Mapped[Optional[str]] = mapped_column(String(36), ForeignKey("vehicles.id"), nullable=True)
-    fare_rule_id: Mapped[str] = mapped_column(String(36), ForeignKey("fare_rules.id"), nullable=False)
+    vehicle_category_id: Mapped[str] = mapped_column(String(36), ForeignKey("vehicle_categories.id"), nullable=False, index=True)
+    vehicle_id: Mapped[Optional[str]] = mapped_column(String(36), ForeignKey("vehicles.id"), nullable=True, index=True)
+    fare_rule_id: Mapped[str] = mapped_column(String(36), ForeignKey("fare_rules.id"), nullable=False, index=True)
     service_area_id: Mapped[Optional[str]] = mapped_column(String(36), ForeignKey("geofence_zones.id", ondelete="RESTRICT"), nullable=True, index=True)
     
     # States: REQUESTED, ASSIGNED, ARRIVED, IN_PROGRESS, COMPLETED, CANCELLED, EXPIRED
@@ -573,6 +589,8 @@ class Ride(Base):
 
     __table_args__ = (
         UniqueConstraint("customer_id", "booking_idempotency_key", name="uq_rides_customer_booking_idempotency"),
+        Index("ix_rides_driver_status_requested", "assigned_driver_id", "status", "requested_at"),
+        Index("ix_rides_customer_status_requested", "customer_id", "status", "requested_at"),
     )
 
     customer: Mapped["CustomerProfile"] = relationship(back_populates="rides")
@@ -740,7 +758,7 @@ class SupportTicket(Base):
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=generate_uuid)
     ticket_number: Mapped[str] = mapped_column(String(32), unique=True, index=True, nullable=False)
     user_id: Mapped[str] = mapped_column(String(36), ForeignKey("users.id"), nullable=False, index=True)
-    ride_id: Mapped[Optional[str]] = mapped_column(String(36), ForeignKey("rides.id"), nullable=True)
+    ride_id: Mapped[Optional[str]] = mapped_column(String(36), ForeignKey("rides.id"), nullable=True, index=True)
     category: Mapped[str] = mapped_column(String(50), nullable=False)  # BILLING, CHAUFFEUR_CONDUCT, LOST_PROPERTY, SAFETY
     subject: Mapped[str] = mapped_column(String(255), nullable=False)
     status: Mapped[str] = mapped_column(String(30), default="OPEN")  # OPEN, INVESTIGATING, RESOLVED, CLOSED
@@ -999,6 +1017,11 @@ class RideAssignment(Base):
     is_accepted: Mapped[Optional[bool]] = mapped_column(Boolean, nullable=True, default=None)
     metadata_json: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
 
+    __table_args__ = (
+        Index("ix_ride_assignments_status_expires", "status", "expires_at"),
+        Index("ix_ride_assignments_ride_status_expires", "ride_id", "status", "expires_at"),
+    )
+
     ride: Mapped["Ride"] = relationship(back_populates="assignments")
 
 class Payment(Base):
@@ -1052,8 +1075,8 @@ class DriverRating(Base):
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=generate_uuid)
     ride_id: Mapped[str] = mapped_column(String(36), ForeignKey("rides.id"), unique=True, nullable=False)
-    customer_id: Mapped[str] = mapped_column(String(36), ForeignKey("customer_profiles.id"), nullable=False)
-    driver_id: Mapped[str] = mapped_column(String(36), ForeignKey("driver_profiles.id"), nullable=False)
+    customer_id: Mapped[str] = mapped_column(String(36), ForeignKey("customer_profiles.id"), nullable=False, index=True)
+    driver_id: Mapped[str] = mapped_column(String(36), ForeignKey("driver_profiles.id"), nullable=False, index=True)
     rating: Mapped[int] = mapped_column(Integer, nullable=False)
     feedback: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     
@@ -1110,7 +1133,11 @@ class Notification(Base):
     sent_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
 
-    __table_args__ = (UniqueConstraint("dedupe_key", name="uq_notifications_dedupe_key"),)
+    __table_args__ = (
+        UniqueConstraint("dedupe_key", name="uq_notifications_dedupe_key"),
+        Index("ix_notifications_delivery_next", "delivery_status", "next_attempt_at"),
+        Index("ix_notifications_user_read_created", "user_id", "is_read", "created_at"),
+    )
 
     user: Mapped["User"] = relationship(back_populates="notifications")
 
@@ -1145,6 +1172,10 @@ class Session(Base):
     mfa_verified: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
+
+    __table_args__ = (
+        Index("ix_sessions_user_revoked_expires", "user_id", "is_revoked", "expires_at"),
+    )
 
     user: Mapped["User"] = relationship(back_populates="sessions")
 
@@ -1913,6 +1944,38 @@ class EmergencyLocationEvent(Base):
     accuracy_meters: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
     battery_level: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
     recorded_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, index=True)
+
+
+class VerifiedPlace(Base):
+    __tablename__ = "verified_places"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=generate_uuid)
+    name: Mapped[str] = mapped_column(String(180), nullable=False, index=True)
+    normalized_name: Mapped[str] = mapped_column(String(180), nullable=False, index=True)
+    aliases_json: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    full_address: Mapped[str] = mapped_column(String(500), nullable=False)
+    place_type: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
+    category: Mapped[Optional[str]] = mapped_column(String(64), nullable=True, index=True)
+    city: Mapped[Optional[str]] = mapped_column(String(100), nullable=True, index=True)
+    district: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
+    state: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
+    pincode: Mapped[Optional[str]] = mapped_column(String(10), nullable=True, index=True)
+    latitude: Mapped[float] = mapped_column(Float, nullable=False)
+    longitude: Mapped[float] = mapped_column(Float, nullable=False)
+    h3_index: Mapped[Optional[str]] = mapped_column(String(20), nullable=True, index=True)
+    mapbox_id: Mapped[Optional[str]] = mapped_column(String(128), nullable=True, unique=True)
+    osm_id: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
+    popularity_score: Mapped[float] = mapped_column(Float, nullable=False, default=1.0)
+    verified_trip_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    is_verified: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True, index=True)
+    source: Mapped[str] = mapped_column(String(40), nullable=False, default="CURATED")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, onupdate=utc_now)
+
+    __table_args__ = (
+        Index("ix_verified_places_type_city", "place_type", "city"),
+        Index("ix_verified_places_h3_verified", "h3_index", "is_verified"),
+    )
 
 
 # =====================================================================

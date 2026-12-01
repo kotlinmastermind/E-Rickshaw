@@ -319,7 +319,7 @@ async def get_ticket_details(
     user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db)
 ):
-    is_staff = user.role == "admin"
+    is_staff = (user.role or "").strip().lower() in ("admin", "superadmin", "super administrator")
     data = await SupportChatService.get_ticket_with_messages(
         session=db,
         ticket_id=ticket_id,
@@ -343,6 +343,21 @@ async def get_ticket_details(
         })
     return data
 
+@router.get("/tickets/{ticket_id}/messages")
+async def get_ticket_messages(
+    ticket_id: str,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db)
+):
+    is_staff = (user.role or "").strip().lower() in ("admin", "superadmin", "super administrator")
+    data = await SupportChatService.get_ticket_with_messages(
+        session=db,
+        ticket_id=ticket_id,
+        current_user_id=user.id,
+        is_staff=is_staff
+    )
+    return data["messages"]
+
 @router.post("/tickets/{ticket_id}/messages")
 async def reply_to_ticket(
     ticket_id: str,
@@ -350,7 +365,7 @@ async def reply_to_ticket(
     user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db)
 ):
-    is_staff = user.role == "admin"
+    is_staff = (user.role or "").strip().lower() in ("admin", "superadmin", "super administrator")
     msg = await SupportChatService.post_ticket_message(
         session=db,
         ticket_id=ticket_id,

@@ -1,31 +1,76 @@
 package com.vaisentra.mobility.driver.feature.trip
 
 import android.content.Context
-import android.location.Location
 import android.speech.tts.TextToSpeech
 import android.util.Log
 import com.mapbox.geojson.Point
+import com.vaisentra.mobility.driver.components.haversineMeters
 import com.vaisentra.mobility.driver.data.*
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import java.util.Locale
+import kotlin.math.cos
+import kotlin.math.hypot
+
+internal fun distancePointToSegmentMeters(
+    pLat: Double,
+    pLng: Double,
+    aLat: Double,
+    aLng: Double,
+    bLat: Double,
+    bLng: Double
+): Double {
+    val cosLat = cos(Math.toRadians((aLat + bLat) / 2.0)).coerceAtLeast(0.1)
+    val mPerDegLat = 111_320.0
+    val mPerDegLng = 111_320.0 * cosLat
+    val ax = 0.0
+    val ay = 0.0
+    val bx = (bLng - aLng) * mPerDegLng
+    val by = (bLat - aLat) * mPerDegLat
+    val px = (pLng - aLng) * mPerDegLng
+    val py = (pLat - aLat) * mPerDegLat
+    val ab2 = bx * bx + by * by
+    if (ab2 <= 1e-6) return hypot(px - ax, py - ay)
+    val t = ((px * bx + py * by) / ab2).coerceIn(0.0, 1.0)
+    val projX = t * bx
+    val projY = t * by
+    return hypot(px - projX, py - projY)
+}
+
+internal fun minDistanceToPolylineMeters(lat: Double, lng: Double, polyline: List<Point>): Double {
+    if (polyline.isEmpty()) return Double.MAX_VALUE
+    if (polyline.size == 1) {
+        return haversineMeters(lat, lng, polyline[0].latitude(), polyline[0].longitude())
+    }
+    var minDist = Double.MAX_VALUE
+    for (i in 0 until polyline.size - 1) {
+        val a = polyline[i]
+        val b = polyline[i + 1]
+        val d = distancePointToSegmentMeters(lat, lng, a.latitude(), a.longitude(), b.latitude(), b.longitude())
+        if (d < minDist) minDist = d
+    }
+    return minDist
+}
 
 /**
  * Production Turn-by-Turn Voice Navigation Engine for Driver Cockpit.
  * Handles:
  * - Dynamic route calculation (Backend / Mapbox Directions)
  * - Road polyline coordinate generation
- * - Step-by-step maneuver advancement
+ * - Step-by-step maneuver advancement & off-route rerouting
  * - Real-time Voice Audio Guidance (TTS at 300m, 80m, and turn execution)
  */
 object DriverVoiceNavigationEngine : TextToSpeech.OnInitListener {
 
     private const val TAG = "VoiceNavEngine"
-    private val scope = CoroutineScope(Dispatchers.IO)
+    private const val OFF_ROUTE_THRESHOLD_METERS = 80.0
+    private const val REROUTE_COOLDOWN_MS = 15_000L
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     private var tts: TextToSpeech? = null
     private var isTtsReady = false
@@ -57,9 +102,13 @@ object DriverVoiceNavigationEngine : TextToSpeech.OnInitListener {
 
     private var destinationLat: Double = 0.0
     private var destinationLng: Double = 0.0
+    private var currentDestTitle: String = "Destination"
     private var prevUpdateLat: Double = Double.NaN
     private var prevUpdateLng: Double = Double.NaN
     private var stepDistanceTraveledMeters: Double = 0.0
+    private var lastRerouteTimestampMs: Long = 0L
+    @Volatile
+    private var isRerouting: Boolean = false
 
     // Voice announcement threshold gates to avoid repeating prompts
     private var announced300m = false
@@ -113,10 +162,27 @@ object DriverVoiceNavigationEngine : TextToSpeech.OnInitListener {
         init(context)
         destinationLat = destLat
         destinationLng = destLng
+        currentDestTitle = destinationTitle
+        prevUpdateLat = Double.NaN
+        prevUpdateLng = Double.NaN
+        stepDistanceTraveledMeters = 0.0
+        lastRerouteTimestampMs = 0L
+        isRerouting = false
         _isNavigating.value = true
         _currentStepIndex.value = 0
         resetAnnouncementGates()
 
+        fetchGuidance(originLat, originLng, destLat, destLng, destinationTitle, isReroute = false)
+    }
+
+    private fun fetchGuidance(
+        originLat: Double,
+        originLng: Double,
+        destLat: Double,
+        destLng: Double,
+        destinationTitle: String,
+        isReroute: Boolean
+    ) {
         scope.launch {
             try {
                 // 1. Fetch live maneuvers and polyline from backend
@@ -136,9 +202,15 @@ object DriverVoiceNavigationEngine : TextToSpeech.OnInitListener {
                     )
                     val steps = if (data.steps.isNotEmpty()) data.steps else generateFallbackSteps(originLat, originLng, destLat, destLng)
                     _navSteps.value = steps
+                    _currentStepIndex.value = 0
+                    resetAnnouncementGates()
                     applyStep(0)
-                    speak("Starting route to $destinationTitle. In ${_distanceToNextManeuverMeters.value} meters, ${_currentInstruction.value}.")
-                } else {
+                    if (isReroute) {
+                        speak("Rerouting. ${_currentInstruction.value}")
+                    } else {
+                        speak("Starting route to $destinationTitle. In ${_distanceToNextManeuverMeters.value} meters, ${_currentInstruction.value}.")
+                    }
+                } else if (!isReroute) {
                     // Fallback local steps
                     _navSteps.value = generateFallbackSteps(originLat, originLng, destLat, destLng)
                     _routePoints.value = listOf(Point.fromLngLat(originLng, originLat), Point.fromLngLat(destLng, destLat))
@@ -147,14 +219,19 @@ object DriverVoiceNavigationEngine : TextToSpeech.OnInitListener {
                 }
             } catch (e: Exception) {
                 Log.w(TAG, "getNavigationGuidance error: ${e.message}")
-                _navSteps.value = generateFallbackSteps(originLat, originLng, destLat, destLng)
-                applyStep(0)
+                if (!isReroute) {
+                    _navSteps.value = generateFallbackSteps(originLat, originLng, destLat, destLng)
+                    _routePoints.value = listOf(Point.fromLngLat(originLng, originLat), Point.fromLngLat(destLng, destLat))
+                    applyStep(0)
+                }
+            } finally {
+                isRerouting = false
             }
         }
     }
 
     /**
-     * Called automatically on high-frequency GPS ping to evaluate turn proximity
+     * Called automatically on high-frequency GPS ping to evaluate turn proximity & off-route rerouting.
      */
     fun onLocationUpdate(currentLat: Double, currentLng: Double) {
         if (!_isNavigating.value) return
@@ -163,9 +240,7 @@ object DriverVoiceNavigationEngine : TextToSpeech.OnInitListener {
         val idx = _currentStepIndex.value
 
         // Check overall distance to final destination
-        val distToDest = FloatArray(1)
-        Location.distanceBetween(currentLat, currentLng, destinationLat, destinationLng, distToDest)
-        val metersToDest = distToDest[0].toInt()
+        val metersToDest = haversineMeters(currentLat, currentLng, destinationLat, destinationLng).toInt()
 
         if (metersToDest <= 30) {
             _currentInstruction.value = "You have arrived at your destination"
@@ -176,15 +251,28 @@ object DriverVoiceNavigationEngine : TextToSpeech.OnInitListener {
             return
         }
 
+        // Off-route detection (> 80m from route polyline with 15s cooldown)
+        val poly = _routePoints.value
+        val nowMs = System.currentTimeMillis()
+        if (poly.size >= 2 &&
+            !isRerouting &&
+            (nowMs - lastRerouteTimestampMs) >= REROUTE_COOLDOWN_MS &&
+            minDistanceToPolylineMeters(currentLat, currentLng, poly) > OFF_ROUTE_THRESHOLD_METERS
+        ) {
+            isRerouting = true
+            lastRerouteTimestampMs = nowMs
+            fetchGuidance(currentLat, currentLng, destinationLat, destinationLng, currentDestTitle, isReroute = true)
+            return
+        }
+
         if (idx >= steps.size) return
         val currentStep = steps[idx]
 
         // Track actual distance traveled along current step using consecutive GPS pings
         if (prevUpdateLat.isFinite() && prevUpdateLng.isFinite()) {
-            val delta = FloatArray(1)
-            Location.distanceBetween(prevUpdateLat, prevUpdateLng, currentLat, currentLng, delta)
-            if (delta[0].isFinite() && delta[0] in 0f..500f) {
-                stepDistanceTraveledMeters += delta[0]
+            val delta = haversineMeters(prevUpdateLat, prevUpdateLng, currentLat, currentLng)
+            if (delta.isFinite() && delta in 0.0..500.0) {
+                stepDistanceTraveledMeters += delta
             }
         }
         prevUpdateLat = currentLat
@@ -240,6 +328,7 @@ object DriverVoiceNavigationEngine : TextToSpeech.OnInitListener {
 
     fun stopNavigation() {
         _isNavigating.value = false
+        isRerouting = false
         prevUpdateLat = Double.NaN
         prevUpdateLng = Double.NaN
         stepDistanceTraveledMeters = 0.0
@@ -247,9 +336,7 @@ object DriverVoiceNavigationEngine : TextToSpeech.OnInitListener {
     }
 
     private fun generateFallbackSteps(oLat: Double, oLng: Double, dLat: Double, dLng: Double): List<NavigationStepDto> {
-        val distArr = FloatArray(1)
-        Location.distanceBetween(oLat, oLng, dLat, dLng, distArr)
-        val totalMeters = distArr[0].toDouble()
+        val totalMeters = haversineMeters(oLat, oLng, dLat, dLng)
         return listOf(
             NavigationStepDto("Head straight towards destination corridor", "STRAIGHT", (totalMeters * 0.4).coerceAtLeast(100.0)),
             NavigationStepDto("Continue straight along the transit corridor", "STRAIGHT", (totalMeters * 0.4).coerceAtLeast(100.0)),

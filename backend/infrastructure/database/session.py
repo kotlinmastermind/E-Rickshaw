@@ -19,7 +19,12 @@ if db_url.startswith("sqlite"):
     connect_args = {"check_same_thread": False, "timeout": 30}
 else:
     connect_args = {"timeout": 15, "command_timeout": 15}
-    if "pooler.supabase.com" in db_url:
+    db_url_lower = db_url.lower()
+    if (
+        "pooler.supabase.com" in db_url_lower
+        or ":6543" in db_url_lower
+        or "pgbouncer=true" in db_url_lower
+    ):
         connect_args["statement_cache_size"] = 0
 
 engine_kwargs = {

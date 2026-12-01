@@ -11,7 +11,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional
 
 from fastapi import HTTPException, status
-from sqlalchemy import func, select, or_, desc, and_, text
+from sqlalchemy import func, select, or_, desc, and_, text, case
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.domain.models import (
@@ -162,49 +162,80 @@ class AnalyticsBiService:
     # -------------------------------------------------------------------------
     async def get_cancellation_analytics(self, days: int = 30) -> Dict[str, Any]:
         since = datetime.now(timezone.utc) - timedelta(days=days)
-        cancelled = (await self.db.execute(
-            select(Ride).where(Ride.requested_at >= since, Ride.status == "CANCELLED")
-        )).scalars().all()
-        total_rides = int((await self.db.execute(
-            select(func.count(Ride.id)).where(Ride.requested_at >= since)
-        )).scalar_one() or 0)
-        total_cancelled = len(cancelled)
-        actor_counts: Dict[str, int] = {}
-        reason_counts: Dict[tuple, int] = {}
-        stage_counts = {
-            "BEFORE_DRIVER_DISPATCH": 0,
-            "EN_ROUTE_TO_PICKUP": 0,
-            "AFTER_DRIVER_ARRIVAL": 0,
-        }
-        for ride in cancelled:
-            actor = (ride.cancelled_by_role or "UNKNOWN").upper()
-            actor_counts[actor] = actor_counts.get(actor, 0) + 1
-            reason = (ride.cancellation_reason or "").strip()
-            if reason:
-                reason_counts[(actor, reason)] = reason_counts.get((actor, reason), 0) + 1
-            if ride.arrived_at:
-                stage_counts["AFTER_DRIVER_ARRIVAL"] += 1
-            elif ride.assigned_at:
-                stage_counts["EN_ROUTE_TO_PICKUP"] += 1
-            else:
-                stage_counts["BEFORE_DRIVER_DISPATCH"] += 1
+        is_cancelled = Ride.status == "CANCELLED"
+        totals_row = (await self.db.execute(
+            select(
+                func.count(Ride.id).label("total_rides"),
+                func.coalesce(func.sum(case((is_cancelled, 1), else_=0)), 0).label("total_cancelled"),
+                func.coalesce(
+                    func.sum(case((and_(is_cancelled, Ride.arrived_at.is_not(None)), 1), else_=0)),
+                    0,
+                ).label("after_arrival"),
+                func.coalesce(
+                    func.sum(case((and_(is_cancelled, Ride.arrived_at.is_(None), Ride.assigned_at.is_not(None)), 1), else_=0)),
+                    0,
+                ).label("en_route"),
+                func.coalesce(
+                    func.sum(case((and_(is_cancelled, Ride.arrived_at.is_(None), Ride.assigned_at.is_(None)), 1), else_=0)),
+                    0,
+                ).label("before_dispatch"),
+            ).where(Ride.requested_at >= since)
+        )).one()
 
-        by_actor = {
-            actor: {
-                "count": count,
-                "pct": round(count / total_cancelled * 100, 1) if total_cancelled else 0.0,
-            }
-            for actor, count in sorted(actor_counts.items())
+        total_rides = int(totals_row.total_rides or 0)
+        total_cancelled = int(totals_row.total_cancelled or 0)
+        stage_counts = {
+            "BEFORE_DRIVER_DISPATCH": int(totals_row.before_dispatch or 0),
+            "EN_ROUTE_TO_PICKUP": int(totals_row.en_route or 0),
+            "AFTER_DRIVER_ARRIVAL": int(totals_row.after_arrival or 0),
         }
+
+        actor_expr = func.upper(func.coalesce(Ride.cancelled_by_role, "UNKNOWN"))
+        actor_rows = (await self.db.execute(
+            select(actor_expr.label("actor"), func.count(Ride.id).label("cnt"))
+            .where(Ride.requested_at >= since, Ride.status == "CANCELLED")
+            .group_by(actor_expr)
+            .order_by(actor_expr.asc())
+        )).all()
+        by_actor = {
+            row.actor: {
+                "count": int(row.cnt or 0),
+                "pct": round(int(row.cnt or 0) / total_cancelled * 100, 1) if total_cancelled else 0.0,
+            }
+            for row in actor_rows
+        }
+
+        reason_expr = func.trim(func.coalesce(Ride.cancellation_reason, ""))
+        reason_rows = (await self.db.execute(
+            select(
+                actor_expr.label("actor"),
+                reason_expr.label("reason"),
+                func.count(Ride.id).label("cnt"),
+            )
+            .where(
+                Ride.requested_at >= since,
+                Ride.status == "CANCELLED",
+                reason_expr != "",
+            )
+            .group_by(actor_expr, reason_expr)
+            .order_by(desc(func.count(Ride.id)))
+        )).all()
         reasons = [
-            {"reason": reason, "actor": actor, "count": count,
-             "pct": round(count / total_cancelled * 100, 1) if total_cancelled else 0.0}
-            for (actor, reason), count in sorted(reason_counts.items(), key=lambda item: item[1], reverse=True)
+            {
+                "reason": row.reason,
+                "actor": row.actor,
+                "count": int(row.cnt or 0),
+                "pct": round(int(row.cnt or 0) / total_cancelled * 100, 1) if total_cancelled else 0.0,
+            }
+            for row in reason_rows
         ]
         stages = [
-            {"stage": stage, "count": count,
-             "pct": round(count / total_cancelled * 100, 1) if total_cancelled else 0.0,
-             "fee_applicable": None}
+            {
+                "stage": stage,
+                "count": count,
+                "pct": round(count / total_cancelled * 100, 1) if total_cancelled else 0.0,
+                "fee_applicable": None,
+            }
             for stage, count in stage_counts.items()
         ]
         return {
@@ -228,30 +259,68 @@ class AnalyticsBiService:
     # -------------------------------------------------------------------------
     async def get_driver_acceptance_analytics(self, days: int = 30) -> Dict[str, Any]:
         since = datetime.now(timezone.utc) - timedelta(days=days)
-        assignments = (await self.db.execute(
-            select(RideAssignment).where(RideAssignment.offered_at >= since)
-        )).scalars().all()
-        total = len(assignments)
-        accepted = sum(1 for item in assignments if item.is_accepted is True)
-        rejected = sum(1 for item in assignments if item.is_accepted is False)
         now = datetime.now(timezone.utc)
-        timed_out = sum(
-            1 for item in assignments
-            if item.is_accepted is None and item.expires_at is not None
-            and (item.expires_at.replace(tzinfo=timezone.utc) if item.expires_at.tzinfo is None else item.expires_at) <= now
-        )
-        response_seconds = []
-        rejection_counts: Dict[str, int] = {}
-        for item in assignments:
-            if item.responded_at:
-                responded = item.responded_at.replace(tzinfo=timezone.utc) if item.responded_at.tzinfo is None else item.responded_at
-                offered = item.offered_at.replace(tzinfo=timezone.utc) if item.offered_at.tzinfo is None else item.offered_at
-                response_seconds.append(max(0.0, (responded - offered).total_seconds()))
-            if item.is_accepted is False and item.rejection_reason:
-                reason = item.rejection_reason.strip()
-                rejection_counts[reason] = rejection_counts.get(reason, 0) + 1
 
-        decided = accepted + rejected
+        bind = getattr(self.db, "get_bind", lambda: None)()
+        dialect_name = bind.dialect.name if bind is not None else "postgresql"
+        if dialect_name == "sqlite":
+            diff_seconds_expr = (
+                func.julianday(RideAssignment.responded_at) - func.julianday(RideAssignment.offered_at)
+            ) * 86400.0
+        else:
+            diff_seconds_expr = func.extract("epoch", RideAssignment.responded_at - RideAssignment.offered_at)
+
+        clamped_diff_expr = case((diff_seconds_expr > 0.0, diff_seconds_expr), else_=0.0)
+        latency_expr = func.avg(
+            case((RideAssignment.responded_at.is_not(None), clamped_diff_expr), else_=None)
+        )
+
+        stats_row = (await self.db.execute(
+            select(
+                func.count(RideAssignment.id).label("total"),
+                func.coalesce(func.sum(case((RideAssignment.is_accepted.is_(True), 1), else_=0)), 0).label("accepted"),
+                func.coalesce(func.sum(case((RideAssignment.is_accepted.is_(False), 1), else_=0)), 0).label("rejected"),
+                func.coalesce(
+                    func.sum(
+                        case(
+                            (
+                                and_(
+                                    RideAssignment.is_accepted.is_(None),
+                                    RideAssignment.expires_at.is_not(None),
+                                    RideAssignment.expires_at <= now,
+                                ),
+                                1,
+                            ),
+                            else_=0,
+                        )
+                    ),
+                    0,
+                ).label("timed_out"),
+                latency_expr.label("avg_latency"),
+            ).where(RideAssignment.offered_at >= since)
+        )).one()
+
+        total = int(stats_row.total or 0)
+        accepted = int(stats_row.accepted or 0)
+        rejected = int(stats_row.rejected or 0)
+        timed_out = int(stats_row.timed_out or 0)
+        avg_latency = float(stats_row.avg_latency) if stats_row.avg_latency is not None else None
+
+        reason_expr = func.trim(func.coalesce(RideAssignment.rejection_reason, ""))
+        rejection_rows = (await self.db.execute(
+            select(
+                reason_expr.label("reason"),
+                func.count(RideAssignment.id).label("cnt"),
+            )
+            .where(
+                RideAssignment.offered_at >= since,
+                RideAssignment.is_accepted.is_(False),
+                reason_expr != "",
+            )
+            .group_by(reason_expr)
+            .order_by(desc(func.count(RideAssignment.id)))
+        )).all()
+
         return {
             "period_days": days,
             "total_offers_dispatched": total,
@@ -261,12 +330,15 @@ class AnalyticsBiService:
             "overall_acceptance_rate_pct": round(accepted / total * 100, 1) if total else 0.0,
             "timeout_rate_pct": round(timed_out / total * 100, 1) if total else 0.0,
             "direct_rejection_rate_pct": round(rejected / total * 100, 1) if total else 0.0,
-            "average_response_latency_seconds": round(sum(response_seconds) / len(response_seconds), 2) if response_seconds else None,
+            "average_response_latency_seconds": round(avg_latency, 2) if avg_latency is not None else None,
             "acceptance_by_tier": [],
             "top_rejection_reasons": [
-                {"reason": reason, "count": count,
-                 "pct": round(count / rejected * 100, 1) if rejected else 0.0}
-                for reason, count in sorted(rejection_counts.items(), key=lambda item: item[1], reverse=True)
+                {
+                    "reason": row.reason,
+                    "count": int(row.cnt or 0),
+                    "pct": round(int(row.cnt or 0) / rejected * 100, 1) if rejected else 0.0,
+                }
+                for row in rejection_rows
             ],
         }
 
@@ -275,16 +347,23 @@ class AnalyticsBiService:
     # -------------------------------------------------------------------------
     async def get_driver_utilization_analytics(self, days: int = 30) -> Dict[str, Any]:
         since = datetime.now(timezone.utc) - timedelta(days=days)
-        shifts = (await self.db.execute(
-            select(DriverShift).where(DriverShift.started_at >= since)
-        )).scalars().all()
-        online_minutes = sum(int(item.online_minutes or 0) for item in shifts)
-        trip_minutes = sum(int(item.on_trip_minutes or 0) for item in shifts)
-        idle_minutes = sum(int(item.idle_minutes or 0) for item in shifts)
-        break_minutes = sum(int(item.break_minutes or 0) for item in shifts)
+        row = (await self.db.execute(
+            select(
+                func.coalesce(func.sum(func.coalesce(DriverShift.online_minutes, 0)), 0).label("online_minutes"),
+                func.coalesce(func.sum(func.coalesce(DriverShift.on_trip_minutes, 0)), 0).label("trip_minutes"),
+                func.coalesce(func.sum(func.coalesce(DriverShift.idle_minutes, 0)), 0).label("idle_minutes"),
+                func.coalesce(func.sum(func.coalesce(DriverShift.break_minutes, 0)), 0).label("break_minutes"),
+                func.coalesce(func.sum(func.coalesce(DriverShift.shift_gross_earnings_cents, 0)), 0).label("gross_cents"),
+            ).where(DriverShift.started_at >= since)
+        )).one()
+
+        online_minutes = int(row.online_minutes or 0)
+        trip_minutes = int(row.trip_minutes or 0)
+        idle_minutes = int(row.idle_minutes or 0)
+        break_minutes = int(row.break_minutes or 0)
         online_hours = online_minutes / 60.0
         trip_hours = trip_minutes / 60.0
-        gross_cents = sum(int(item.shift_gross_earnings_cents or 0) for item in shifts)
+        gross_cents = int(row.gross_cents or 0)
         revenue_per_hour = gross_cents / online_hours if online_hours > 0 else None
         utilization = round(trip_minutes / online_minutes * 100, 1) if online_minutes else 0.0
         return {

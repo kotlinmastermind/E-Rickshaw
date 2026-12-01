@@ -5,21 +5,30 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.*
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Text
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.navigation.NavType
+import androidx.navigation.compose.NavHost
+import androidx.navigation.compose.composable
+import androidx.navigation.compose.currentBackStackEntryAsState
+import androidx.navigation.compose.rememberNavController
+import androidx.navigation.navArgument
 import com.vaisentra.mobility.rider.components.*
+import com.vaisentra.mobility.rider.data.NetworkClient
+import com.vaisentra.mobility.rider.data.RiderRepository
 import com.vaisentra.mobility.rider.feature.account.*
 import com.vaisentra.mobility.rider.feature.booking.*
+import com.vaisentra.mobility.rider.feature.giftcard.*
 import com.vaisentra.mobility.rider.feature.onboarding.*
 import com.vaisentra.mobility.rider.feature.pool.*
 import com.vaisentra.mobility.rider.feature.posttrip.*
@@ -28,231 +37,428 @@ import com.vaisentra.mobility.rider.feature.safety.*
 import com.vaisentra.mobility.rider.feature.support.*
 import com.vaisentra.mobility.rider.feature.trip.*
 import com.vaisentra.mobility.rider.feature.wallet.*
-import com.vaisentra.mobility.rider.feature.giftcard.*
+import com.vaisentra.mobility.rider.fcm.RiderFcmManager
 import com.vaisentra.mobility.rider.theme.*
-import com.vaisentra.mobility.rider.data.NetworkClient
-import com.vaisentra.mobility.rider.data.RiderRepository
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
+private val AUTH_AND_LOCK_ROUTES = setOf(
+    "splash",
+    "app_lock",
+    "auth_phone",
+    "auth_otp",
+    "auth_reset",
+    "auth_kyc",
+    "auth_biometric"
+)
+
+private val VERIFICATION_LOCKED_ROUTES = setOf(
+    "auth_otp",
+    "auth_kyc",
+    "auth_biometric"
+)
+
+private val TOP_LEVEL_TAB_ROUTES = setOf(
+    "map_home",
+    "wallet_hub",
+    "pilot_assigned",
+    "emergency_sos",
+    "account_hub"
+)
+
 @Composable
 fun RiderAppNavigation() {
-    val initialRoute = remember {
-        if (!NetworkClient.authToken.isNullOrBlank()) "map_home" else "splash"
+    val navController = rememberNavController()
+    val startDestination = remember {
+        if (NetworkClient.isAuthenticated()) "map_home" else "splash"
     }
-    var currentRoute by remember { mutableStateOf(initialRoute) }
-    val backStack = remember { mutableStateListOf(initialRoute) }
-    // Yeh state PhoneAuthScreen se OtpVerifyScreen tak phone number le jayegi
-    var authPhone by remember { mutableStateOf("") }
-    val pendingNotificationRoute by com.vaisentra.mobility.rider.fcm.RiderFcmManager.pendingNotificationRoute.collectAsState()
+    var authPhone by rememberSaveable { mutableStateOf("") }
+    var sessionChecked by rememberSaveable { mutableStateOf(!NetworkClient.isAuthenticated()) }
+    val pendingNotificationRoute by RiderFcmManager.pendingNotificationRoute.collectAsState()
 
-    LaunchedEffect(pendingNotificationRoute, currentRoute) {
-        val target = pendingNotificationRoute ?: return@LaunchedEffect
-        val isAuthRoute = currentRoute in listOf(
-            "splash", "app_lock", "auth_phone", "auth_otp", "auth_reset", "auth_kyc", "auth_biometric"
-        )
-        if (!NetworkClient.authToken.isNullOrBlank() && !isAuthRoute) {
-            backStack.add(target)
-            currentRoute = target
-            com.vaisentra.mobility.rider.fcm.RiderFcmManager.consumePendingRoute()
+    val backStackEntry by navController.currentBackStackEntryAsState()
+    val currentRoute = backStackEntry?.destination?.route ?: startDestination
+
+    fun navigateTo(route: String) {
+        if (route == currentRoute) return
+
+        when {
+            route in setOf("splash", "auth_phone", "app_lock") -> {
+                navController.navigate(route) {
+                    popUpTo(0) { inclusive = true }
+                    launchSingleTop = true
+                }
+            }
+            route == "map_home" -> {
+                val popped = navController.popBackStack("map_home", inclusive = false)
+                if (!popped) {
+                    navController.navigate("map_home") {
+                        popUpTo(0) { inclusive = true }
+                        launchSingleTop = true
+                    }
+                }
+            }
+            route == "pilot_assigned" && currentRoute == "dispatch_matching" -> {
+                navController.navigate("pilot_assigned") {
+                    popUpTo("dispatch_matching") { inclusive = true }
+                    launchSingleTop = true
+                }
+            }
+            route in TOP_LEVEL_TAB_ROUTES && currentRoute in TOP_LEVEL_TAB_ROUTES -> {
+                navController.navigate(route) {
+                    popUpTo("map_home") { saveState = true }
+                    launchSingleTop = true
+                    restoreState = true
+                }
+            }
+            route in setOf("destination_search", "fare_matrix", "wallet_hub", "account_hub", "gift_cards_hub", "support_tickets") -> {
+                val popped = navController.popBackStack(route, inclusive = false)
+                if (!popped) {
+                    navController.navigate(route) {
+                        launchSingleTop = true
+                    }
+                }
+            }
+            else -> {
+                navController.navigate(route) {
+                    launchSingleTop = true
+                }
+            }
         }
     }
 
+    fun navigateTab(tabRoute: String) {
+        if (tabRoute == "map_home") {
+            navigateTo("map_home")
+            return
+        }
+        if (currentRoute == tabRoute) return
+        navController.navigate(tabRoute) {
+            popUpTo("map_home") { saveState = true }
+            launchSingleTop = true
+            restoreState = true
+        }
+    }
+
+    fun navigateBack() {
+        val popped = navController.popBackStack()
+        if (!popped) {
+            navigateTo(if (NetworkClient.isAuthenticated()) "map_home" else "splash")
+        }
+    }
+
+    // Consume deep-link route only after startup session check completes & app_lock is unlocked
+    LaunchedEffect(pendingNotificationRoute, currentRoute, sessionChecked) {
+        val target = pendingNotificationRoute ?: return@LaunchedEffect
+        if (!sessionChecked) return@LaunchedEffect
+        if (NetworkClient.isAuthenticated() && currentRoute !in AUTH_AND_LOCK_ROUTES) {
+            if (navController.graph.findNode(target) != null) {
+                navigateTo(target)
+            }
+            RiderFcmManager.consumePendingRoute()
+        }
+    }
+
+    // Verify active session without clearing valid tokens on transient network errors
     LaunchedEffect(Unit) {
-        if (!NetworkClient.authToken.isNullOrBlank()) {
+        if (NetworkClient.isAuthenticated()) {
             val userMe = withContext(Dispatchers.IO) {
                 RiderRepository.fetchCurrentUserMe()
             }
             if (userMe != null) {
                 if (userMe.hasPin && currentRoute != "app_lock") {
-                    backStack.clear()
-                    backStack.add("app_lock")
-                    currentRoute = "app_lock"
+                    navigateTo("app_lock")
                 }
-            } else {
-                // Token was invalid or expired
-                NetworkClient.clearAuthToken()
-                backStack.clear()
-                backStack.add("auth_phone")
-                currentRoute = "auth_phone"
+            } else if (!NetworkClient.isAuthenticated()) {
+                // Only redirect when 401 interceptor invalidated the token/refresh pair
+                navigateTo("auth_phone")
             }
         }
+        sessionChecked = true
     }
 
-    fun navigateTo(route: String) {
-        if (route == "map_home") {
-            backStack.clear()
-            backStack.add("map_home")
-            currentRoute = "map_home"
-            return
-        }
-        if (backStack.lastOrNull() != route) {
-            backStack.add(route)
-        }
-        currentRoute = route
-    }
-
-    fun navigateBack() {
-        if (backStack.size > 1) {
-            backStack.removeAt(backStack.lastIndex)
-            currentRoute = backStack.last()
-        } else {
-            currentRoute = "map_home"
-        }
-    }
-
-    // Prevent back navigation from OTP/onboarding verification screens back to phone entry
-    BackHandler(enabled = currentRoute in setOf("auth_otp", "auth_kyc", "auth_biometric")) {
-        // Intentionally consumed: user must complete verification or use explicit UI controls
-    }
-
-    val isAuthOrRootRoute = currentRoute in setOf(
-        "splash", "app_lock", "auth_phone", "auth_otp", "auth_kyc", "auth_biometric", "map_home"
-    )
-    BackHandler(enabled = !isAuthOrRootRoute) {
-        navigateBack()
+    // Prevent hardware back from exiting OTP / KYC / Biometric verification back to phone entry
+    BackHandler(enabled = currentRoute in VERIFICATION_LOCKED_ROUTES) {
+        // Intentionally consumed: user completes verification or uses explicit header control
     }
 
     DisposableEffect(Unit) {
         NetworkClient.onAuthExpired = {
-            backStack.clear()
-            backStack.add("auth_phone")
-            currentRoute = "auth_phone"
+            navigateTo("auth_phone")
         }
         onDispose {
             NetworkClient.onAuthExpired = null
         }
     }
 
+    val showBottomBar = currentRoute !in AUTH_AND_LOCK_ROUTES
+
     Box(
         modifier = Modifier
             .fillMaxSize()
             .background(CanvasBlack)
     ) {
-        when (currentRoute) {
-            // Category 1: Onboarding
-            "splash" -> BrandSplashScreen { navigateTo(it) }
-
-            "app_lock" -> AppLockScreen(
-                onUnlocked = {
-                    backStack.clear()
-                    backStack.add("map_home")
-                    currentRoute = "map_home"
-                },
-                onForgotPinLogout = {
-                    com.vaisentra.mobility.rider.fcm.RiderFcmManager.deactivateAndLogoutAsync()
-                    backStack.clear()
-                    backStack.add("auth_phone")
-                    currentRoute = "auth_phone"
+        Scaffold(
+            containerColor = CanvasBlack,
+            contentWindowInsets = WindowInsets.safeDrawing,
+            bottomBar = {
+                if (showBottomBar) {
+                    RiderBottomBar(
+                        currentRoute = currentRoute,
+                        onNavigate = { navigateTab(it) }
+                    )
                 }
-            )
-            // Yahan se phone number save karke auth_otp par navigate karein
-            "auth_phone" -> PhoneAuthScreen(
-                onNavigate = { navigateTo(it) },
-                onOtpSent = { enteredPhone ->
-                    authPhone = enteredPhone
-                    navigateTo("auth_otp")
+            }
+        ) { innerPadding ->
+            NavHost(
+                navController = navController,
+                startDestination = startDestination,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding)
+            ) {
+                // Category 1: Onboarding
+                composable("splash") {
+                    BrandSplashScreen { navigateTo(it) }
                 }
-            )
+                composable("app_lock") {
+                    AppLockScreen(
+                        onUnlocked = {
+                            navController.navigate("map_home") {
+                                popUpTo(0) { inclusive = true }
+                                launchSingleTop = true
+                            }
+                        },
+                        onForgotPinLogout = {
+                            RiderFcmManager.deactivateAndLogoutAsync()
+                            navigateTo("auth_phone")
+                        }
+                    )
+                }
+                composable("auth_phone") {
+                    PhoneAuthScreen(
+                        onNavigate = { navigateTo(it) },
+                        onOtpSent = { enteredPhone ->
+                            authPhone = enteredPhone
+                            navigateTo("auth_otp")
+                        }
+                    )
+                }
+                composable("auth_otp") {
+                    OtpVerifyScreen(
+                        phone = authPhone,
+                        onBack = { navigateBack() },
+                        onNavigate = { target ->
+                            if (target == "map_home") {
+                                navController.navigate("map_home") {
+                                    popUpTo(0) { inclusive = true }
+                                    launchSingleTop = true
+                                }
+                            } else {
+                                navigateTo(target)
+                            }
+                        }
+                    )
+                }
+                composable("auth_reset") {
+                    PasswordResetScreen { navigateTo(it) }
+                }
+                composable("auth_kyc") {
+                    CustomerKycScreen { navigateTo(it) }
+                }
+                composable("customer_kyc_documents") {
+                    CustomerKycDocumentsScreen { target ->
+                        if (target == "map_home") navigateBack() else navigateTo(target)
+                    }
+                }
+                composable("auth_biometric") {
+                    BiometricEnrolScreen { target ->
+                        if (target == "map_home") {
+                            navController.navigate("map_home") {
+                                popUpTo(0) { inclusive = true }
+                                launchSingleTop = true
+                            }
+                        } else {
+                            navigateTo(target)
+                        }
+                    }
+                }
 
-            // Saved phone number ko OtpVerifyScreen mein pass karein
-            "auth_otp" -> OtpVerifyScreen(
-                phone = authPhone,
-                onNavigate = { navigateTo(it) }
-            )
-            "auth_reset" -> PasswordResetScreen { navigateTo(it) }
-            "auth_kyc" -> CustomerKycScreen { navigateTo(it) }
-            "customer_kyc_documents" -> CustomerKycDocumentsScreen { navigateTo(it) }
-            "auth_biometric" -> BiometricEnrolScreen { navigateTo(it) }
-
-            // Category 2: Radar & Booking
-            "map_home" -> MapHomeScreen { navigateTo(it) }
-            "destination_search" -> DestinationSearchScreen { navigateTo(it) }
-            "multi_stop" -> MultiStopRouteScreen { navigateTo(it) }
-            "fare_matrix" -> VehicleFareMatrixScreen { navigateTo(it) }
-            "schedule_ride" -> ScheduleRideScreen { navigateTo(it) }
-            "book_guest" -> BookForGuestScreen { navigateTo(it) }
-
-            // Category 3: Preferences
-            "cabin_comfort" -> CabinComfortScreen { navigateTo(it) }
-            "accessibility_filters" -> AccessibilityFilterScreen { navigateTo(it) }
-            "price_lock" -> PriceLockScreen { navigateTo(it) }
-            "promo_vouchers" -> PromoVouchersScreen { navigateTo(it) }
-            "corporate_profile" -> CorporateProfileScreen { navigateTo(it) }
-
-            // Category 4: Carpool & Shared Transit
-            "eco_pool_booking" -> EcoPoolBookingScreen { navigateTo(it) }
-            "pool_chat" -> EcoPoolChatScreen { navigateTo(it) }
-
-            // Category 5: Wallet & Pay
-            "payment_methods" -> PaymentMethodPickerScreen { navigateTo(it) }
-            "wallet_hub" -> CashlessWalletHubScreen { navigateTo(it) }
-            "wallet_auto_topup" -> WalletAutoTopupScreen { navigateTo(it) }
-            "split_fare" -> SplitFareScreen { navigateTo(it) }
-            "gift_cards_hub" -> GiftCardsHomeScreen { navigateTo(it) }
-            "gift_cards_buy" -> BuyGiftCardScreen { navigateTo(it) }
-            "gift_cards_redeem" -> RedeemGiftCardScreen { navigateTo(it) }
-
-            // Category 6: In-Trip HUD & Realtime
-            "dispatch_matching" -> DispatchRadarScreen { navigateTo(it) }
-            "pilot_assigned" -> PilotAssignedScreen { navigateTo(it) }
-            "driver_rc" -> VehicleRcDocumentScreen { navigateTo(it) }
-            "pilot_arrived" -> PilotArrivedScreen { navigateTo(it) }
-            "boarding_otp" -> BoardingOtpScreen { navigateTo(it) }
-            "telemetry_hud" -> TelemetryHudScreen { navigateTo(it) }
-            "in_trip_chat" -> InTripChatScreen { navigateTo(it) }
-
-            // Category 7: Safety, Anomaly & SOS
-            "safety_deviation" -> RouteDeviationScreen { navigateTo(it) }
-            "safety_audio" -> AudioSafetyScreen { navigateTo(it) }
-            "safety_share" -> ShareJourneyScreen { navigateTo(it) }
-            "emergency_sos" -> EmergencySosScreen { navigateTo(it) }
-            "emergency_contacts" -> EmergencyContactsScreen { navigateTo(it) }
-
-            // Category 8: Post-Trip & Billing
-            "ride_receipt" -> RideReceiptScreen { navigateTo(it) }
-            "rate_driver" -> DriverRatingScreen { navigateTo(it) }
-            "tip_driver" -> DriverTipScreen { navigateTo(it) }
-            "past_trips" -> PastTripsHistoryScreen { navigateTo(it) }
-            "gst_invoice" -> GstInvoiceScreen { navigateTo(it) }
-
-            // Category 9: Support & Concierge
-            "fare_dispute" -> FareDisputeScreen { navigateTo(it) }
-            "lost_item" -> LostItemScreen { navigateTo(it) }
-            "support_tickets" -> SupportTicketsScreen { navigateTo(it) }
-            "support_chat" -> LiveSupportChatScreen { navigateTo(it) }
-            "safety_incident" -> SafetyIncidentReportScreen { navigateTo(it) }
-
-            // Category 10: Loyalty & Account
-            "refer_earn" -> ReferEarnScreen { navigateTo(it) }
-            "green_club" -> GreenClubLoyaltyScreen { navigateTo(it) }
-            "notifications" -> NotificationInboxScreen { navigateTo(it) }
-            "saved_places" -> SavedPlacesScreen { navigateTo(it) }
-            "account_hub" -> AccountSettingsHubScreen { navigateTo(it) }
-
-            else -> {
-                if (currentRoute.startsWith("gift_cards_detail/")) {
-                    val cardId = currentRoute.removePrefix("gift_cards_detail/")
-                    GiftCardDetailsScreen(giftCardId = cardId, onNavigate = { navigateTo(it) })
-                } else {
+                // Category 2: Radar & Booking
+                composable("map_home") {
                     MapHomeScreen { navigateTo(it) }
+                }
+                composable("destination_search") {
+                    DestinationSearchScreen { navigateTo(it) }
+                }
+                composable("multi_stop") {
+                    MultiStopRouteScreen(
+                        onBack = { navigateBack() },
+                        onNavigate = { navigateTo(it) }
+                    )
+                }
+                composable("fare_matrix") {
+                    VehicleFareMatrixScreen { navigateTo(it) }
+                }
+                composable("schedule_ride") {
+                    ScheduleRideScreen { navigateTo(it) }
+                }
+                composable("book_guest") {
+                    BookForGuestScreen { navigateTo(it) }
+                }
+
+                // Category 3: Preferences
+                composable("cabin_comfort") {
+                    CabinComfortScreen { navigateTo(it) }
+                }
+                composable("accessibility_filters") {
+                    AccessibilityFilterScreen { navigateTo(it) }
+                }
+                composable("price_lock") {
+                    PriceLockScreen { navigateTo(it) }
+                }
+                composable("promo_vouchers") {
+                    PromoVouchersScreen { navigateTo(it) }
+                }
+                composable("corporate_profile") {
+                    CorporateProfileScreen { navigateTo(it) }
+                }
+
+                // Category 4: Carpool & Shared Transit
+                composable("eco_pool_booking") {
+                    EcoPoolBookingScreen { navigateTo(it) }
+                }
+                composable("pool_chat") {
+                    EcoPoolChatScreen { navigateTo(it) }
+                }
+
+                // Category 5: Wallet & Pay
+                composable("payment_methods") {
+                    PaymentMethodPickerScreen { navigateTo(it) }
+                }
+                composable("wallet_hub") {
+                    CashlessWalletHubScreen { navigateTo(it) }
+                }
+                composable("wallet_auto_topup") {
+                    WalletAutoTopupScreen { navigateTo(it) }
+                }
+                composable("split_fare") {
+                    SplitFareScreen { navigateTo(it) }
+                }
+                composable("gift_cards_hub") {
+                    GiftCardsHomeScreen { navigateTo(it) }
+                }
+                composable("gift_cards_buy") {
+                    BuyGiftCardScreen { navigateTo(it) }
+                }
+                composable("gift_cards_redeem") {
+                    RedeemGiftCardScreen { navigateTo(it) }
+                }
+                composable(
+                    route = "gift_cards_detail/{cardId}",
+                    arguments = listOf(navArgument("cardId") { type = NavType.StringType })
+                ) { entry ->
+                    val cardId = entry.arguments?.getString("cardId").orEmpty()
+                    GiftCardDetailsScreen(giftCardId = cardId, onNavigate = { navigateTo(it) })
+                }
+
+                // Category 6: In-Trip HUD & Realtime
+                composable("dispatch_matching") {
+                    DispatchRadarScreen { navigateTo(it) }
+                }
+                composable("pilot_assigned") {
+                    PilotAssignedScreen { navigateTo(it) }
+                }
+                composable("driver_rc") {
+                    VehicleRcDocumentScreen { navigateTo(it) }
+                }
+                composable("pilot_arrived") {
+                    PilotArrivedScreen { navigateTo(it) }
+                }
+                composable("boarding_otp") {
+                    BoardingOtpScreen { navigateTo(it) }
+                }
+                composable("telemetry_hud") {
+                    TelemetryHudScreen { navigateTo(it) }
+                }
+                composable("in_trip_chat") {
+                    InTripChatScreen { navigateTo(it) }
+                }
+
+                // Category 7: Safety, Anomaly & SOS
+                composable("safety_deviation") {
+                    RouteDeviationScreen { navigateTo(it) }
+                }
+                composable("safety_audio") {
+                    AudioSafetyScreen { navigateTo(it) }
+                }
+                composable("safety_share") {
+                    ShareJourneyScreen { navigateTo(it) }
+                }
+                composable("emergency_sos") {
+                    EmergencySosScreen(
+                        onBack = { navigateBack() },
+                        onNavigate = { navigateTo(it) }
+                    )
+                }
+                composable("emergency_contacts") {
+                    EmergencyContactsScreen { navigateTo(it) }
+                }
+
+                // Category 8: Post-Trip & Billing
+                composable("ride_receipt") {
+                    RideReceiptScreen { navigateTo(it) }
+                }
+                composable("rate_driver") {
+                    DriverRatingScreen { navigateTo(it) }
+                }
+                composable("tip_driver") {
+                    DriverTipScreen { navigateTo(it) }
+                }
+                composable("past_trips") {
+                    PastTripsHistoryScreen { navigateTo(it) }
+                }
+                composable("gst_invoice") {
+                    GstInvoiceScreen { navigateTo(it) }
+                }
+
+                // Category 9: Support & Concierge
+                composable("fare_dispute") {
+                    FareDisputeScreen { navigateTo(it) }
+                }
+                composable("lost_item") {
+                    LostItemScreen { navigateTo(it) }
+                }
+                composable("support_tickets") {
+                    SupportTicketsScreen { navigateTo(it) }
+                }
+                composable("support_chat") {
+                    LiveSupportChatScreen { navigateTo(it) }
+                }
+                composable("safety_incident") {
+                    SafetyIncidentReportScreen { navigateTo(it) }
+                }
+
+                // Category 10: Loyalty & Account
+                composable("refer_earn") {
+                    ReferEarnScreen { navigateTo(it) }
+                }
+                composable("green_club") {
+                    GreenClubLoyaltyScreen { navigateTo(it) }
+                }
+                composable("notifications") {
+                    NotificationInboxScreen { navigateTo(it) }
+                }
+                composable("saved_places") {
+                    SavedPlacesScreen { navigateTo(it) }
+                }
+                composable("account_hub") {
+                    AccountSettingsHubScreen { navigateTo(it) }
                 }
             }
         }
 
-        // Persistent Rapido-Style Bottom Navigation Bar (Shown on all pages except auth/onboarding)
-        val showBottomBar = currentRoute !in listOf(
-            "splash", "app_lock", "auth_phone", "auth_otp", "auth_reset", "auth_kyc", "auth_biometric"
-        )
-        if (showBottomBar) {
-            RiderBottomBar(
-                currentRoute = currentRoute,
-                onNavigate = { navigateTo(it) },
-                modifier = Modifier.align(Alignment.BottomCenter)
-            )
-        }
-
-        // Global Dialog and Toast Layer
+        // Global Dialog and Monotonic Toast Layer
         RiderGoDialogHost()
     }
 }
@@ -264,9 +470,14 @@ fun RiderBottomBar(
     modifier: Modifier = Modifier
 ) {
     val activeTab = when (currentRoute) {
-        "wallet_hub", "payment_methods", "wallet_auto_topup", "split_fare" -> "wallet_hub"
-        "pilot_assigned", "dispatch_matching", "driver_rc", "pilot_arrived", "boarding_otp", "telemetry_hud", "in_trip_chat", "ride_receipt", "rate_driver", "tip_driver", "past_trips", "gst_invoice" -> "pilot_assigned"
-        "emergency_sos", "safety_deviation", "safety_audio", "safety_share", "emergency_contacts", "fare_dispute", "lost_item", "support_tickets", "support_chat", "safety_incident" -> "emergency_sos"
+        "wallet_hub", "payment_methods", "wallet_auto_topup", "split_fare",
+        "gift_cards_hub", "gift_cards_buy", "gift_cards_redeem", "gift_cards_detail/{cardId}" -> "wallet_hub"
+        "pilot_assigned", "dispatch_matching", "driver_rc", "pilot_arrived",
+        "boarding_otp", "telemetry_hud", "in_trip_chat", "ride_receipt",
+        "rate_driver", "tip_driver", "past_trips", "gst_invoice" -> "pilot_assigned"
+        "emergency_sos", "safety_deviation", "safety_audio", "safety_share",
+        "emergency_contacts", "fare_dispute", "lost_item", "support_tickets",
+        "support_chat", "safety_incident" -> "emergency_sos"
         "account_hub", "refer_earn", "green_club", "notifications", "saved_places" -> "account_hub"
         else -> "map_home"
     }
@@ -277,18 +488,18 @@ fun RiderBottomBar(
             .clip(RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp))
             .background(SurfaceElevated)
             .border(1.dp, BorderSubtle, RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp))
-            .padding(horizontal = 8.dp, vertical = 6.dp)
+            .padding(horizontal = 6.dp, vertical = 6.dp)
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceAround,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            BottomNavItem("🗺️", "Explore", "map_home", activeTab, onNavigate)
-            BottomNavItem("💳", "Wallet", "wallet_hub", activeTab, onNavigate)
-            BottomNavItem("🚘", "Active", "pilot_assigned", activeTab, onNavigate)
-            BottomNavItem("🚨", "Safety", "emergency_sos", activeTab, onNavigate, isWarning = true)
-            BottomNavItem("👤", "Account", "account_hub", activeTab, onNavigate)
+            BottomNavItem("🗺️", "Explore", "map_home", activeTab, onNavigate, Modifier.weight(1f))
+            BottomNavItem("💳", "Wallet", "wallet_hub", activeTab, onNavigate, Modifier.weight(1f))
+            BottomNavItem("🚘", "Active", "pilot_assigned", activeTab, onNavigate, Modifier.weight(1f))
+            BottomNavItem("🚨", "Safety", "emergency_sos", activeTab, onNavigate, Modifier.weight(1f), isWarning = true)
+            BottomNavItem("👤", "Account", "account_hub", activeTab, onNavigate, Modifier.weight(1f))
         }
     }
 }
@@ -300,17 +511,18 @@ private fun BottomNavItem(
     route: String,
     currentRoute: String,
     onNavigate: (String) -> Unit,
+    modifier: Modifier = Modifier,
     isWarning: Boolean = false
 ) {
     val isSelected = currentRoute == route
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
-        modifier = Modifier
+        modifier = modifier
             .clip(RoundedCornerShape(12.dp))
             .clickable { onNavigate(route) }
-            .padding(horizontal = 10.dp, vertical = 4.dp)
+            .padding(horizontal = 4.dp, vertical = 4.dp)
     ) {
-        Text(text = icon, fontSize = 18.sp)
+        Text(text = icon, fontSize = 18.sp, maxLines = 1, softWrap = false)
         Spacer(modifier = Modifier.height(2.dp))
         Text(
             text = label,
@@ -318,8 +530,10 @@ private fun BottomNavItem(
             fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
             color = if (isSelected) {
                 if (isWarning) CrimsonRed else ElectricCyan
-            } else TextMuted
+            } else TextMuted,
+            maxLines = 1,
+            softWrap = false,
+            overflow = TextOverflow.Ellipsis
         )
     }
 }
-

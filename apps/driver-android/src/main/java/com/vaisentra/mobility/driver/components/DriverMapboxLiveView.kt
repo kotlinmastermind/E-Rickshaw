@@ -21,21 +21,73 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalInspectionMode
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.mapbox.android.gestures.MoveGestureDetector
+import com.mapbox.common.MapboxOptions
 import com.mapbox.geojson.Point
 import com.mapbox.maps.CameraOptions
 import com.mapbox.maps.Style
+import com.mapbox.maps.extension.compose.MapEffect
 import com.mapbox.maps.extension.compose.MapboxMap
 import com.mapbox.maps.extension.compose.animation.viewport.rememberMapViewportState
 import com.mapbox.maps.extension.compose.annotation.ViewAnnotation
 import com.mapbox.maps.extension.compose.annotation.generated.PolylineAnnotation
 import com.mapbox.maps.extension.compose.style.MapStyle
+import com.mapbox.maps.plugin.animation.MapAnimationOptions
+import com.mapbox.maps.plugin.gestures.OnMoveListener
+import com.mapbox.maps.plugin.gestures.gestures
 import com.mapbox.maps.viewannotation.geometry
 import com.mapbox.maps.viewannotation.viewAnnotationOptions
+import com.vaisentra.mobility.driver.data.DriverRepository
 import com.vaisentra.mobility.driver.data.NativeLocationEvaluator
 import com.vaisentra.mobility.driver.theme.*
+import kotlinx.coroutines.launch
+import kotlin.math.abs
+import kotlin.math.atan2
+import kotlin.math.cos
+import kotlin.math.sin
+import kotlin.math.sqrt
+
+internal fun haversineMeters(lat1: Double, lng1: Double, lat2: Double, lng2: Double): Double {
+    if (!lat1.isFinite() || !lng1.isFinite() || !lat2.isFinite() || !lng2.isFinite()) return Double.MAX_VALUE
+    val r = 6_371_000.0
+    val dLat = Math.toRadians(lat2 - lat1)
+    val dLng = Math.toRadians(lng2 - lng1)
+    val a = sin(dLat / 2) * sin(dLat / 2) +
+        cos(Math.toRadians(lat1)) * cos(Math.toRadians(lat2)) *
+        sin(dLng / 2) * sin(dLng / 2)
+    return 2.0 * r * atan2(sqrt(a), sqrt(1.0 - a))
+}
+
+internal fun headingDeltaDegrees(a: Double, b: Double): Double {
+    if (!a.isFinite() || !b.isFinite()) return 180.0
+    val diff = abs(((a - b) % 360.0 + 540.0) % 360.0 - 180.0)
+    return diff
+}
+
+internal fun shouldUpdateFollowCamera(
+    isFollowMode: Boolean,
+    lastLat: Double,
+    lastLng: Double,
+    lastHeading: Double,
+    newLat: Double,
+    newLng: Double,
+    newHeading: Double,
+    wasNavigating: Boolean?,
+    isNavigating: Boolean,
+    targetChanged: Boolean
+): Boolean {
+    if (!isFollowMode) return false
+    if (!lastLat.isFinite() || !lastLng.isFinite()) return true
+    if (wasNavigating != isNavigating || targetChanged) return true
+    if (haversineMeters(lastLat, lastLng, newLat, newLng) >= 15.0) return true
+    if (headingDeltaDegrees(lastHeading, newHeading) >= 12.0) return true
+    return false
+}
 
 /**
  * Native Android Mapbox SDK (Kotlin + Jetpack Compose) for DriverGo Pilot Cockpit.
@@ -52,7 +104,8 @@ fun DriverMapboxLiveView(
     isNavigating: Boolean = false,
     headingDegrees: Double = 0.0,
     routePoints: List<Point> = emptyList(), // <-- CONNECTED REAL ROAD POLYLINE
-    onRecenterClicked: (() -> Unit)? = null
+    onRecenterClicked: (() -> Unit)? = null,
+    onMapUnavailable: (() -> Unit)? = null
 ) {
     if (LocalInspectionMode.current) {
         Box(
@@ -66,9 +119,75 @@ fun DriverMapboxLiveView(
         return
     }
 
+    val scope = rememberCoroutineScope()
+    val repoMapToken by DriverRepository.mapboxAccessToken.collectAsState()
+    val hasMapboxToken = remember(repoMapToken) {
+        repoMapToken.isNotBlank() || try {
+            MapboxOptions.accessToken.isNotBlank()
+        } catch (_: Throwable) {
+            false
+        }
+    }
+    var mapLoadError by remember { mutableStateOf(false) }
+
     val hasDriverFix = NativeLocationEvaluator.isValidCoordinate(driverLat, driverLng)
     val hasTargetFix = targetLat != null && targetLng != null &&
         NativeLocationEvaluator.isValidCoordinate(targetLat, targetLng)
+
+    if (!hasMapboxToken || mapLoadError) {
+        LaunchedEffect(hasMapboxToken, mapLoadError) {
+            if (!hasMapboxToken) {
+                DriverRepository.fetchMapConfig()
+            } else if (mapLoadError) {
+                onMapUnavailable?.invoke()
+            }
+        }
+        Box(
+            modifier = modifier
+                .fillMaxSize()
+                .background(PilotCanvas)
+                .padding(16.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    text = if (mapLoadError) "Offline / Map Tiles Unavailable" else "Initializing Live Map...",
+                    color = PilotTextWhite,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Bold,
+                    textAlign = TextAlign.Center
+                )
+                if (hasDriverFix) {
+                    Text(
+                        text = "GPS: ${String.format(java.util.Locale.US, "%.4f, %.4f", driverLat, driverLng)}",
+                        color = PilotOnlineGreen,
+                        fontSize = 12.sp
+                    )
+                }
+                if (hasTargetFix) {
+                    Text(
+                        text = "Target: $targetLabel",
+                        color = PilotTextMuted,
+                        fontSize = 11.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                OutlinedButton(
+                    onClick = {
+                        mapLoadError = false
+                        scope.launch { DriverRepository.fetchMapConfig() }
+                    }
+                ) {
+                    Text("Retry Map", color = PilotElectricCyan, fontSize = 12.sp)
+                }
+            }
+        }
+        return
+    }
 
     val driverPoint = remember(driverLat, driverLng, hasDriverFix) {
         if (hasDriverFix) Point.fromLngLat(driverLng, driverLat) else null
@@ -82,6 +201,12 @@ fun DriverMapboxLiveView(
 
     var selectedStyleUri by remember { mutableStateOf(Style.DARK) }
     var showStyleSwitcher by remember { mutableStateOf(false) }
+    var isFollowMode by remember { mutableStateOf(true) }
+    var lastCameraLat by remember { mutableDoubleStateOf(Double.NaN) }
+    var lastCameraLng by remember { mutableDoubleStateOf(Double.NaN) }
+    var lastCameraHeading by remember { mutableDoubleStateOf(Double.NaN) }
+    var lastCameraWasNavigating by remember { mutableStateOf<Boolean?>(null) }
+    var lastTargetCoords by remember { mutableStateOf<Pair<Double, Double>?>(null) }
 
     val mapViewportState = rememberMapViewportState {
         setCameraOptions {
@@ -92,36 +217,66 @@ fun DriverMapboxLiveView(
         }
     }
 
-    // Dynamic camera adjustment for driver navigation
-    LaunchedEffect(driverLat, driverLng, targetLat, targetLng, isNavigating, headingDegrees, hasDriverFix, hasTargetFix) {
+    // Dynamic camera adjustment with follow-mode & 15m/12deg hysteresis to avoid GPU churn & fighting user pan
+    LaunchedEffect(driverLat, driverLng, targetLat, targetLng, isNavigating, headingDegrees, hasDriverFix, hasTargetFix, isFollowMode) {
+        val currentTargetCoords = if (hasTargetFix) Pair(targetLat!!, targetLng!!) else null
+        val targetChanged = currentTargetCoords != lastTargetCoords
+        val camLat = driverPoint?.latitude() ?: targetPoint?.latitude() ?: Double.NaN
+        val camLng = driverPoint?.longitude() ?: targetPoint?.longitude() ?: Double.NaN
+        if (!camLat.isFinite() || !camLng.isFinite()) return@LaunchedEffect
+
+        if (!shouldUpdateFollowCamera(
+                isFollowMode = isFollowMode,
+                lastLat = lastCameraLat,
+                lastLng = lastCameraLng,
+                lastHeading = lastCameraHeading,
+                newLat = camLat,
+                newLng = camLng,
+                newHeading = headingDegrees,
+                wasNavigating = lastCameraWasNavigating,
+                isNavigating = isNavigating,
+                targetChanged = targetChanged
+            )
+        ) {
+            return@LaunchedEffect
+        }
+
+        lastCameraLat = camLat
+        lastCameraLng = camLng
+        lastCameraHeading = headingDegrees
+        lastCameraWasNavigating = isNavigating
+        lastTargetCoords = currentTargetCoords
+
+        val anim = MapAnimationOptions.mapAnimationOptions { duration(650L) }
         if (isNavigating && driverPoint != null && targetPoint != null) {
-            val midLat = (driverLat + targetLat!!) / 2.0
-            val midLng = (driverLng + targetLng!!) / 2.0
-            mapViewportState.flyTo(
+            mapViewportState.easeTo(
                 CameraOptions.Builder()
-                    .center(Point.fromLngLat(midLng, midLat))
-                    .zoom(14.0)
+                    .center(driverPoint)
+                    .zoom(15.2)
                     .pitch(45.0)
                     .bearing(headingDegrees)
-                    .build()
+                    .build(),
+                anim
             )
         } else if (driverPoint != null) {
-            mapViewportState.flyTo(
+            mapViewportState.easeTo(
                 CameraOptions.Builder()
                     .center(driverPoint)
                     .zoom(15.2)
                     .pitch(35.0)
                     .bearing(headingDegrees)
-                    .build()
+                    .build(),
+                anim
             )
         } else if (targetPoint != null) {
-            mapViewportState.flyTo(
+            mapViewportState.easeTo(
                 CameraOptions.Builder()
                     .center(targetPoint)
                     .zoom(14.0)
                     .pitch(20.0)
                     .bearing(0.0)
-                    .build()
+                    .build(),
+                anim
             )
         }
     }
@@ -139,6 +294,19 @@ fun DriverMapboxLiveView(
                 MapStyle(style = selectedStyleUri)
             }
         ) {
+            MapEffect(Unit) { mapView ->
+                mapView.gestures.addOnMoveListener(object : OnMoveListener {
+                    override fun onMoveBegin(detector: MoveGestureDetector) {
+                        isFollowMode = false
+                    }
+                    override fun onMove(detector: MoveGestureDetector): Boolean = false
+                    override fun onMoveEnd(detector: MoveGestureDetector) {}
+                })
+                mapView.mapboxMap.subscribeMapLoadingError {
+                    mapLoadError = true
+                }
+            }
+
             // A. Driver EV Marker (Heading Indicator) — only when valid live GPS fix exists
             if (driverPoint != null) {
                 ViewAnnotation(
@@ -211,16 +379,19 @@ fun DriverMapboxLiveView(
                     .size(44.dp)
                     .clip(CircleShape)
                     .background(PilotSurfaceElevated.copy(alpha = 0.9f))
-                    .border(1.dp, PilotBorder, CircleShape)
+                    .border(1.dp, if (isFollowMode) PilotElectricCyan else PilotBorder, CircleShape)
                     .clickable {
+                        isFollowMode = true
+                        lastCameraLat = Double.NaN
                         driverPoint?.let { pt ->
-                            mapViewportState.flyTo(
+                            mapViewportState.easeTo(
                                 CameraOptions.Builder()
                                     .center(pt)
                                     .zoom(15.5)
                                     .pitch(40.0)
                                     .bearing(headingDegrees)
-                                    .build()
+                                    .build(),
+                                MapAnimationOptions.mapAnimationOptions { duration(500L) }
                             )
                         }
                         onRecenterClicked?.invoke()

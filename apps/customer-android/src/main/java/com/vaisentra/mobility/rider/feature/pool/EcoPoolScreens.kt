@@ -5,7 +5,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -17,12 +17,16 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.vaisentra.mobility.rider.components.*
 import com.vaisentra.mobility.rider.data.*
 import com.vaisentra.mobility.rider.theme.*
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import java.util.Locale
 
 // Screen 21: Eco-Pool Shared Seat Booking (100% Live Backend Connected)
 @Composable
@@ -31,11 +35,10 @@ fun EcoPoolBookingScreen(onNavigate: (String) -> Unit) {
     val categories by RiderRepository.categories.collectAsState()
     val bookingDraft by RiderRepository.bookingDraft.collectAsState()
 
-    var seats by remember { mutableStateOf(1) }
+    var seats by remember { mutableIntStateOf(1) }
     var poolEstimate by remember { mutableStateOf<SharedEstimateResponseDto?>(null) }
     var isLoadingEstimate by remember { mutableStateOf(true) }
 
-    // Dynamic Category selection from live database
     val poolCategory = remember(categories) {
         categories.firstOrNull { it.code.contains("POOL", ignoreCase = true) }
             ?: categories.firstOrNull { it.code.contains("RICKSHAW", ignoreCase = true) }
@@ -43,7 +46,6 @@ fun EcoPoolBookingScreen(onNavigate: (String) -> Unit) {
     }
     val categoryId = poolCategory?.id ?: bookingDraft.selectedCategoryCode
 
-    // Dynamic Corridor Title based on user's real pickup and drop points
     val pickupArea = remember(bookingDraft.pickupAddress) {
         bookingDraft.pickupAddress.split(",").firstOrNull()?.trim()?.ifBlank { "Pickup Zone" } ?: "Pickup Zone"
     }
@@ -52,7 +54,6 @@ fun EcoPoolBookingScreen(onNavigate: (String) -> Unit) {
     }
     val corridorTitle = "$pickupArea ⇌ $destinationArea Corridor"
 
-    // Live backend tariff calculation
     LaunchedEffect(seats, categoryId, bookingDraft.pickupLat, bookingDraft.destinationLat) {
         isLoadingEstimate = true
         val res = RiderRepository.fetchSharedPoolEstimate(categoryId, seats)
@@ -61,7 +62,6 @@ fun EcoPoolBookingScreen(onNavigate: (String) -> Unit) {
     }
 
     val estimate = poolEstimate
-    val soloFare = estimate?.soloFareRupees ?: 0.0
     val totalSharedFare = estimate?.sharedFareRupees ?: 0.0
     val totalSavings = estimate?.savingsRupees ?: 0.0
     val detourKm = estimate?.distanceKm ?: 0.0
@@ -71,8 +71,9 @@ fun EcoPoolBookingScreen(onNavigate: (String) -> Unit) {
         modifier = Modifier
             .fillMaxSize()
             .background(CanvasBlack)
-            .padding(16.dp)
+            .imePadding()
             .verticalScroll(rememberScrollState())
+            .padding(16.dp)
     ) {
         NeoHeader(
             title = "Eco-Pool Shared E-Rickshaw",
@@ -83,17 +84,27 @@ fun EcoPoolBookingScreen(onNavigate: (String) -> Unit) {
 
         NeoCard {
             Text(text = corridorTitle, color = TextWhite, fontSize = 15.sp, fontWeight = FontWeight.Bold)
-            Spacer(modifier = Modifier.height(4.dp))
+            Spacer(modifier = Modifier.height(6.dp))
             NeoBadge(text = "LIVE ACTIVE FEEDER CORRIDOR", backgroundColor = EmeraldGlow, textColor = EmeraldGreen)
             Spacer(modifier = Modifier.height(14.dp))
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(text = "Seats to Reserve:", color = TextMuted, fontSize = 14.sp)
-                Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    text = "Seats to Reserve:",
+                    color = TextMuted,
+                    fontSize = 14.sp,
+                    modifier = Modifier.weight(1f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
                     listOf(1, 2, 3).forEach { s ->
                         Box(
                             modifier = Modifier
@@ -107,7 +118,6 @@ fun EcoPoolBookingScreen(onNavigate: (String) -> Unit) {
                         ) {
                             Text(text = "$s", color = TextWhite, fontWeight = FontWeight.Bold, fontSize = 15.sp)
                         }
-                        Spacer(modifier = Modifier.width(8.dp))
                     }
                 }
             }
@@ -118,22 +128,27 @@ fun EcoPoolBookingScreen(onNavigate: (String) -> Unit) {
             } else {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Column {
+                    Column(modifier = Modifier.weight(1f)) {
                         Text(text = "Total Shared Tariff:", color = TextWhite, fontSize = 14.sp, fontWeight = FontWeight.Bold)
                         Text(
                             text = "Save ₹${totalSavings.toInt()} (${estimate?.sharedDiscountPercentage?.toInt() ?: 25}% OFF solo fare)",
                             color = EmeraldGreen,
                             fontSize = 11.sp,
-                            fontWeight = FontWeight.SemiBold
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                     Text(
                         text = "₹${totalSharedFare.toInt()}.00",
                         color = ElectricCyan,
                         fontSize = 22.sp,
-                        fontWeight = FontWeight.ExtraBold
+                        fontWeight = FontWeight.ExtraBold,
+                        maxLines = 1,
+                        softWrap = false
                     )
                 }
             }
@@ -141,25 +156,31 @@ fun EcoPoolBookingScreen(onNavigate: (String) -> Unit) {
 
         Spacer(modifier = Modifier.height(14.dp))
 
-        // Live Detour & Route Stops Card
         NeoCard(borderColor = SapphireGlow) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(text = "CORRIDOR DETOUR POLICY", color = ElectricCyan, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                Text(
+                    text = "CORRIDOR DETOUR POLICY",
+                    color = ElectricCyan,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.weight(1f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
                 NeoBadge(text = "MAX 10 MIN DETOUR", backgroundColor = SurfaceDark, textColor = AmberGold)
             }
             Spacer(modifier = Modifier.height(8.dp))
             Text(
-                text = "Detour Constraint: Trip deviation strictly capped at ≤3.0 km. Est. duration: $durationMin mins (${String.format("%.1f", detourKm)} km route).",
+                text = "Detour Constraint: Trip deviation strictly capped at ≤3.0 km. Est. duration: $durationMin mins (${String.format(Locale.US, "%.1f", detourKm)} km route).",
                 color = TextMuted,
                 fontSize = 11.sp
             )
             Spacer(modifier = Modifier.height(14.dp))
 
-            // Real Stops Timeline
             val stops = listOf(
                 Triple("🟢 Pickup Point", bookingDraft.pickupAddress.ifBlank { "Current Location" }, "Boarding"),
                 Triple("🔴 Destination Drop", bookingDraft.destinationAddress.ifBlank { "Corridor Drop" }, "Arrival")
@@ -170,7 +191,8 @@ fun EcoPoolBookingScreen(onNavigate: (String) -> Unit) {
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(vertical = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     Box(
                         modifier = Modifier
@@ -181,12 +203,11 @@ fun EcoPoolBookingScreen(onNavigate: (String) -> Unit) {
                     ) {
                         Text(text = "${idx + 1}", color = ElectricCyan, fontSize = 11.sp, fontWeight = FontWeight.Bold)
                     }
-                    Spacer(modifier = Modifier.width(10.dp))
                     Column(modifier = Modifier.weight(1f)) {
                         Text(text = title, color = TextWhite, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                        Text(text = loc, color = TextMuted, fontSize = 10.sp, maxLines = 1)
+                        Text(text = loc, color = TextMuted, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
-                    Text(text = eta, color = ElectricCyan, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                    Text(text = eta, color = ElectricCyan, fontSize = 11.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
                 }
             }
         }
@@ -232,6 +253,7 @@ fun EcoPoolBookingScreen(onNavigate: (String) -> Unit) {
 // Screen 22: Shared Pool Passenger Chat
 @Composable
 fun EcoPoolChatScreen(onNavigate: (String) -> Unit) {
+    val scope = rememberCoroutineScope()
     var inputMessage by remember { mutableStateOf("") }
     val messages = remember {
         mutableStateListOf<Triple<String, String, String>>()
@@ -241,6 +263,7 @@ fun EcoPoolChatScreen(onNavigate: (String) -> Unit) {
         modifier = Modifier
             .fillMaxSize()
             .background(CanvasBlack)
+            .imePadding()
             .padding(16.dp)
     ) {
         NeoHeader(title = "Corridor Group Chat", subtitle = "Encrypted broadcast for verified co-riders", onBack = { onNavigate("eco_pool_booking") })
@@ -258,7 +281,12 @@ fun EcoPoolChatScreen(onNavigate: (String) -> Unit) {
                     Spacer(modifier = Modifier.height(8.dp))
                     Text(text = "No Messages Yet", color = TextWhite, fontSize = 15.sp, fontWeight = FontWeight.Bold)
                     Spacer(modifier = Modifier.height(4.dp))
-                    Text(text = "You are connected to the pool chat. Send a message to co-riders.", color = TextMuted, fontSize = 12.sp)
+                    Text(
+                        text = "You are connected to the pool chat. Send a message to co-riders.",
+                        color = TextMuted,
+                        fontSize = 12.sp,
+                        textAlign = TextAlign.Center
+                    )
                 }
             }
         } else {
@@ -266,17 +294,26 @@ fun EcoPoolChatScreen(onNavigate: (String) -> Unit) {
                 modifier = Modifier.weight(1f),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                items(messages) { (sender, msg, time) ->
+                itemsIndexed(messages, key = { idx, item -> "${idx}_${item.first}_${item.second.hashCode()}" }) { _, (sender, msg, time) ->
                     NeoCard(
                         backgroundColor = if (sender.startsWith("Pilot")) Color(0xFF1E283D) else SurfaceCard,
                         cornerRadius = 14.dp
                     ) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Text(text = sender, color = if (sender.startsWith("Pilot")) ElectricCyan else TextWhite, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                            Text(text = time, color = TextDim, fontSize = 10.sp)
+                            Text(
+                                text = sender,
+                                color = if (sender.startsWith("Pilot")) ElectricCyan else TextWhite,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.weight(1f),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(text = time, color = TextDim, fontSize = 10.sp, maxLines = 1, softWrap = false)
                         }
                         Spacer(modifier = Modifier.height(4.dp))
                         Text(text = msg, color = TextWhite, fontSize = 13.sp)
@@ -312,7 +349,7 @@ fun EcoPoolChatScreen(onNavigate: (String) -> Unit) {
                                 val text = inputMessage
                                 messages.add(Triple("You", text, "Just now"))
                                 inputMessage = ""
-                                kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
+                                scope.launch(Dispatchers.IO) {
                                     RiderRepository.sendPoolChatMessage(activePoolTripId, text)
                                 }
                             }
@@ -325,4 +362,3 @@ fun EcoPoolChatScreen(onNavigate: (String) -> Unit) {
         }
     }
 }
-

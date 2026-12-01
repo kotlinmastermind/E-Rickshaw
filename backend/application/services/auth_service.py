@@ -1,4 +1,5 @@
 import re
+import hmac
 import json
 import uuid
 import logging
@@ -14,7 +15,7 @@ from backend.domain.models import (
 )
 from backend.infrastructure.security.crypto import (
     generate_secure_otp, hash_secret, create_jwt_token, verify_otp_constant_time,
-    hash_password, verify_password, validate_password_strength, DUMMY_PASSWORD_HASH
+    hash_password_async, verify_password_async, validate_password_strength, DUMMY_PASSWORD_HASH
 )
 from backend.infrastructure.cache.redis_client import redis_client
 from backend.integrations.sms.provider import get_sms_provider, normalize_e164_phone
@@ -26,10 +27,31 @@ class AuthService:
     def __init__(self, db: AsyncSession):
         self.db = db
 
-    async def request_otp(self, phone_number: str) -> Dict[str, Any]:
+    async def _create_user_session(
+        self,
+        user: User,
+        ip_address: Optional[str] = None,
+        user_agent: Optional[str] = None,
+    ) -> tuple[str, str]:
+        session_id = str(uuid.uuid4())
+        access_token = create_jwt_token(user_id=user.id, role=user.role, session_id=session_id, token_type="access")
+        refresh_token = create_jwt_token(user_id=user.id, role=user.role, session_id=session_id, token_type="refresh")
+        session = Session(
+            id=session_id,
+            user_id=user.id,
+            token_hash=hash_secret(refresh_token),
+            ip_address=ip_address,
+            user_agent=user_agent,
+            is_revoked=False,
+            expires_at=datetime.now(timezone.utc) + timedelta(days=7),
+        )
+        self.db.add(session)
+        return access_token, refresh_token
+
+    async def request_otp(self, phone_number: str, idempotency_key: Optional[str] = None) -> Dict[str, Any]:
         """
         Dispatches telecom SMS verification passcode via Twilio Verify Service.
-        Includes Redis cooldown to prevent SMS flooding.
+        Includes Redis cooldown and optional idempotency caching to prevent SMS flooding.
         """
         norm_phone = normalize_e164_phone(phone_number)
         if not norm_phone or len(norm_phone) < 10:
@@ -38,14 +60,25 @@ class AuthService:
                 detail="A valid mobile phone number is required (e.g., +919876543210)."
             )
 
+        idem_clean = (idempotency_key or "").strip()[:128]
+        idem_key = f"otp:idem:{norm_phone}:{idem_clean}" if idem_clean else None
+        if idem_key:
+            try:
+                cached_resp = await redis_client.get_json(idem_key)
+                if isinstance(cached_resp, dict):
+                    return cached_resp
+            except Exception:
+                pass
+
         # Reserve the resend window atomically before contacting Twilio. A separate
         # EXISTS followed by SET allows concurrent workers to send duplicate SMS.
+        cooldown_seconds = settings.OTP_RESEND_COOLDOWN_SECONDS
         cooldown_key = f"otp_cooldown:{hashlib.sha256(norm_phone.encode('utf-8')).hexdigest()}"
         try:
             reserved = await redis_client.set_nx_strict(
                 cooldown_key,
                 "1",
-                ex=settings.OTP_RESEND_COOLDOWN_SECONDS,
+                ex=cooldown_seconds,
             )
         except Exception as redis_error:
             logger.warning("OTP cooldown reservation unavailable; refusing to send verification SMS.")
@@ -55,9 +88,15 @@ class AuthService:
             ) from redis_error
 
         if not reserved:
+            try:
+                raw_ttl = await redis_client.ttl(cooldown_key)
+                remaining_ttl = max(1, int(raw_ttl))
+            except Exception:
+                remaining_ttl = max(1, cooldown_seconds)
             raise HTTPException(
                 status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-                detail=f"Please wait {settings.OTP_RESEND_COOLDOWN_SECONDS} seconds before requesting a new passcode.",
+                detail=f"Please wait {remaining_ttl} seconds before requesting another OTP.",
+                headers={"Retry-After": str(remaining_ttl)},
             )
 
         sms_provider = get_sms_provider()
@@ -85,10 +124,17 @@ class AuthService:
             raise
 
         phone_masked = f"{norm_phone[-4:].rjust(len(norm_phone), '*')}"
-        return {
+        response_payload = {
             "message": f"Verification passcode dispatched to {phone_masked} via Twilio.",
             "phone_masked": phone_masked,
+            "resend_cooldown_seconds": cooldown_seconds,
         }
+        if idem_key:
+            try:
+                await redis_client.set_json(idem_key, response_payload, ex=max(cooldown_seconds, 300))
+            except Exception:
+                logger.warning("Failed to cache OTP idempotency response in Redis.")
+        return response_payload
 
     async def verify_otp(
         self,
@@ -125,24 +171,25 @@ class AuthService:
                 detail="Unsupported account type for OTP sign-in.",
             )
 
+        from backend.infrastructure.security.lockout import (
+            check_account_lockout,
+            record_failed_login,
+            reset_account_lockout,
+        )
+        await check_account_lockout(norm_phone, db=self.db)
+
         # 1. Twilio Verify API check (NO BYPASS)
         sms_provider = get_sms_provider()
         is_valid = await sms_provider.verify_otp(norm_phone, clean_code)
         if not is_valid:
+            await record_failed_login(norm_phone, db=self.db)
             raise HTTPException(
                 status_code=status.HTTP_401_UNAUTHORIZED,
                 detail="Invalid or expired OTP passcode. Please check the code and try again."
             )
 
-        # 2. Database lookup
-        phone_digits = "".join(filter(str.isdigit, norm_phone))
-        conditions = [
-            User.phone_number == norm_phone
-        ]
-        if len(phone_digits) >= 10:
-            conditions.append(User.phone_number.endswith(phone_digits[-10:]))
-
-        stmt = select(User).where(or_(*conditions))
+        # 2. Database lookup (exact E.164 match to prevent cross-country-code collision)
+        stmt = select(User).where(User.phone_number == norm_phone)
         res = await self.db.execute(stmt)
         user = res.scalars().first()
 
@@ -168,7 +215,7 @@ class AuthService:
                 role=target_role,
                 is_active=True,
                 is_verified=True,
-                password_hash=hash_password(f"OtpUserPass_{uuid.uuid4().hex[:12]}")
+                password_hash=await hash_password_async(f"OtpUserPass_{uuid.uuid4().hex[:12]}")
             )
             self.db.add(user)
             await self.db.flush()
@@ -194,26 +241,12 @@ class AuthService:
 
         # Clear lockout tier upon successful verification
         try:
-            from backend.infrastructure.security.lockout import reset_account_lockout
             await reset_account_lockout(norm_phone, db=self.db)
         except Exception:
             pass
 
         # 3. Create active session and issue access + refresh tokens
-        session_id = str(uuid.uuid4())
-        access_token = create_jwt_token(user_id=user.id, role=user.role, session_id=session_id, token_type="access")
-        refresh_token = create_jwt_token(user_id=user.id, role=user.role, session_id=session_id, token_type="refresh")
-        token_hash = hash_secret(refresh_token)
-        session = Session(
-            id=session_id,
-            user_id=user.id,
-            token_hash=token_hash,
-            ip_address=ip_address,
-            user_agent=user_agent,
-            is_revoked=False,
-            expires_at=datetime.now(timezone.utc) + timedelta(days=7)
-        )
-        self.db.add(session)
+        access_token, refresh_token = await self._create_user_session(user, ip_address, user_agent)
         await self.db.commit()
 
         return {
@@ -313,21 +346,21 @@ class AuthService:
                 rot_time = rot_time.replace(tzinfo=timezone.utc)
             return (now_utc - rot_time) <= grace_period
 
-        # Check if the incoming token matches the current active token
+        # Check if the incoming token matches the current active token (constant-time, no legacy prefix bypass)
         is_current_token = bool(
             session.token_hash
-            and (
-                session.token_hash == incoming_token_hash
-                or session.token_hash.startswith("legacy:")
-                or session.token_hash.startswith("hash_")
-            )
+            and hmac.compare_digest(session.token_hash, incoming_token_hash)
         )
 
         if not is_current_token:
             # Token does not match current active token.
             # Determine if this is a benign concurrent duplicate within the grace window,
             # or a malicious replay of an old token.
-            if session.previous_token_hash == incoming_token_hash and is_within_grace_period(session):
+            is_previous_token = bool(
+                session.previous_token_hash
+                and hmac.compare_digest(session.previous_token_hash, incoming_token_hash)
+            )
+            if is_previous_token and is_within_grace_period(session):
                 # Scenario B: Duplicate request presenting the recently rotated token within the grace period.
                 # Must NOT revoke the session. Must NOT invalidate newly issued credentials.
                 logger.info(
@@ -349,7 +382,7 @@ class AuthService:
                 logger.warning(f"Redis session revocation recording failed: {redis_err}")
             logger.warning(
                 f"Security Alert: Refresh token reuse/replay detected for session {session_id}, user {user_id}. "
-                f"Previous token match: {session.previous_token_hash == incoming_token_hash}. "
+                f"Previous token match: {is_previous_token}. "
                 f"Rotated at: {session.rotated_at}. Session revoked."
             )
             raise HTTPException(
@@ -464,14 +497,15 @@ class AuthService:
         except ValueError as err:
             raise HTTPException(status_code=400, detail=str(err))
 
-        # Normalize phone
-        phone_digits = "".join(filter(str.isdigit, phone_raw))
-        if len(phone_digits) >= 10:
-            phone = f"+91{phone_digits[-10:]}"
-        elif phone_raw:
-            phone = phone_raw
-        else:
-            phone = f"+91{phone_digits if phone_digits else '0000000000'}"
+        # Normalize phone via canonical E.164 normalizer
+        if phone_raw and any(ch.isalpha() for ch in phone_raw):
+            raise HTTPException(status_code=400, detail="A valid mobile phone number is required.")
+        phone = normalize_e164_phone(phone_raw) if phone_raw else ""
+        if phone_raw and (not phone or not re.match(r"^\+[1-9]\d{7,14}$", phone)):
+            raise HTTPException(status_code=400, detail="A valid mobile phone number is required.")
+        if not phone:
+            phone = f"+00{uuid.uuid4().int % 10000000000:010d}"
+        phone_digits = "".join(filter(str.isdigit, phone))
 
         # Normalize email
         if email_raw and "@" in email_raw:
@@ -505,7 +539,7 @@ class AuthService:
             email=email_clean,
             username=username_clean,
             full_name=full_name,
-            password_hash=hash_password(password),
+            password_hash=await hash_password_async(password),
             role="customer",
             is_active=True,
             is_verified=False,
@@ -628,7 +662,7 @@ class AuthService:
             email=email_clean,
             username=username_clean,
             full_name=name_clean,
-            password_hash=hash_password(password),
+            password_hash=await hash_password_async(password),
             role="driver",
             is_active=True,
             is_verified=False,
@@ -694,17 +728,16 @@ class AuthService:
     ) -> Dict[str, Any]:
         ident = identifier.strip()
         ident_lower = ident.lower()
-        phone_digits = "".join(filter(str.isdigit, ident))
-        phone_norm = f"+91{phone_digits[-10:]}" if len(phone_digits) >= 10 else ident
+        is_phone_like = "@" not in ident and not any(ch.isalpha() for ch in ident)
+        phone_norm = normalize_e164_phone(ident) if is_phone_like else ""
 
         conditions = [
             User.email == ident_lower,
             User.username == ident_lower,
             User.phone_number == ident,
-            User.phone_number == phone_norm
         ]
-        if len(phone_digits) >= 10:
-            conditions.append(User.phone_number.endswith(phone_digits[-10:]))
+        if phone_norm:
+            conditions.append(User.phone_number == phone_norm)
 
         stmt = select(User).where(or_(*conditions))
         res = await self.db.execute(stmt)
@@ -720,7 +753,7 @@ class AuthService:
 
         if not user:
             # Constant-time dummy verification to defeat account enumeration timing attacks
-            verify_password(password or "dummy", DUMMY_PASSWORD_HASH)
+            await verify_password_async(password or "dummy", DUMMY_PASSWORD_HASH)
             await record_failed_login(identifier, db=self.db)
             raise HTTPException(status_code=401, detail="Invalid mobile number, email, or password.")
 
@@ -732,7 +765,7 @@ class AuthService:
             if not password:
                 raise HTTPException(status_code=400, detail="OTP passcode is required for OTP login.")
             return await self.verify_otp(
-                phone_number=identifier,
+                phone_number=user.phone_number if not is_phone_like else (phone_norm or ident),
                 otp_code=password,
                 role=user.role if user else "customer",
                 ip_address=ip_address,
@@ -745,7 +778,7 @@ class AuthService:
             )
         if not password:
             raise HTTPException(status_code=400, detail="Password is required for password login.")
-        if not user.password_hash or not verify_password(password, user.password_hash):
+        if not user.password_hash or not await verify_password_async(password, user.password_hash):
             await record_failed_login(identifier, db=self.db)
             raise HTTPException(status_code=401, detail="Invalid password.")
 
@@ -753,20 +786,7 @@ class AuthService:
         await reset_account_lockout(identifier, db=self.db)
 
         # Session token with single-use refresh token binding
-        session_id = str(uuid.uuid4())
-        access_token = create_jwt_token(user_id=user.id, role=user.role, session_id=session_id, token_type="access")
-        refresh_token = create_jwt_token(user_id=user.id, role=user.role, session_id=session_id, token_type="refresh")
-        token_hash = hash_secret(refresh_token)
-        session = Session(
-            id=session_id,
-            user_id=user.id,
-            token_hash=token_hash,
-            ip_address=ip_address,
-            user_agent=user_agent,
-            is_revoked=False,
-            expires_at=datetime.now(timezone.utc) + timedelta(days=7)
-        )
-        self.db.add(session)
+        access_token, refresh_token = await self._create_user_session(user, ip_address, user_agent)
         await self.db.commit()
 
         return {
@@ -783,5 +803,101 @@ class AuthService:
                 "full_name": user.full_name,
                 "role": user.role
             }
+        }
+
+    async def reset_password_with_otp(
+        self,
+        phone_number: str,
+        otp_code: str,
+        new_password: str,
+        ip_address: Optional[str] = None,
+        user_agent: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Resets password via Twilio-verified OTP, revokes existing sessions, and issues fresh tokens."""
+        norm_phone = normalize_e164_phone(phone_number)
+        clean_code = (otp_code or "").strip()
+        if not norm_phone or not clean_code:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Mobile phone number and OTP code are required.",
+            )
+
+        try:
+            validate_password_strength(new_password)
+        except ValueError as err:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(err))
+
+        from backend.infrastructure.security.lockout import (
+            check_account_lockout,
+            record_failed_login,
+            reset_account_lockout,
+        )
+        await check_account_lockout(norm_phone, db=self.db)
+
+        sms_provider = get_sms_provider()
+        is_valid = await sms_provider.verify_otp(norm_phone, clean_code)
+        if not is_valid:
+            await record_failed_login(norm_phone, db=self.db)
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Invalid or expired OTP passcode. Please check the code and try again.",
+            )
+
+        user = (await self.db.execute(select(User).where(User.phone_number == norm_phone))).scalars().first()
+        if not user:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="No account found for this mobile phone number.",
+            )
+        if not user.is_active:
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Account is deactivated. Please contact support.")
+        if (user.role or "").lower().strip() in ("admin", "superadmin", "super administrator"):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Administrator passwords cannot be reset via OTP.",
+            )
+
+        await reset_account_lockout(norm_phone, db=self.db)
+
+        user.password_hash = await hash_password_async(new_password)
+        user.is_verified = True
+
+        existing_session_ids = list(
+            (
+                await self.db.execute(
+                    select(Session.id).where(Session.user_id == user.id, Session.is_revoked == False)
+                )
+            ).scalars().all()
+        )
+        if existing_session_ids:
+            await self.db.execute(
+                update(Session)
+                .where(Session.id.in_(existing_session_ids))
+                .values(is_revoked=True)
+            )
+
+        access_token, refresh_token = await self._create_user_session(user, ip_address, user_agent)
+        await self.db.commit()
+
+        for sid in existing_session_ids:
+            try:
+                await redis_client.set(f"revoked_session:{sid}", "true", ex=86400 * 7)
+            except Exception:
+                pass
+
+        return {
+            "message": "Password reset successfully.",
+            "access_token": access_token,
+            "refresh_token": refresh_token,
+            "token_type": "bearer",
+            "expires_in": settings.ACCESS_TOKEN_EXPIRE_MINUTES * 60,
+            "user": {
+                "id": user.id,
+                "phone_number": user.phone_number,
+                "email": user.email,
+                "username": user.username,
+                "full_name": user.full_name,
+                "role": user.role,
+            },
         }
 

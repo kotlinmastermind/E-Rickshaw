@@ -11,6 +11,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
@@ -135,7 +136,16 @@ private fun IncomingOfferModal() {
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Text(text = "🚖 NEW RIDE OFFER", color = PilotOnlineGreen, fontSize = 18.sp, fontWeight = FontWeight.ExtraBold)
+            Text(
+                text = "🚖 NEW RIDE OFFER",
+                color = PilotOnlineGreen,
+                fontSize = 18.sp,
+                fontWeight = FontWeight.ExtraBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
+            )
+            Spacer(modifier = Modifier.width(8.dp))
             CockpitBadge(text = "${timer}s LEFT", backgroundColor = AlertGlow, textColor = PilotCrimson)
         }
         Spacer(modifier = Modifier.height(12.dp))

@@ -20,6 +20,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -30,6 +31,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -39,6 +42,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import com.vaisentra.mobility.driver.data.DriverDocumentDto
 import com.vaisentra.mobility.driver.data.DriverRepository
+import com.vaisentra.mobility.driver.data.normalizeIndianPhone
 import com.vaisentra.mobility.driver.theme.*
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -51,16 +55,23 @@ fun PilotLoginScreen(onNavigate: (String) -> Unit) {
 
     DriverGoLoginScreen(
         initialPhoneNumber = DriverRepository.pendingAuthPhone.removePrefix("+91"),
+        isLoading = isRequesting,
         onNextClick = { rawPhone ->
-            val digits = rawPhone.filter { it.isDigit() }.take(10)
-            if (digits.length != 10) {
+            val fullPhone = normalizeIndianPhone(rawPhone)
+            if (fullPhone == null) {
                 DriverDialogController.showToast("Please enter a valid 10-digit mobile number")
                 return@DriverGoLoginScreen
             }
             if (isRequesting) return@DriverGoLoginScreen
 
-            val fullPhone = "+91$digits"
             DriverRepository.pendingAuthPhone = fullPhone
+            val activeCooldown = DriverRepository.getOtpCooldownRemainingSeconds(fullPhone)
+            if (activeCooldown > 0) {
+                DriverDialogController.showToast("Verification code already sent. Wait ${activeCooldown}s to resend.")
+                onNavigate("auth_otp")
+                return@DriverGoLoginScreen
+            }
+
             isRequesting = true
             scope.launch {
                 val otpRes = DriverRepository.requestOtp(fullPhone)
@@ -76,8 +87,8 @@ fun PilotLoginScreen(onNavigate: (String) -> Unit) {
             }
         },
         onPasswordLoginClick = { rawPhone, pwd ->
-            val digits = rawPhone.filter { it.isDigit() }.take(10)
-            if (digits.length != 10) {
+            val fullPhone = normalizeIndianPhone(rawPhone)
+            if (fullPhone == null) {
                 DriverDialogController.showToast("Please enter a valid 10-digit mobile number")
                 return@DriverGoLoginScreen
             }
@@ -87,7 +98,6 @@ fun PilotLoginScreen(onNavigate: (String) -> Unit) {
             }
             if (isRequesting) return@DriverGoLoginScreen
 
-            val fullPhone = "+91$digits"
             DriverRepository.pendingAuthPhone = fullPhone
             isRequesting = true
             scope.launch {
@@ -199,9 +209,10 @@ fun PilotSignupScreen(onNavigate: (String) -> Unit) {
 
             CockpitTextField(
                 value = phone,
-                onValueChange = { phone = it.filter { ch -> ch.isDigit() }.take(10) },
+                onValueChange = { phone = it.filter { ch -> ch.isDigit() || ch == '+' || ch == ' ' }.take(16) },
                 placeholder = "10-digit mobile number",
-                label = "Mobile Number (+91)"
+                label = "Mobile Number (+91)",
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone)
             )
 
             Spacer(modifier = Modifier.height(12.dp))
@@ -366,12 +377,12 @@ fun PilotSignupScreen(onNavigate: (String) -> Unit) {
         // Submit Button
         Button(
             onClick = {
-                val digits = phone.filter { it.isDigit() }
+                val fullPhone = normalizeIndianPhone(phone)
                 if (fullName.isBlank()) {
                     DriverDialogController.showToast("Please enter your full legal name")
                     return@Button
                 }
-                if (digits.length != 10) {
+                if (fullPhone == null) {
                     DriverDialogController.showToast("Please enter a valid 10-digit mobile number")
                     return@Button
                 }
@@ -390,7 +401,6 @@ fun PilotSignupScreen(onNavigate: (String) -> Unit) {
                 }
                 if (isSubmitting) return@Button
 
-                val fullPhone = "+91$digits"
                 isSubmitting = true
                 scope.launch {
                     val res = DriverRepository.registerDriver(
@@ -438,13 +448,13 @@ fun PilotSignupScreen(onNavigate: (String) -> Unit) {
     }
 }
 
-// Screen 3: Pilot Password & PIN Recovery
+// Screen 3: Pilot Password Recovery
 @Composable
 fun PilotPasswordRecoveryScreen(onNavigate: (String) -> Unit) {
-    var identifier by remember { mutableStateOf(DriverRepository.pendingAuthPhone.removePrefix("+91")) }
-    var recoveryCode by remember { mutableStateOf("") }
-    var newPin by remember { mutableStateOf("") }
-    var step by remember { mutableIntStateOf(1) } // 1 = Request Code, 2 = Verify & Reset PIN
+    var identifier by rememberSaveable { mutableStateOf(DriverRepository.pendingAuthPhone.removePrefix("+91")) }
+    var recoveryCode by rememberSaveable { mutableStateOf("") }
+    var newPassword by rememberSaveable { mutableStateOf("") }
+    var step by rememberSaveable { mutableIntStateOf(1) } // 1 = Request Code, 2 = Verify & Reset Password
     var isLoading by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
 
@@ -458,7 +468,7 @@ fun PilotPasswordRecoveryScreen(onNavigate: (String) -> Unit) {
     ) {
         CockpitHeader(
             title = "Account Recovery",
-            subtitle = if (step == 1) "Request PIN reset code" else "Set your new security PIN",
+            subtitle = if (step == 1) "Request password reset code" else "Set your new account password",
             onBack = {
                 if (step == 2) step = 1 else onNavigate("auth_login")
             }
@@ -479,18 +489,28 @@ fun PilotPasswordRecoveryScreen(onNavigate: (String) -> Unit) {
                     value = identifier,
                     onValueChange = { identifier = it },
                     label = "Registered Mobile Number",
-                    placeholder = "9876543210"
+                    placeholder = "9876543210",
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone)
                 )
 
                 Spacer(modifier = Modifier.height(24.dp))
 
                 CockpitButton(
                     text = if (isLoading) "SENDING CODE..." else "SEND RECOVERY CODE",
-                    enabled = !isLoading && identifier.trim().length >= 10,
+                    enabled = !isLoading && normalizeIndianPhone(identifier) != null,
                     onClick = {
-                        val digits = identifier.filter { it.isDigit() }.take(10)
-                        val fullPhone = "+91$digits"
+                        val fullPhone = normalizeIndianPhone(identifier)
+                        if (fullPhone == null) {
+                            DriverDialogController.showToast("Please enter a valid 10-digit mobile number")
+                            return@CockpitButton
+                        }
                         DriverRepository.pendingAuthPhone = fullPhone
+                        val activeCooldown = DriverRepository.getOtpCooldownRemainingSeconds(fullPhone)
+                        if (activeCooldown > 0) {
+                            DriverDialogController.showToast("Recovery code already sent. Wait ${activeCooldown}s to resend.")
+                            step = 2
+                            return@CockpitButton
+                        }
                         isLoading = true
                         scope.launch {
                             val res = DriverRepository.requestOtp(fullPhone)
@@ -508,7 +528,7 @@ fun PilotPasswordRecoveryScreen(onNavigate: (String) -> Unit) {
         } else {
             CockpitCard {
                 Text(
-                    text = "Enter the 6-digit code sent to ${DriverRepository.pendingAuthPhone} and configure your new security PIN.",
+                    text = "Enter the 6-digit code sent to ${DriverRepository.pendingAuthPhone} and set a new password (at least 12 characters).",
                     color = PilotTextMuted,
                     fontSize = 13.sp
                 )
@@ -516,37 +536,43 @@ fun PilotPasswordRecoveryScreen(onNavigate: (String) -> Unit) {
 
                 CockpitTextField(
                     value = recoveryCode,
-                    onValueChange = { recoveryCode = it.take(6) },
+                    onValueChange = { code -> recoveryCode = code.filter { it.isDigit() }.take(6) },
                     label = "6-Digit Recovery Code",
-                    placeholder = "123456"
+                    placeholder = "123456",
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword)
                 )
 
                 Spacer(modifier = Modifier.height(14.dp))
 
                 CockpitTextField(
-                    value = newPin,
-                    onValueChange = { newPin = it.take(6) },
-                    label = "New Security PIN (4-6 digits)",
-                    placeholder = "Enter new PIN",
-                    visualTransformation = PasswordVisualTransformation()
+                    value = newPassword,
+                    onValueChange = { newPassword = it },
+                    label = "New Password (min 12 characters)",
+                    placeholder = "At least 12 characters",
+                    visualTransformation = PasswordVisualTransformation(),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password)
                 )
 
                 Spacer(modifier = Modifier.height(24.dp))
 
                 CockpitButton(
-                    text = if (isLoading) "VERIFYING..." else "UPDATE PIN & SIGN IN",
-                    enabled = !isLoading && recoveryCode.length >= 4 && newPin.length >= 4,
+                    text = if (isLoading) "VERIFYING..." else "RESET PASSWORD & SIGN IN",
+                    enabled = !isLoading && recoveryCode.length == 6 && newPassword.length >= 12,
                     onClick = {
                         isLoading = true
                         scope.launch {
-                            val res = DriverRepository.resetPasswordWithOtp(DriverRepository.pendingAuthPhone, recoveryCode, newPin)
+                            val res = DriverRepository.resetPasswordWithOtp(
+                                phone = DriverRepository.pendingAuthPhone,
+                                otp = recoveryCode,
+                                newPassword = newPassword
+                            )
                             isLoading = false
                             if (res.isSuccess) {
-                                DriverDialogController.showToast("PIN reset successfully! Welcome back.")
+                                DriverDialogController.showToast("Password reset successfully! Welcome back.")
                                 onNavigate("duty_dashboard")
                             } else {
                                 DriverDialogController.showToast(
-                                    res.exceptionOrNull()?.message ?: "Unable to reset PIN. Check recovery code and retry."
+                                    res.exceptionOrNull()?.message ?: "Unable to reset password. Check recovery code and retry."
                                 )
                             }
                         }
@@ -561,14 +587,24 @@ fun PilotPasswordRecoveryScreen(onNavigate: (String) -> Unit) {
 @Composable
 fun PilotOtpScreen(onNavigate: (String) -> Unit) {
     val scope = rememberCoroutineScope()
-    var secondsRemaining by remember { mutableIntStateOf(60) }
-    var isVerifying by remember { mutableStateOf(false) }
     val targetPhone = DriverRepository.pendingAuthPhone
+    var secondsRemaining by rememberSaveable(targetPhone) {
+        mutableIntStateOf(DriverRepository.getOtpCooldownRemainingSeconds(targetPhone).takeIf { it > 0 } ?: 60)
+    }
+    var isVerifying by remember { mutableStateOf(false) }
 
-    LaunchedEffect(secondsRemaining) {
+    LaunchedEffect(targetPhone) {
+        val repoRemaining = DriverRepository.getOtpCooldownRemainingSeconds(targetPhone)
+        if (repoRemaining > 0) {
+            secondsRemaining = repoRemaining
+        }
+    }
+
+    LaunchedEffect(secondsRemaining, targetPhone) {
         if (secondsRemaining > 0) {
             delay(1000)
-            secondsRemaining--
+            val repoRemaining = DriverRepository.getOtpCooldownRemainingSeconds(targetPhone)
+            secondsRemaining = if (repoRemaining > 0) repoRemaining else (secondsRemaining - 1).coerceAtLeast(0)
         }
     }
 
@@ -578,6 +614,8 @@ fun PilotOtpScreen(onNavigate: (String) -> Unit) {
         initialCode = "",
         codeLength = 6,
         resendTimerText = timerText,
+        isVerifying = isVerifying,
+        canResend = secondsRemaining == 0,
         onVerifyClick = { code ->
             if (targetPhone.isBlank()) {
                 DriverDialogController.showToast("Please enter your mobile number first.")
@@ -619,10 +657,14 @@ fun PilotOtpScreen(onNavigate: (String) -> Unit) {
                     isVerifying = true
                     try {
                         val resendRes = DriverRepository.requestOtp(targetPhone)
+                        val updatedCooldown = DriverRepository.getOtpCooldownRemainingSeconds(targetPhone)
                         if (resendRes.isSuccess) {
-                            secondsRemaining = 60
+                            secondsRemaining = updatedCooldown.takeIf { it > 0 } ?: 60
                             DriverDialogController.showToast("New verification code sent.")
                         } else {
+                            if (updatedCooldown > 0) {
+                                secondsRemaining = updatedCooldown
+                            }
                             DriverDialogController.showToast(
                                 resendRes.exceptionOrNull()?.message ?: "Unable to resend verification code."
                             )
@@ -865,8 +907,25 @@ fun PilotProfileScreen(onNavigate: (String) -> Unit) {
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text(text = label, color = PilotTextMuted, fontSize = 12.sp)
-                        Text(text = value, color = PilotTextWhite, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                        Text(
+                            text = label,
+                            color = PilotTextMuted,
+                            fontSize = 12.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(0.45f)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = value,
+                            color = PilotTextWhite,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            textAlign = TextAlign.End,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(0.55f)
+                        )
                     }
                 }
             } else {
@@ -1048,10 +1107,11 @@ fun PilotProfileScreen(onNavigate: (String) -> Unit) {
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Column {
-                    Text(text = "📂 Document Compliance Vault", color = PilotTextWhite, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-                    Text(text = "View uploaded Driving License, RC & Insurance", color = PilotTextMuted, fontSize = 11.sp)
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(text = "📂 Document Compliance Vault", color = PilotTextWhite, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(text = "View uploaded Driving License, RC & Insurance", color = PilotTextMuted, fontSize = 11.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 }
+                Spacer(modifier = Modifier.width(8.dp))
                 Text(text = "›", color = PilotTextMuted, fontSize = 18.sp)
             }
 
@@ -1064,10 +1124,11 @@ fun PilotProfileScreen(onNavigate: (String) -> Unit) {
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Column {
-                    Text(text = "⏱️ Document Expiry Watchdog", color = PilotTextWhite, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-                    Text(text = "Monitor days left before license / permit renewal", color = PilotTextMuted, fontSize = 11.sp)
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(text = "⏱️ Document Expiry Watchdog", color = PilotTextWhite, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(text = "Monitor days left before license / permit renewal", color = PilotTextMuted, fontSize = 11.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 }
+                Spacer(modifier = Modifier.width(8.dp))
                 Text(text = "›", color = PilotTextMuted, fontSize = 18.sp)
             }
 
@@ -1080,10 +1141,11 @@ fun PilotProfileScreen(onNavigate: (String) -> Unit) {
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Column {
-                    Text(text = "📋 Vehicle RC & Road Permit", color = PilotTextWhite, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-                    Text(text = "Verify roadworthiness, fitness and registration certificate", color = PilotTextMuted, fontSize = 11.sp)
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(text = "📋 Vehicle RC & Road Permit", color = PilotTextWhite, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(text = "Verify roadworthiness, fitness and registration certificate", color = PilotTextMuted, fontSize = 11.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 }
+                Spacer(modifier = Modifier.width(8.dp))
                 Text(text = "›", color = PilotTextMuted, fontSize = 18.sp)
             }
 
@@ -1096,10 +1158,11 @@ fun PilotProfileScreen(onNavigate: (String) -> Unit) {
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Column {
-                    Text(text = "🔍 Pre-Shift Vehicle Inspection", color = PilotTextWhite, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-                    Text(text = "Daily tire pressure, brakes and battery inspection", color = PilotTextMuted, fontSize = 11.sp)
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(text = "🔍 Pre-Shift Vehicle Inspection", color = PilotTextWhite, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(text = "Daily tire pressure, brakes and battery inspection", color = PilotTextMuted, fontSize = 11.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 }
+                Spacer(modifier = Modifier.width(8.dp))
                 Text(text = "›", color = PilotTextMuted, fontSize = 18.sp)
             }
 
@@ -1120,10 +1183,11 @@ fun PilotProfileScreen(onNavigate: (String) -> Unit) {
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Column {
-                    Text(text = "⭐ Pilot Scorecard & Ratings", color = PilotTextWhite, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-                    Text(text = "Rider feedback, acceptance rate and completion scores", color = PilotTextMuted, fontSize = 11.sp)
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(text = "⭐ Pilot Scorecard & Ratings", color = PilotTextWhite, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(text = "Rider feedback, acceptance rate and completion scores", color = PilotTextMuted, fontSize = 11.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 }
+                Spacer(modifier = Modifier.width(8.dp))
                 Text(text = "›", color = PilotTextMuted, fontSize = 18.sp)
             }
 
@@ -1136,10 +1200,11 @@ fun PilotProfileScreen(onNavigate: (String) -> Unit) {
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Column {
-                    Text(text = "🎓 Electric Mobility Academy", color = PilotTextWhite, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-                    Text(text = "Safe driving tutorials, EV range tips and certifications", color = PilotTextMuted, fontSize = 11.sp)
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(text = "🎓 Electric Mobility Academy", color = PilotTextWhite, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(text = "Safe driving tutorials, EV range tips and certifications", color = PilotTextMuted, fontSize = 11.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 }
+                Spacer(modifier = Modifier.width(8.dp))
                 Text(text = "›", color = PilotTextMuted, fontSize = 18.sp)
             }
 
@@ -1160,10 +1225,11 @@ fun PilotProfileScreen(onNavigate: (String) -> Unit) {
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Column {
-                    Text(text = "🚨 Emergency SOS Contacts", color = PilotTextWhite, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-                    Text(text = "Configure trusted emergency contact numbers", color = PilotTextMuted, fontSize = 11.sp)
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(text = "🚨 Emergency SOS Contacts", color = PilotTextWhite, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(text = "Configure trusted emergency contact numbers", color = PilotTextMuted, fontSize = 11.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 }
+                Spacer(modifier = Modifier.width(8.dp))
                 Text(text = "›", color = PilotTextMuted, fontSize = 18.sp)
             }
 
@@ -1176,10 +1242,11 @@ fun PilotProfileScreen(onNavigate: (String) -> Unit) {
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Column {
-                    Text(text = "⚠️ Report Incident or Hazard", color = PilotTextWhite, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-                    Text(text = "Log on-road collisions, mechanical faults or disputes", color = PilotTextMuted, fontSize = 11.sp)
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(text = "⚠️ Report Incident or Hazard", color = PilotTextWhite, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(text = "Log on-road collisions, mechanical faults or disputes", color = PilotTextMuted, fontSize = 11.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 }
+                Spacer(modifier = Modifier.width(8.dp))
                 Text(text = "›", color = PilotTextMuted, fontSize = 18.sp)
             }
 
@@ -1192,10 +1259,11 @@ fun PilotProfileScreen(onNavigate: (String) -> Unit) {
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Column {
-                    Text(text = "🎒 Lost & Found Item in Cab", color = PilotTextWhite, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-                    Text(text = "Report forgotten passenger belongings for safe return", color = PilotTextMuted, fontSize = 11.sp)
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(text = "🎒 Lost & Found Item in Cab", color = PilotTextWhite, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(text = "Report forgotten passenger belongings for safe return", color = PilotTextMuted, fontSize = 11.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 }
+                Spacer(modifier = Modifier.width(8.dp))
                 Text(text = "›", color = PilotTextMuted, fontSize = 18.sp)
             }
 
@@ -1208,10 +1276,11 @@ fun PilotProfileScreen(onNavigate: (String) -> Unit) {
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Column {
-                    Text(text = "🎧 Driver 24x7 Helpdesk", color = PilotTextWhite, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-                    Text(text = "Raise tickets for fare issues, route problems or app support", color = PilotTextMuted, fontSize = 11.sp)
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(text = "🎧 Driver 24x7 Helpdesk", color = PilotTextWhite, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(text = "Raise tickets for fare issues, route problems or app support", color = PilotTextMuted, fontSize = 11.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 }
+                Spacer(modifier = Modifier.width(8.dp))
                 Text(text = "›", color = PilotTextMuted, fontSize = 18.sp)
             }
 
@@ -1232,10 +1301,11 @@ fun PilotProfileScreen(onNavigate: (String) -> Unit) {
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Column {
-                    Text(text = "⚙️ Pilot Preferences & Settings", color = PilotTextWhite, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-                    Text(text = "Night mode, navigation sound and route corridor settings", color = PilotTextMuted, fontSize = 11.sp)
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(text = "⚙️ Pilot Preferences & Settings", color = PilotTextWhite, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(text = "Night mode, navigation sound and route corridor settings", color = PilotTextMuted, fontSize = 11.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 }
+                Spacer(modifier = Modifier.width(8.dp))
                 Text(text = "›", color = PilotTextMuted, fontSize = 18.sp)
             }
 
@@ -1249,10 +1319,11 @@ fun PilotProfileScreen(onNavigate: (String) -> Unit) {
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Column {
-                        Text(text = "📡 High-Frequency GPS Diagnostics [DEBUG]", color = PilotAmber, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-                        Text(text = "Live telemetry monitor and satellite fix logger", color = PilotTextMuted, fontSize = 11.sp)
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(text = "📡 High-Frequency GPS Diagnostics [DEBUG]", color = PilotAmber, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(text = "Live telemetry monitor and satellite fix logger", color = PilotTextMuted, fontSize = 11.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
                     }
+                    Spacer(modifier = Modifier.width(8.dp))
                     Text(text = "›", color = PilotAmber, fontSize = 18.sp)
                 }
             }
@@ -1274,10 +1345,11 @@ fun PilotProfileScreen(onNavigate: (String) -> Unit) {
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Column {
-                    Text(text = "🏦 Payout Bank Accounts & UPI", color = PilotTextWhite, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-                    Text(text = "Manage linked bank account for instant IMPS settlements", color = PilotTextMuted, fontSize = 11.sp)
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(text = "🏦 Payout Bank Accounts & UPI", color = PilotTextWhite, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(text = "Manage linked bank account for instant IMPS settlements", color = PilotTextMuted, fontSize = 11.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 }
+                Spacer(modifier = Modifier.width(8.dp))
                 Text(text = "›", color = PilotTextMuted, fontSize = 18.sp)
             }
 
@@ -1290,10 +1362,11 @@ fun PilotProfileScreen(onNavigate: (String) -> Unit) {
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Column {
-                    Text(text = "📑 Driver Financial Ledger", color = PilotTextWhite, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-                    Text(text = "View credit / debit history and deductions", color = PilotTextMuted, fontSize = 11.sp)
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(text = "📑 Driver Financial Ledger", color = PilotTextWhite, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(text = "View credit / debit history and deductions", color = PilotTextMuted, fontSize = 11.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 }
+                Spacer(modifier = Modifier.width(8.dp))
                 Text(text = "›", color = PilotTextMuted, fontSize = 18.sp)
             }
         }
@@ -1594,7 +1667,10 @@ fun DocumentVaultScreen(onNavigate: (String) -> Unit) {
                 modifier = Modifier.fillMaxSize(),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                items(liveDocs) { doc ->
+                items(
+                    items = liveDocs,
+                    key = { doc -> doc.id.ifBlank { "${doc.documentType}_${doc.createdAt}_${doc.fileName}" } }
+                ) { doc ->
                     val isApproved = doc.status == "APPROVED"
                     val isRejected = doc.status == "REJECTED"
                     val badgeColor = when {
@@ -1837,7 +1913,10 @@ fun DocumentExpiryWatchdogScreen(onNavigate: (String) -> Unit) {
                 modifier = Modifier.weight(1f, fill = false),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                items(liveDocs) { doc ->
+                items(
+                    items = liveDocs,
+                    key = { doc -> doc.id.ifBlank { "${doc.documentType}_${doc.createdAt}_${doc.fileName}" } }
+                ) { doc ->
                     val isExpiringSoon = doc.daysUntilExpiry in 0..30
                     CockpitCard(cornerRadius = 12.dp) {
                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {

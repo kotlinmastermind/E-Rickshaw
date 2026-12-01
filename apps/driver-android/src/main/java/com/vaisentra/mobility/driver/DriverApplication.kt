@@ -2,15 +2,17 @@ package com.vaisentra.mobility.driver
 
 import android.app.Application
 import android.util.Log
+import com.mapbox.common.MapboxOptions
+import com.vaisentra.mobility.driver.data.DriverLocationManager
 import com.vaisentra.mobility.driver.data.DriverNetworkClient
+import com.vaisentra.mobility.driver.data.DriverRepository
+import com.vaisentra.mobility.driver.fcm.DriverFcmManager
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import okhttp3.OkHttpClient
 import okhttp3.Request
-import java.util.concurrent.TimeUnit
 
 /**
  * DriverGo Application entry point.
@@ -29,28 +31,34 @@ class DriverApplication : Application() {
         super.onCreate()
         instance = this
 
-        // Restore a saved custom endpoint, or retain DEFAULT_RENDER_URL when none is configured.
+        // Restore a saved custom endpoint in debug builds, or retain BuildConfig.API_BASE_URL.
         DriverNetworkClient.init(this)
-        com.vaisentra.mobility.driver.data.DriverRepository.initProfilePhoto()
-        com.vaisentra.mobility.driver.data.DriverLocationManager.init(this)
-        com.vaisentra.mobility.driver.fcm.DriverFcmManager.init(this)
-        com.vaisentra.mobility.driver.fcm.DriverFcmManager.syncTokenIfAuthenticated(this)
+        DriverLocationManager.init(this)
+        DriverFcmManager.init(this)
+
+        // Seed build-time Mapbox token if present before first map render.
+        val buildTimeMapboxToken = getString(R.string.mapbox_access_token).trim()
+        if (buildTimeMapboxToken.isNotBlank()) {
+            MapboxOptions.accessToken = buildTimeMapboxToken
+            DriverRepository.setMapboxToken(buildTimeMapboxToken)
+        }
+
+        // Defer non-critical disk/Firebase/network startup off pre-first-frame UI thread.
+        appScope.launch {
+            DriverRepository.initProfilePhoto()
+            DriverFcmManager.syncTokenIfAuthenticated(this@DriverApplication)
+            DriverRepository.fetchMapConfig()
+        }
 
         // Retrofit and WebSocket clients both read DriverNetworkClient.baseUrl.
-        // Never overwrite a persisted custom endpoint during application startup.
-        warmupAndKeepAliveBackend(DriverNetworkClient.baseUrl)
+        warmupAndKeepAliveBackend()
     }
 
-    private fun warmupAndKeepAliveBackend(targetUrl: String) {
+    private fun warmupAndKeepAliveBackend() {
         appScope.launch {
-            val client = OkHttpClient.Builder()
-                .connectTimeout(45, TimeUnit.SECONDS)
-                .readTimeout(45, TimeUnit.SECONDS)
-                .retryOnConnectionFailure(true)
-                .build()
-
-            val pingUrl = "${targetUrl.trimEnd('/')}/health/live"
+            val client = DriverNetworkClient.newRawHttpClient(timeoutSeconds = 45L)
             while (true) {
+                val pingUrl = "${DriverNetworkClient.baseUrl.trimEnd('/')}/health/live"
                 try {
                     val request = Request.Builder()
                         .url(pingUrl)

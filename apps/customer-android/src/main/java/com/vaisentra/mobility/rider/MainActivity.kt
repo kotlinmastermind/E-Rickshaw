@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.Surface
 import androidx.compose.ui.Modifier
 import androidx.fragment.app.FragmentActivity
+import androidx.lifecycle.lifecycleScope
 import com.razorpay.Checkout
 import com.razorpay.PaymentData
 import com.razorpay.PaymentResultWithDataListener
@@ -16,16 +17,15 @@ import com.vaisentra.mobility.rider.fcm.RiderFcmManager
 import com.vaisentra.mobility.rider.navigation.RiderAppNavigation
 import com.vaisentra.mobility.rider.theme.CanvasBlack
 import com.vaisentra.mobility.rider.theme.RiderGoTheme
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 
 class MainActivity : FragmentActivity(), PaymentResultWithDataListener {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         NetworkClient.init(applicationContext)
-        RiderRepository.restoreCheckoutStates()
-        RiderFcmManager.init(applicationContext)
         RiderFcmManager.handleNotificationIntent(intent)
-        Checkout.preload(applicationContext)
 
         setContent {
             RiderGoTheme {
@@ -34,6 +34,21 @@ class MainActivity : FragmentActivity(), PaymentResultWithDataListener {
                     color = CanvasBlack
                 ) {
                     RiderAppNavigation()
+                }
+            }
+        }
+
+        // Move checkout state restoration, FCM setup/token sync, and Razorpay preload off pre-first-frame main thread.
+        lifecycleScope.launch(Dispatchers.IO) {
+            RiderRepository.restoreCheckoutStates()
+            RiderFcmManager.init(applicationContext)
+            RiderFcmManager.syncTokenIfAuthenticated(applicationContext)
+        }
+        window.decorView.post {
+            lifecycleScope.launch(Dispatchers.Main.immediate) {
+                try {
+                    Checkout.preload(applicationContext)
+                } catch (_: Throwable) {
                 }
             }
         }

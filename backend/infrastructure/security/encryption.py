@@ -1,18 +1,32 @@
 import os
 import base64
+import hashlib
 import json
+import logging
 from typing import Dict, Any, Optional
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from backend.core.config import settings
 
-# Master data encryption key derived from environment or secret configuration (32 bytes for AES-256-GCM)
-_RAW_KEY = getattr(settings, "DATA_ENCRYPTION_KEY", None)
-if _RAW_KEY and len(_RAW_KEY.encode()) >= 32:
-    _AES_KEY = _RAW_KEY.encode()[:32]
-else:
-    # 32-byte deterministic fallback derived from settings.SECRET_KEY for testing/dev environments
-    import hashlib
-    _AES_KEY = hashlib.sha256(settings.SECRET_KEY.encode("utf-8")).digest()
+logger = logging.getLogger("security.encryption")
+_WARNED_SECRET_FALLBACK = False
+
+
+def _resolve_aes_key() -> bytes:
+    """Resolve 32-byte AES-256-GCM key, preferring DATA_ENCRYPTION_KEY over SECRET_KEY fallback."""
+    global _WARNED_SECRET_FALLBACK
+    raw_key = (getattr(settings, "DATA_ENCRYPTION_KEY", None) or "").strip()
+    if raw_key and len(raw_key.encode("utf-8")) >= 32:
+        return raw_key.encode("utf-8")[:32]
+    if (getattr(settings, "ENVIRONMENT", "") or "").strip().lower() == "production" and not _WARNED_SECRET_FALLBACK:
+        _WARNED_SECRET_FALLBACK = True
+        logger.warning(
+            "DATA_ENCRYPTION_KEY is not configured in production; falling back to SHA-256(SECRET_KEY) for field encryption."
+        )
+    return hashlib.sha256(settings.SECRET_KEY.encode("utf-8")).digest()
+
+
+# Master data encryption key derived from DATA_ENCRYPTION_KEY or SECRET_KEY fallback (32 bytes for AES-256-GCM)
+_AES_KEY = _resolve_aes_key()
 
 def encrypt_sensitive_field(plaintext: str) -> str:
     """
@@ -21,7 +35,7 @@ def encrypt_sensitive_field(plaintext: str) -> str:
     """
     if not plaintext:
         return ""
-    aesgcm = AESGCM(_AES_KEY)
+    aesgcm = AESGCM(_resolve_aes_key())
     nonce = os.urandom(12)  # 96-bit nonce
     ciphertext = aesgcm.encrypt(nonce, plaintext.encode("utf-8"), None)
     payload = nonce + ciphertext
@@ -37,7 +51,7 @@ def decrypt_sensitive_field(ciphertext_b64: str) -> str:
         raw = base64.b64decode(ciphertext_b64.encode("utf-8"))
         nonce = raw[:12]
         ciphertext = raw[12:]
-        aesgcm = AESGCM(_AES_KEY)
+        aesgcm = AESGCM(_resolve_aes_key())
         decrypted = aesgcm.decrypt(nonce, ciphertext, None)
         return decrypted.decode("utf-8")
     except Exception:

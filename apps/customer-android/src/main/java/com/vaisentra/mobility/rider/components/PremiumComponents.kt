@@ -1,6 +1,5 @@
 package com.vaisentra.mobility.rider.components
 
-import android.widget.EditText
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -14,24 +13,17 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.vaisentra.mobility.rider.theme.*
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.material3.Text
-import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 
 @Composable
 fun NeoCard(
@@ -59,15 +51,23 @@ fun NeoButton(
     enabled: Boolean = true,
     backgroundColor: Color = SapphirePrimary,
     textColor: Color = TextWhite,
-    icon: String? = null
+    icon: String? = null,
+    fillMaxWidth: Boolean = true
 ) {
+    val buttonModifier = if (fillMaxWidth) {
+        modifier
+            .fillMaxWidth()
+            .defaultMinSize(minHeight = 52.dp)
+    } else {
+        modifier.defaultMinSize(minHeight = 52.dp)
+    }
+
     Button(
         onClick = onClick,
         enabled = enabled,
-        modifier = modifier
-            .fillMaxWidth()
-            .height(54.dp),
+        modifier = buttonModifier,
         shape = RoundedCornerShape(16.dp),
+        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
         colors = ButtonDefaults.buttonColors(
             containerColor = backgroundColor,
             disabledContainerColor = SurfaceCard
@@ -78,13 +78,22 @@ fun NeoButton(
             horizontalArrangement = Arrangement.Center
         ) {
             if (icon != null) {
-                Text(text = icon, fontSize = 18.sp, modifier = Modifier.padding(end = 8.dp))
+                Text(
+                    text = icon,
+                    fontSize = 18.sp,
+                    maxLines = 1,
+                    softWrap = false,
+                    modifier = Modifier.padding(end = 8.dp)
+                )
             }
             Text(
                 text = text,
                 color = if (enabled) textColor else TextDim,
                 fontSize = 15.sp,
-                fontWeight = FontWeight.Bold
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Ellipsis
             )
         }
     }
@@ -107,7 +116,10 @@ fun NeoBadge(
             text = text,
             color = textColor,
             fontSize = 11.sp,
-            fontWeight = FontWeight.Bold
+            fontWeight = FontWeight.Bold,
+            maxLines = 1,
+            softWrap = false,
+            overflow = TextOverflow.Ellipsis
         )
     }
 }
@@ -131,18 +143,39 @@ fun NeoTextField(
                 color = TextMuted,
                 fontSize = 12.sp,
                 fontWeight = FontWeight.Medium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.padding(bottom = 6.dp)
             )
         }
         OutlinedTextField(
             value = value,
             onValueChange = onValueChange,
-            placeholder = { Text(text = placeholder, color = TextDim, fontSize = 14.sp) },
+            placeholder = {
+                Text(
+                    text = placeholder,
+                    color = TextDim,
+                    fontSize = 14.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            },
             leadingIcon = if (leadingIcon != null) {
-                { Text(text = leadingIcon, fontSize = 16.sp) }
+                { Text(text = leadingIcon, fontSize = 16.sp, maxLines = 1, softWrap = false) }
             } else null,
             trailingIcon = if (trailingText != null) {
-                { Text(text = trailingText, color = ElectricCyan, fontSize = 12.sp, fontWeight = FontWeight.Bold) }
+                {
+                    Text(
+                        text = trailingText,
+                        color = ElectricCyan,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(end = 8.dp)
+                    )
+                }
             } else null,
             visualTransformation = visualTransformation,
             keyboardOptions = keyboardOptions,
@@ -194,18 +227,23 @@ fun NeoHeader(
                 text = title,
                 color = TextWhite,
                 fontSize = 18.sp,
-                fontWeight = FontWeight.Bold
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
             )
             if (subtitle != null) {
                 Text(
                     text = subtitle,
                     color = TextMuted,
-                    fontSize = 12.sp
+                    fontSize = 12.sp,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
         }
 
         if (actionIcon != null && onAction != null) {
+            Spacer(modifier = Modifier.width(10.dp))
             Box(
                 modifier = Modifier
                     .size(40.dp)

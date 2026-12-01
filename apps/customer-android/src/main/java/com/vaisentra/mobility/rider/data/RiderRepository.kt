@@ -1,23 +1,34 @@
 package com.vaisentra.mobility.rider.data
 
-import android.graphics.Bitmap
 import android.content.Context
+import android.graphics.Bitmap
 import android.net.Uri
 import android.provider.OpenableColumns
-import java.io.ByteArrayOutputStream
-import java.security.MessageDigest
-import okhttp3.MultipartBody
-import okhttp3.MediaType.Companion.toMediaType
-import okhttp3.RequestBody.Companion.toRequestBody
+import com.google.gson.JsonParser
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.CancellationException
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.MultipartBody
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import java.io.ByteArrayOutputStream
+import java.security.MessageDigest
+import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
+import kotlin.math.atan2
+import kotlin.math.cos
+import kotlin.math.sin
+import kotlin.math.sqrt
+
 object RiderRepository {
 
     private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
@@ -25,27 +36,95 @@ object RiderRepository {
     private val _activePoolTripId = MutableStateFlow<String?>(null)
     val activePoolTripId: StateFlow<String?> = _activePoolTripId.asStateFlow()
 
+    internal var monotonicClockMs: () -> Long = {
+        try {
+            android.os.SystemClock.elapsedRealtime()
+        } catch (_: Throwable) {
+            System.nanoTime() / 1_000_000L
+        }
+    }
+
+    private val otpCooldownEndElapsedMs = ConcurrentHashMap<String, Long>()
+    private val otpIdempotencyKeys = ConcurrentHashMap<String, String>()
+
+    @Volatile
+    var pendingOtpPhone: String = ""
+
+    @Volatile
+    var lastOtpIdempotencyKey: String? = null
+        private set
+
+    @Volatile
+    private var lastGeocodedLat: Double = Double.NaN
+
+    @Volatile
+    private var lastGeocodedLng: Double = Double.NaN
+
+    private val _mapboxPublicToken = MutableStateFlow(NetworkClient.mapboxPublicToken.trim())
+    val mapboxPublicToken: StateFlow<String> = _mapboxPublicToken.asStateFlow()
+
+    fun normalizeIndianPhone(raw: String): String =
+        com.vaisentra.mobility.rider.data.normalizeIndianPhone(raw)
+
+    fun getOtpCooldownRemainingSeconds(phone: String): Int {
+        val normalized = normalizeIndianPhone(phone)
+        if (normalized.isBlank()) return 0
+        val deadline = otpCooldownEndElapsedMs[normalized] ?: return 0
+        val remainingMs = deadline - monotonicClockMs()
+        if (remainingMs <= 0L) {
+            otpCooldownEndElapsedMs.remove(normalized)
+            return 0
+        }
+        return ((remainingMs + 999L) / 1000L).toInt().coerceAtLeast(1)
+    }
+
+    fun isOtpCooldownActive(phone: String): Boolean = getOtpCooldownRemainingSeconds(phone) > 0
+
+    internal fun clearOtpCooldownStateForTesting() {
+        otpCooldownEndElapsedMs.clear()
+        otpIdempotencyKeys.clear()
+        pendingOtpPhone = ""
+        lastOtpIdempotencyKey = null
+    }
+
     fun parseApiErrorMessage(raw: String?, defaultMessage: String = "An error occurred"): String {
         if (raw.isNullOrBlank()) return defaultMessage
         return try {
-            val json = org.json.JSONObject(raw)
-            if (json.has("error")) {
-                val errorObj = json.optJSONObject("error")
-                if (errorObj != null && errorObj.has("message")) {
-                    errorObj.getString("message")
-                } else if (errorObj != null && errorObj.has("detail")) {
-                    errorObj.getString("detail")
-                } else {
-                    json.optString("error", defaultMessage)
-                }
-            } else if (json.has("detail")) {
-                json.getString("detail")
-            } else if (json.has("message")) {
-                json.getString("message")
-            } else {
-                defaultMessage
+            val root = JsonParser.parseString(raw)
+            if (!root.isJsonObject) {
+                return if (raw.length < 120 && !raw.trim().startsWith("{")) raw else defaultMessage
             }
-        } catch (_: Exception) {
+            val obj = root.asJsonObject
+            val extracted = when {
+                obj.has("error") -> {
+                    val errEl = obj.get("error")
+                    if (errEl != null && errEl.isJsonObject) {
+                        val errObj = errEl.asJsonObject
+                        when {
+                            errObj.has("message") && errObj.get("message").isJsonPrimitive -> errObj.get("message").asString
+                            errObj.has("detail") && errObj.get("detail").isJsonPrimitive -> errObj.get("detail").asString
+                            else -> null
+                        }
+                    } else if (errEl != null && errEl.isJsonPrimitive) {
+                        errEl.asString
+                    } else null
+                }
+                obj.has("detail") -> {
+                    val detailEl = obj.get("detail")
+                    if (detailEl != null && detailEl.isJsonPrimitive) {
+                        detailEl.asString
+                    } else if (detailEl != null && detailEl.isJsonArray && detailEl.asJsonArray.size() > 0) {
+                        val first = detailEl.asJsonArray.get(0)
+                        if (first.isJsonObject && first.asJsonObject.has("msg")) {
+                            first.asJsonObject.get("msg").asString
+                        } else null
+                    } else null
+                }
+                obj.has("message") && obj.get("message").isJsonPrimitive -> obj.get("message").asString
+                else -> null
+            }
+            extracted?.takeIf { it.isNotBlank() } ?: defaultMessage
+        } catch (_: Throwable) {
             if (raw.length < 120 && !raw.trim().startsWith("{")) raw else defaultMessage
         }
     }
@@ -143,6 +222,17 @@ object RiderRepository {
         _bookingDraft.value = _bookingDraft.value.copy(selectedCategoryCode = code)
     }
 
+    private fun haversineMeters(lat1: Double, lng1: Double, lat2: Double, lng2: Double): Double {
+        val earthRadiusM = 6_371_000.0
+        val dLat = Math.toRadians(lat2 - lat1)
+        val dLng = Math.toRadians(lng2 - lng1)
+        val a = sin(dLat / 2) * sin(dLat / 2) +
+            cos(Math.toRadians(lat1)) * cos(Math.toRadians(lat2)) *
+            sin(dLng / 2) * sin(dLng / 2)
+        val c = 2 * atan2(sqrt(a), sqrt((1.0 - a).coerceAtLeast(0.0)))
+        return earthRadiusM * c
+    }
+
     suspend fun syncLiveLocationAndVehicles(lat: Double, lng: Double) {
         if (!NativeLocationEvaluator.isValidCoordinate(lat, lng)) return
         val existingAddr = _bookingDraft.value.pickupAddress
@@ -156,38 +246,133 @@ object RiderRepository {
             null
         }
         updatePickupLocation(lat, lng, initialAddr)
-        try {
-            val geoRes = NetworkClient.apiService.reverseGeocode(ReverseGeocodeRequest(lat, lng))
-            if (geoRes.isSuccessful && geoRes.body() != null) {
-                updatePickupLocation(lat, lng, geoRes.body()!!.formattedAddress)
-            }
-        } catch (_: Exception) { }
 
-        try {
-            val vehRes = NetworkClient.apiService.getNearbyVehicles(lat, lng)
-            if (vehRes.isSuccessful && vehRes.body() != null) {
-                val availability = vehRes.body()!!
-                _pickupServiceability.value = availability
-                _nearbyVehicles.value = availability.vehicles
+        val shouldReverseGeocode = !lastGeocodedLat.isFinite() ||
+            !lastGeocodedLng.isFinite() ||
+            needsPlaceholderReplace ||
+            haversineMeters(lastGeocodedLat, lastGeocodedLng, lat, lng) >= 50.0
+
+        coroutineScope {
+            val geocodeJob = if (shouldReverseGeocode) {
+                async {
+                    try {
+                        val geoRes = NetworkClient.apiService.reverseGeocode(ReverseGeocodeRequest(lat, lng))
+                        if (geoRes.isSuccessful && geoRes.body() != null) {
+                            lastGeocodedLat = lat
+                            lastGeocodedLng = lng
+                            updatePickupLocation(lat, lng, geoRes.body()!!.formattedAddress)
+                        }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                    }
+                }
             } else {
-                _pickupServiceability.value = null
-                _nearbyVehicles.value = emptyList()
+                null
             }
-        } catch (_: Exception) { }
+
+            val vehiclesJob = async {
+                try {
+                    val vehRes = NetworkClient.apiService.getNearbyVehicles(lat, lng)
+                    if (vehRes.isSuccessful && vehRes.body() != null) {
+                        val availability = vehRes.body()!!
+                        _pickupServiceability.value = availability
+                        _nearbyVehicles.value = availability.vehicles
+                    } else {
+                        _pickupServiceability.value = null
+                        _nearbyVehicles.value = emptyList()
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                }
+            }
+
+            geocodeJob?.await()
+            vehiclesJob.await()
+        }
     }
 
-    suspend fun requestOtp(phone: String): Result<Boolean> {
-        return try {
-            val res = NetworkClient.apiService.sendOtp(OtpSendRequest(phone))
-            if (res.isSuccessful) {
-                Result.success(true)
-            } else {
-                val error = parseApiErrorMessage(
-                    res.errorBody()?.string(),
-                    "Unable to send verification code (HTTP ${res.code()}). Please try again."
+    suspend fun requestOtp(phone: String): Result<OtpResponse> {
+        return requestOtpInternal(phone) { request, idempotencyKey ->
+            NetworkClient.apiService.sendOtp(request, idempotencyKey)
+        }
+    }
+
+    internal suspend fun requestOtpInternal(
+        phone: String,
+        sender: suspend (OtpSendRequest, String) -> retrofit2.Response<OtpResponse>
+    ): Result<OtpResponse> {
+        val normalized = normalizeIndianPhone(phone)
+        if (normalized.filter { it.isDigit() }.length < 10) {
+            return Result.failure(IllegalArgumentException("Please enter a valid mobile number."))
+        }
+        pendingOtpPhone = normalized
+
+        val activeRemaining = getOtpCooldownRemainingSeconds(normalized)
+        if (activeRemaining > 0) {
+            return Result.success(
+                OtpResponse(
+                    message = "Verification code already sent. Please wait ${activeRemaining}s.",
+                    resendCooldownSeconds = activeRemaining,
+                    retryAfterSeconds = activeRemaining,
+                    cooldownActive = true
                 )
+            )
+        }
+
+        val idempotencyKey = otpIdempotencyKeys.getOrPut(normalized) { UUID.randomUUID().toString() }
+        lastOtpIdempotencyKey = idempotencyKey
+
+        return try {
+            val res = sender(OtpSendRequest(normalized), idempotencyKey)
+            if (res.isSuccessful) {
+                otpIdempotencyKeys.remove(normalized)
+                val body = res.body() ?: OtpResponse()
+                val cooldownSeconds = (body.resendCooldownSeconds ?: 60).coerceAtLeast(1)
+                otpCooldownEndElapsedMs[normalized] = monotonicClockMs() + cooldownSeconds * 1000L
+                Result.success(
+                    body.copy(
+                        resendCooldownSeconds = cooldownSeconds,
+                        retryAfterSeconds = cooldownSeconds,
+                        cooldownActive = false
+                    )
+                )
+            } else if (res.code() == 429) {
+                otpIdempotencyKeys.remove(normalized)
+                val rawErr = res.errorBody()?.string()
+                val headerRetry = res.headers()["Retry-After"]?.trim()?.toIntOrNull()
+                val bodyRetry = rawErr?.let {
+                    Regex("(\\d+)\\s*second").find(it)?.groupValues?.getOrNull(1)?.toIntOrNull()
+                }
+                val waitSeconds = (headerRetry ?: bodyRetry ?: 60).coerceAtLeast(1)
+                otpCooldownEndElapsedMs[normalized] = monotonicClockMs() + waitSeconds * 1000L
+                val msg = parseApiErrorMessage(
+                    rawErr,
+                    "Please wait ${waitSeconds}s before requesting another verification code."
+                )
+                Result.success(
+                    OtpResponse(
+                        message = msg,
+                        resendCooldownSeconds = waitSeconds,
+                        retryAfterSeconds = waitSeconds,
+                        cooldownActive = true
+                    )
+                )
+            } else {
+                if (res.code() in 400..499) {
+                    otpIdempotencyKeys.remove(normalized)
+                }
+                val fallbackMsg = if (res.code() == 503) {
+                    "Verification service is temporarily unavailable. Please try again shortly."
+                } else {
+                    "Unable to send verification code (HTTP ${res.code()}). Please try again."
+                }
+                val error = parseApiErrorMessage(res.errorBody()?.string(), fallbackMsg)
                 Result.failure(IllegalStateException(error))
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Result.failure(e)
         }
@@ -199,18 +384,20 @@ object RiderRepository {
         role: String = "customer"
     ): Result<TokenResponse?> {
         return try {
+            val normalized = normalizeIndianPhone(phone).ifBlank { phone.trim() }
             val request = OtpVerifyRequest(
-                phoneNumber = phone,
-                otpCode = otp,
+                phoneNumber = normalized,
+                otpCode = otp.trim(),
                 role = role
             )
 
             val response = NetworkClient.apiService.verifyOtp(request)
 
             if (!response.isSuccessful) {
-                val errorMessage = response.errorBody()?.string()
-                    ?: "OTP verification failed: HTTP ${response.code()}"
-
+                val errorMessage = parseApiErrorMessage(
+                    response.errorBody()?.string(),
+                    "OTP verification failed (HTTP ${response.code()}). Please try again."
+                )
                 return Result.failure(Exception(errorMessage))
             }
 
@@ -227,24 +414,51 @@ object RiderRepository {
                 )
             }
 
-            // Store access and refresh tokens in NetworkClient memory and prefs.
+            otpCooldownEndElapsedMs.remove(normalized)
+            otpIdempotencyKeys.remove(normalized)
+            pendingOtpPhone = ""
+
+            // Store access and refresh tokens in NetworkClient memory and encrypted prefs.
             NetworkClient.setAuthToken(token, authResponse.refreshToken?.trim())
             com.vaisentra.mobility.rider.fcm.RiderFcmManager.syncTokenIfAuthenticated(force = true)
 
             Result.success(authResponse)
-
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Result.failure(e)
         }
     }
 
-    suspend fun fetchCurrentUserMe(): UserMeResponse? {
+    sealed class UserMeFetchResult {
+        data class Success(val user: UserMeResponse) : UserMeFetchResult()
+        data class Unauthorized(val message: String) : UserMeFetchResult()
+        data class TransientError(val message: String, val httpCode: Int? = null) : UserMeFetchResult()
+    }
+
+    suspend fun fetchCurrentUserMeResult(): UserMeFetchResult {
         return try {
             val res = NetworkClient.apiService.getCurrentUserMe()
-            if (res.isSuccessful) res.body() else null
+            val body = res.body()
+            when {
+                res.isSuccessful && body != null -> UserMeFetchResult.Success(body)
+                res.code() == 401 || res.code() == 403 -> UserMeFetchResult.Unauthorized(
+                    parseApiErrorMessage(res.errorBody()?.string(), "Session expired. Please sign in again.")
+                )
+                else -> UserMeFetchResult.TransientError(
+                    parseApiErrorMessage(res.errorBody()?.string(), "Unable to verify session (HTTP ${res.code()})."),
+                    res.code()
+                )
+            }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
-            null
+            UserMeFetchResult.TransientError(e.message ?: "Network error while checking session.")
         }
+    }
+
+    suspend fun fetchCurrentUserMe(): UserMeResponse? {
+        return (fetchCurrentUserMeResult() as? UserMeFetchResult.Success)?.user
     }
     suspend fun cancelActiveRide(rideId: String, reason: String = "USER_CANCELLED"): Result<Boolean> {
         return try {
@@ -393,36 +607,94 @@ object RiderRepository {
         }
     }
 
-    suspend fun resolveDestinationCoordinates(query: String, fallbackLat: Double, fallbackLng: Double): MapSearchResult {
-        val cleanQuery = query.trim()
-        val directResults = searchMapboxPlaces(cleanQuery)
-        if (directResults.isNotEmpty()) {
-            return directResults.first()
+    suspend fun resolveDestinationCoordinatesStrict(
+        address: String,
+        proximityLat: Double? = null,
+        proximityLng: Double? = null
+    ): Result<MapSearchResult> {
+        val cleanQuery = address.trim()
+        if (cleanQuery.isBlank()) {
+            return Result.failure(IllegalArgumentException("Please enter a valid destination address."))
+        }
+        val hasValidProx = proximityLat != null && proximityLng != null &&
+            NativeLocationEvaluator.isValidCoordinate(proximityLat, proximityLng)
+        val validProxLat = if (hasValidProx) proximityLat else null
+        val validProxLng = if (hasValidProx) proximityLng else null
+        val sessionToken = UUID.randomUUID().toString()
+
+        val directResults = searchPlaces(
+            query = cleanQuery,
+            sessionToken = sessionToken,
+            proximityLat = validProxLat,
+            proximityLng = validProxLng
+        )
+        for (candidate in directResults) {
+            if (candidate.hasValidCoordinates) {
+                return Result.success(candidate)
+            }
+            if (candidate.mapboxId.isNotBlank()) {
+                val retrieved = retrievePlaceDetails(candidate.mapboxId, sessionToken)
+                if (retrieved != null && retrieved.hasValidCoordinates) {
+                    return Result.success(retrieved)
+                }
+            }
         }
 
         // Secondary Geocoding Provider (OpenStreetMap Nominatim for Indian Landmarks)
         return try {
             val encoded = java.net.URLEncoder.encode(cleanQuery, "UTF-8")
             val urlStr = "https://nominatim.openstreetmap.org/search?q=$encoded&format=json&limit=1&countrycodes=in"
-            val conn = java.net.URL(urlStr).openConnection() as java.net.HttpURLConnection
-            conn.setRequestProperty("User-Agent", "RiderGo-App/1.0")
-            conn.connectTimeout = 6000
-            conn.readTimeout = 6000
-            val text = conn.inputStream.bufferedReader().use { it.readText() }
-            val arr = org.json.JSONArray(text)
-            if (arr.length() > 0) {
-                val first = arr.getJSONObject(0)
-                MapSearchResult(
-                    name = cleanQuery,
-                    full_address = first.optString("display_name", cleanQuery),
-                    latitude = first.getDouble("lat"),
-                    longitude = first.getDouble("lon")
-                )
-            } else {
-                MapSearchResult(cleanQuery, cleanQuery, fallbackLat, fallbackLng)
+            val req = Request.Builder()
+                .url(urlStr)
+                .header("User-Agent", "RiderGo-App/1.0")
+                .build()
+            val bodyText = NetworkClient.newDirectClient(6, 6, false).newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@use ""
+                resp.body?.string().orEmpty()
             }
-        } catch (_: Exception) {
-            MapSearchResult(cleanQuery, cleanQuery, fallbackLat, fallbackLng)
+            if (bodyText.isNotBlank()) {
+                val arr = JsonParser.parseString(bodyText).asJsonArray
+                if (arr.size() > 0) {
+                    val first = arr.get(0).asJsonObject
+                    val lat = first.get("lat")?.asString?.toDoubleOrNull() ?: 0.0
+                    val lng = first.get("lon")?.asString?.toDoubleOrNull() ?: 0.0
+                    val displayName = first.get("display_name")?.asString ?: cleanQuery
+                    if (NativeLocationEvaluator.isValidCoordinate(lat, lng)) {
+                        return Result.success(
+                            MapSearchResult(
+                                name = cleanQuery,
+                                fullAddress = displayName,
+                                latitude = lat,
+                                longitude = lng,
+                                provider = "OSM_NOMINATIM_FALLBACK"
+                            )
+                        )
+                    }
+                }
+            }
+            Result.failure(IllegalStateException("Could not find coordinates for \"$cleanQuery\". Please select a suggested place."))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(IllegalStateException("Unable to resolve \"$cleanQuery\". Please check your connection or select a suggested place.", e))
+        }
+    }
+
+    suspend fun resolveDestinationCoordinates(query: String, fallbackLat: Double, fallbackLng: Double): MapSearchResult {
+        val cleanQuery = query.trim()
+        val hasValidFallback = NativeLocationEvaluator.isValidCoordinate(fallbackLat, fallbackLng)
+        return resolveDestinationCoordinatesStrict(
+            address = cleanQuery,
+            proximityLat = if (hasValidFallback) fallbackLat else null,
+            proximityLng = if (hasValidFallback) fallbackLng else null
+        ).getOrElse {
+            // Never fabricate pickup coordinates on geocoding failure (MAP-004)
+            MapSearchResult(
+                name = cleanQuery,
+                fullAddress = cleanQuery,
+                latitude = 0.0,
+                longitude = 0.0
+            )
         }
     }
 
@@ -581,10 +853,18 @@ object RiderRepository {
     private fun startActiveRideSyncLoop(rideId: String) {
         activeRideSyncJob?.cancel()
         activeRideSyncJob = scope.launch {
+            var lastPollElapsedMs = monotonicClockMs()
             while (_activeRide.value != null &&
                 _activeRide.value?.status !in listOf("COMPLETED", "CANCELLED", "EXPIRED")
             ) {
                 kotlinx.coroutines.delay(4000L)
+                val nowElapsed = monotonicClockMs()
+                if (RiderWebSocketClient.isRideTrackingConnected(rideId) &&
+                    (nowElapsed - lastPollElapsedMs) < 45_000L
+                ) {
+                    continue
+                }
+                lastPollElapsedMs = nowElapsed
                 try {
                     val res = NetworkClient.apiService.getActiveRide()
                     val updated = res.body()?.activeRide
@@ -601,6 +881,8 @@ object RiderRepository {
                         _activeRide.value = null
                         RiderWebSocketClient.disconnect()
                     }
+                } catch (e: CancellationException) {
+                    throw e
                 } catch (_: Exception) {
                 }
             }
@@ -818,83 +1100,192 @@ object RiderRepository {
         )
     )
 
-    private suspend fun resolveMapboxPublicToken(): String {
+    suspend fun ensureMapboxTokenReady(): String {
         val localToken = NetworkClient.mapboxPublicToken.trim()
-        if (localToken.isNotBlank()) return localToken
-        return try {
-            val res = NetworkClient.apiService.getMapboxConfig()
-            val serverToken = (res.body()?.get("mapbox_public_token") as? String)?.trim().orEmpty()
-            if (serverToken.isNotBlank()) {
-                NetworkClient.mapboxPublicToken = serverToken
+        val resolved = if (localToken.isNotBlank()) {
+            localToken
+        } else {
+            try {
+                val res = NetworkClient.apiService.getMapboxConfig()
+                (res.body()?.get("mapbox_public_token") as? String)?.trim().orEmpty()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                ""
             }
-            serverToken
-        } catch (_: Exception) {
-            ""
         }
+        if (resolved.isNotBlank()) {
+            NetworkClient.mapboxPublicToken = resolved
+            _mapboxPublicToken.value = resolved
+            try {
+                withContext(Dispatchers.Main) {
+                    com.mapbox.common.MapboxOptions.accessToken = resolved
+                }
+            } catch (_: Throwable) {
+            }
+        }
+        return resolved
     }
 
+    private suspend fun resolveMapboxPublicToken(): String = ensureMapboxTokenReady()
+
     // --- Mapbox Live Places & Routing ---
-    suspend fun searchMapboxPlaces(query: String): List<MapSearchResult> {
-        val draft = _bookingDraft.value
+    suspend fun suggestPlaces(
+        query: String,
+        sessionToken: String? = null,
+        proximityLat: Double? = null,
+        proximityLng: Double? = null,
+        placeType: String? = null
+    ): List<MapSearchResult> {
         val cleanQuery = query.trim()
         if (cleanQuery.length < 2) return emptyList()
-        val hasPickupFix = NativeLocationEvaluator.isValidCoordinate(draft.pickupLat, draft.pickupLng)
+        val draft = _bookingDraft.value
+        val validProxLat = proximityLat?.takeIf {
+            proximityLng != null && NativeLocationEvaluator.isValidCoordinate(it, proximityLng)
+        } ?: draft.pickupLat.takeIf { NativeLocationEvaluator.isValidCoordinate(it, draft.pickupLng) }
+        val validProxLng = proximityLng?.takeIf { validProxLat != null }
+            ?: draft.pickupLng.takeIf { validProxLat != null }
 
-        // 1. Pehle FastAPI backend ko current GPS proximity (if acquired) ke saath try karein
         try {
-            val response = NetworkClient.apiService.searchPlacesMapbox(
-                MapSearchRequest(
+            val response = NetworkClient.apiService.suggestPlacesMapbox(
+                MapSuggestRequest(
                     query = cleanQuery,
-                    proximity_lat = if (hasPickupFix) draft.pickupLat else null,
-                    proximity_lng = if (hasPickupFix) draft.pickupLng else null
+                    session_token = sessionToken,
+                    proximity_lat = validProxLat,
+                    proximity_lng = validProxLng,
+                    place_type = placeType
                 )
             )
             if (response.isSuccessful && response.body() != null && response.body()!!.results.isNotEmpty()) {
                 return response.body()!!.results
             }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+        }
+
+        return searchPlaces(
+            query = cleanQuery,
+            sessionToken = sessionToken,
+            proximityLat = validProxLat,
+            proximityLng = validProxLng,
+            placeType = placeType
+        )
+    }
+
+    suspend fun retrievePlaceDetails(
+        mapboxId: String,
+        sessionToken: String? = null
+    ): MapSearchResult? {
+        val cleanId = mapboxId.trim()
+        if (cleanId.isBlank()) return null
+        return try {
+            val response = NetworkClient.apiService.retrievePlaceMapbox(
+                MapRetrieveRequest(mapbox_id = cleanId, session_token = sessionToken)
+            )
+            val body = response.body()
+            if (response.isSuccessful && body != null && body.hasValidCoordinates) {
+                body
+            } else {
+                null
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    suspend fun searchPlaces(
+        query: String,
+        sessionToken: String? = null,
+        proximityLat: Double? = null,
+        proximityLng: Double? = null,
+        placeType: String? = null
+    ): List<MapSearchResult> {
+        val draft = _bookingDraft.value
+        val cleanQuery = query.trim()
+        if (cleanQuery.length < 2) return emptyList()
+        val validProxLat = proximityLat?.takeIf {
+            proximityLng != null && NativeLocationEvaluator.isValidCoordinate(it, proximityLng)
+        } ?: draft.pickupLat.takeIf { NativeLocationEvaluator.isValidCoordinate(it, draft.pickupLng) }
+        val validProxLng = proximityLng?.takeIf { validProxLat != null }
+            ?: draft.pickupLng.takeIf { validProxLat != null }
+        val hasPickupFix = validProxLat != null && validProxLng != null
+
+        // 1. Query FastAPI backend (blends Verified Places DB + Mapbox Search Box / Geocoding v5)
+        try {
+            val response = NetworkClient.apiService.searchPlacesMapbox(
+                MapSearchRequest(
+                    query = cleanQuery,
+                    proximity_lat = validProxLat,
+                    proximity_lng = validProxLng,
+                    session_token = sessionToken,
+                    place_type = placeType
+                )
+            )
+            if (response.isSuccessful && response.body() != null && response.body()!!.results.isNotEmpty()) {
+                return response.body()!!.results
+            }
+        } catch (e: CancellationException) {
+            throw e
         } catch (_: Exception) {
         }
 
         // 2. Fallback: Direct Mapbox Geocoding API using configured client/backend public token
         return try {
-            val token = resolveMapboxPublicToken()
+            val token = ensureMapboxTokenReady()
             if (token.isBlank()) return emptyList()
             val encoded = java.net.URLEncoder.encode(cleanQuery, "UTF-8")
-            val proximityParam = if (hasPickupFix) "&proximity=${draft.pickupLng},${draft.pickupLat}" else ""
+            val proximityParam = if (hasPickupFix) "&proximity=$validProxLng,$validProxLat" else ""
             val urlStr = "https://api.mapbox.com/geocoding/v5/mapbox.places/$encoded.json" +
-                    "?access_token=$token" +
-                    proximityParam +
-                    "&autocomplete=true" +
-                    "&limit=8"
+                "?access_token=$token" +
+                proximityParam +
+                "&autocomplete=true" +
+                "&country=in" +
+                "&limit=8"
 
-            val conn = java.net.URL(urlStr).openConnection() as java.net.HttpURLConnection
-            conn.connectTimeout = 8000
-            conn.readTimeout = 8000
-            val jsonText = conn.inputStream.bufferedReader().use { it.readText() }
-            val root = org.json.JSONObject(jsonText)
-            val features = root.optJSONArray("features") ?: return emptyList()
+            val req = Request.Builder().url(urlStr).build()
+            val jsonText = NetworkClient.newDirectClient(8, 8, false).newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@use ""
+                resp.body?.string().orEmpty()
+            }
+            if (jsonText.isBlank()) return emptyList()
+            val root = JsonParser.parseString(jsonText).asJsonObject
+            val features = root.getAsJsonArray("features") ?: return emptyList()
 
             val list = mutableListOf<MapSearchResult>()
-            for (i in 0 until features.length()) {
-                val feat = features.getJSONObject(i)
-                val center = feat.getJSONArray("center")
-                val lng = center.getDouble(0)
-                val lat = center.getDouble(1)
-                val name = feat.optString("text", cleanQuery)
-                val fullAddr = feat.optString("place_name", name)
+            for (i in 0 until features.size()) {
+                val feat = features.get(i).asJsonObject
+                val center = feat.getAsJsonArray("center") ?: continue
+                if (center.size() < 2) continue
+                val lng = center.get(0).asDouble
+                val lat = center.get(1).asDouble
+                val featId = feat.get("id")?.asString ?: ""
+                val name = feat.get("text")?.asString ?: cleanQuery
+                val fullAddr = feat.get("place_name")?.asString ?: name
                 list.add(
                     MapSearchResult(
+                        id = featId,
+                        mapboxId = featId,
                         name = name,
-                        full_address = fullAddr,
+                        fullAddress = fullAddr,
                         latitude = lat,
-                        longitude = lng
+                        longitude = lng,
+                        provider = "MAPBOX_GEOCODING_DIRECT"
                     )
                 )
             }
             list
+        } catch (e: CancellationException) {
+            throw e
         } catch (_: Exception) {
             emptyList()
         }
+    }
+
+    suspend fun searchMapboxPlaces(query: String): List<MapSearchResult> {
+        return searchPlaces(query = query, sessionToken = UUID.randomUUID().toString())
     }
 
     suspend fun getMapboxRoutePreview(
@@ -1310,7 +1701,7 @@ object RiderRepository {
                 NetworkClient.apiService.toggleBiometric(mapOf("enabled" to true))
                 Result.success(true)
             } else {
-                val err = res.errorBody()?.string() ?: "HTTP ${res.code()}"
+                val err = parseApiErrorMessage(res.errorBody()?.string(), "Passkey registration failed (HTTP ${res.code()})")
                 Result.failure(Exception(err))
             }
         } catch (e: Exception) {
@@ -1404,8 +1795,14 @@ object RiderRepository {
 
     suspend fun redeemGiftCard(code: String): Result<Boolean> {
         return try {
-            val res = NetworkClient.apiService.redeemGiftCard(mapOf("code" to code))
-            Result.success(res.isSuccessful)
+            val res = NetworkClient.apiService.redeemGiftCard(GiftCardRedeemRequest(code = code))
+            if (res.isSuccessful) {
+                fetchWalletBalance()
+                fetchMyGiftCards()
+                Result.success(true)
+            } else {
+                Result.failure(Exception(parseApiErrorMessage(res.errorBody()?.string(), "Gift card redemption failed")))
+            }
         } catch (e: Exception) {
             Result.failure(e)
         }
@@ -1425,7 +1822,7 @@ object RiderRepository {
             if (res.isSuccessful) {
                 Result.success(true)
             } else {
-                val errBody = res.errorBody()?.string() ?: "Profile save failed: HTTP ${res.code()}"
+                val errBody = parseApiErrorMessage(res.errorBody()?.string(), "Profile save failed (HTTP ${res.code()})")
                 Result.failure(Exception(errBody))
             }
         } catch (e: Exception) {
@@ -1531,8 +1928,15 @@ object RiderRepository {
                 val uid = res.body()?.get("user_id")?.toString().orEmpty()
                 Result.success(uid)
             } else {
-                Result.failure(Exception(parseApiErrorMessage(res.errorBody()?.string(), "Recovery request failed")))
+                val fallback = if (res.code() == 503) {
+                    "Password recovery service is temporarily unavailable. Please try again later."
+                } else {
+                    "Recovery request failed (HTTP ${res.code()})"
+                }
+                Result.failure(Exception(parseApiErrorMessage(res.errorBody()?.string(), fallback)))
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Result.failure(e)
         }
@@ -1550,8 +1954,15 @@ object RiderRepository {
             if (res.isSuccessful) {
                 Result.success(true)
             } else {
-                Result.failure(Exception(parseApiErrorMessage(res.errorBody()?.string(), "Password reset failed")))
+                val fallback = if (res.code() == 503) {
+                    "Password reset service is temporarily unavailable. Please try again later."
+                } else {
+                    "Password reset failed (HTTP ${res.code()})"
+                }
+                Result.failure(Exception(parseApiErrorMessage(res.errorBody()?.string(), fallback)))
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Result.failure(e)
         }
@@ -1570,9 +1981,11 @@ object RiderRepository {
             if (res.isSuccessful) {
                 Result.success(true)
             } else {
-                val errBody = res.errorBody()?.string() ?: "HTTP ${res.code()}"
+                val errBody = parseApiErrorMessage(res.errorBody()?.string(), "Password update failed (HTTP ${res.code()})")
                 Result.failure(Exception(errBody))
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Result.failure(e)
         }

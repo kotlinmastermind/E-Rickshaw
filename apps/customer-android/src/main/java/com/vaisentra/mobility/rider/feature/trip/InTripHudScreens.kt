@@ -5,7 +5,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -17,20 +17,49 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.mapbox.geojson.Point
 import com.vaisentra.mobility.rider.components.*
+import com.vaisentra.mobility.rider.data.MapSearchResult
+import com.vaisentra.mobility.rider.data.NativeLocationEvaluator
 import com.vaisentra.mobility.rider.data.RiderRepository
+import com.vaisentra.mobility.rider.feature.booking.BookingLocationBridge
+import com.vaisentra.mobility.rider.feature.booking.stableResultKey
 import com.vaisentra.mobility.rider.theme.*
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.util.Locale
+import java.util.UUID
+import kotlin.math.atan2
+import kotlin.math.cos
+import kotlin.math.roundToInt
+import kotlin.math.sin
+import kotlin.math.sqrt
+
+private fun haversineKm(lat1: Double, lng1: Double, lat2: Double, lng2: Double): Double {
+    val r = 6371.0
+    val dLat = Math.toRadians(lat2 - lat1)
+    val dLng = Math.toRadians(lng2 - lng1)
+    val a = sin(dLat / 2) * sin(dLat / 2) +
+        cos(Math.toRadians(lat1)) * cos(Math.toRadians(lat2)) *
+        sin(dLng / 2) * sin(dLng / 2)
+    val c = 2 * atan2(sqrt(a), sqrt(1 - a))
+    return r * c
+}
 
 // Screen 23: Dispatch Radar & Pilot Matching
 @Composable
 fun DispatchRadarScreen(onNavigate: (String) -> Unit) {
+    val scope = rememberCoroutineScope()
     val activeRide by RiderRepository.activeRide.collectAsState()
     var searchTimer by remember { mutableIntStateOf(30) }
     var noPilotsAvailable by remember { mutableStateOf(false) }
+    var isCancelling by remember { mutableStateOf(false) }
 
     LaunchedEffect(activeRide?.status) {
         val s = activeRide?.status
@@ -39,7 +68,8 @@ fun DispatchRadarScreen(onNavigate: (String) -> Unit) {
         }
     }
 
-    LaunchedEffect(Unit) {
+    LaunchedEffect(searchTimer, noPilotsAvailable) {
+        if (noPilotsAvailable) return@LaunchedEffect
         while (searchTimer > 0 && activeRide?.status !in listOf("ASSIGNED", "ARRIVED", "IN_PROGRESS")) {
             delay(1000L)
             searchTimer--
@@ -47,7 +77,7 @@ fun DispatchRadarScreen(onNavigate: (String) -> Unit) {
                 RiderRepository.fetchActiveRide()
             }
         }
-        if (activeRide?.status !in listOf("ASSIGNED", "ARRIVED", "IN_PROGRESS")) {
+        if (activeRide?.status !in listOf("ASSIGNED", "ARRIVED", "IN_PROGRESS") && searchTimer <= 0) {
             noPilotsAvailable = true
         }
     }
@@ -56,6 +86,7 @@ fun DispatchRadarScreen(onNavigate: (String) -> Unit) {
         modifier = Modifier
             .fillMaxSize()
             .background(CanvasBlack)
+            .verticalScroll(rememberScrollState())
             .padding(24.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.SpaceBetween
@@ -65,6 +96,8 @@ fun DispatchRadarScreen(onNavigate: (String) -> Unit) {
             subtitle = if (noPilotsAvailable) "Search timed out" else "Cascading H3 matching within 1.5 km",
             onBack = { onNavigate("map_home") }
         )
+
+        Spacer(modifier = Modifier.height(20.dp))
 
         if (noPilotsAvailable) {
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
@@ -85,10 +118,12 @@ fun DispatchRadarScreen(onNavigate: (String) -> Unit) {
                     text = "All nearby electric rickshaw pilots are currently busy or offline. Please retry in a moment.",
                     color = TextMuted,
                     fontSize = 13.sp,
-                    textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                    textAlign = TextAlign.Center,
                     modifier = Modifier.padding(horizontal = 16.dp)
                 )
             }
+
+            Spacer(modifier = Modifier.height(24.dp))
 
             Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 NeoButton(
@@ -98,55 +133,75 @@ fun DispatchRadarScreen(onNavigate: (String) -> Unit) {
                         searchTimer = 30
                         val rideId = activeRide?.id
                         if (!rideId.isNullOrBlank()) {
-                            kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
+                            scope.launch(Dispatchers.IO) {
                                 RiderRepository.fetchActiveRide()
                             }
                         }
                     },
-                    backgroundColor = SapphirePrimary,
-                    modifier = Modifier.fillMaxWidth()
+                    backgroundColor = SapphirePrimary
                 )
                 NeoButton(
-                    text = "Cancel Request",
+                    text = if (isCancelling) "Cancelling..." else "Cancel Request",
+                    enabled = !isCancelling,
                     onClick = {
-                        val rideId = activeRide?.id ?: ""
-                        if (rideId.isNotBlank()) {
-                            kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
-                                RiderRepository.cancelActiveRide(rideId)
-                            }
+                        val rideId = activeRide?.id.orEmpty()
+                        if (rideId.isBlank()) {
+                            onNavigate("map_home")
+                            return@NeoButton
                         }
-                        onNavigate("map_home")
+                        isCancelling = true
+                        scope.launch {
+                            withContext(Dispatchers.IO) { RiderRepository.cancelActiveRide(rideId) }
+                            isCancelling = false
+                            onNavigate("map_home")
+                        }
                     },
-                    backgroundColor = SurfaceDark,
-                    modifier = Modifier.fillMaxWidth()
+                    backgroundColor = SurfaceDark
                 )
             }
         } else {
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 Box(
                     modifier = Modifier
-                        .size(160.dp)
+                        .size(150.dp)
                         .clip(CircleShape)
                         .background(SapphireGlow)
                         .border(2.dp, BorderFocus, CircleShape),
                     contentAlignment = Alignment.Center
                 ) {
-                    Text(text = "📡", fontSize = 64.sp)
+                    Text(text = "📡", fontSize = 60.sp)
                 }
                 Spacer(modifier = Modifier.height(24.dp))
                 Text(text = "Contacting Nearby Pilots...", color = TextWhite, fontSize = 20.sp, fontWeight = FontWeight.Bold)
                 Spacer(modifier = Modifier.height(8.dp))
-                Text(text = "Scoring best rating, EV battery level, and shortest ETA. ($searchTimer s)", color = TextMuted, fontSize = 13.sp)
+                Text(
+                    text = "Scoring best rating, EV battery level, and shortest ETA. (${searchTimer}s)",
+                    color = TextMuted,
+                    fontSize = 13.sp,
+                    textAlign = TextAlign.Center
+                )
             }
+
+            Spacer(modifier = Modifier.height(24.dp))
 
             NeoCard {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text(text = activeRide?.vehicleModel ?: "Electric Rickshaw", color = TextWhite, fontSize = 14.sp, fontWeight = FontWeight.Bold)
-                    val fareDisplay = if (activeRide?.totalFareCents != null) "₹${activeRide!!.totalFareCents!! / 100} LOCKED" else "PRICE LOCKED"
+                    Text(
+                        text = activeRide?.vehicleModel ?: "Electric Rickshaw",
+                        color = TextWhite,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.weight(1f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    val fareDisplay = if (activeRide?.totalFareCents != null) {
+                        "₹${activeRide!!.totalFareCents!! / 100} LOCKED"
+                    } else "PRICE LOCKED"
                     NeoBadge(text = fareDisplay, backgroundColor = EmeraldGlow, textColor = EmeraldGreen)
                 }
             }
@@ -154,21 +209,24 @@ fun DispatchRadarScreen(onNavigate: (String) -> Unit) {
     }
 }
 
-// Screen 24: Pilot Assigned & ETA Tracker
+// Screen 24: Pilot Assigned & Live Map ETA Tracker
 @Composable
 fun PilotAssignedScreen(onNavigate: (String) -> Unit) {
+    val scope = rememberCoroutineScope()
     val activeRide by RiderRepository.activeRide.collectAsState()
+    val bookingDraft by RiderRepository.bookingDraft.collectAsState()
+    var isCancelling by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
         RiderRepository.fetchActiveRide()
     }
 
-    // Agar koi active ride nahi hai database me toh Empty State dikhayein
     if (activeRide == null) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
                 .background(CanvasBlack)
+                .verticalScroll(rememberScrollState())
                 .padding(24.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.SpaceBetween
@@ -190,13 +248,13 @@ fun PilotAssignedScreen(onNavigate: (String) -> Unit) {
                     Text(text = "🛺", fontSize = 48.sp)
                 }
                 Spacer(modifier = Modifier.height(20.dp))
-                Text(text = "No Driver Available", color = TextWhite, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+                Text(text = "No Active Ride", color = TextWhite, fontSize = 20.sp, fontWeight = FontWeight.Bold)
                 Spacer(modifier = Modifier.height(8.dp))
                 Text(
                     text = "You do not have any ongoing ride or active pilot assignment right now.",
                     color = TextMuted,
                     fontSize = 13.sp,
-                    textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                    textAlign = TextAlign.Center,
                     modifier = Modifier.padding(horizontal = 24.dp)
                 )
             }
@@ -204,8 +262,7 @@ fun PilotAssignedScreen(onNavigate: (String) -> Unit) {
             NeoButton(
                 text = "Explore & Book a Ride →",
                 onClick = { onNavigate("map_home") },
-                backgroundColor = SapphirePrimary,
-                modifier = Modifier.fillMaxWidth()
+                backgroundColor = SapphirePrimary
             )
         }
         return
@@ -224,41 +281,115 @@ fun PilotAssignedScreen(onNavigate: (String) -> Unit) {
         "Searching for nearby available drivers..."
     }
     val vehicleModel = if (isDriverAssigned) {
-        activeRide?.vehicleModel?.takeIf { it.isNotBlank() } ?: "Vehicle details unavailable"
+        activeRide?.vehicleModel?.takeIf { it.isNotBlank() } ?: "Electric Vehicle"
     } else "Awaiting Driver Acceptance"
     val vehiclePlate = if (isDriverAssigned) {
-        activeRide?.vehiclePlate?.takeIf { it.isNotBlank() }
-            ?: "Plate not available"
+        activeRide?.vehiclePlate?.takeIf { it.isNotBlank() } ?: "VERIFIED EV"
     } else "PENDING"
-    val headerSubtitle = if (isDriverAssigned) "Driver assigned" else "Dispatch Matching in Progress"
+
+    val pickupLat = activeRide?.pickupLatitude ?: bookingDraft.pickupLat
+    val pickupLng = activeRide?.pickupLongitude ?: bookingDraft.pickupLng
+    val driverLat = activeRide?.driverLat
+    val driverLng = activeRide?.driverLng
+    val hasDriverCoords = driverLat != null && driverLng != null &&
+        NativeLocationEvaluator.isValidCoordinate(driverLat, driverLng)
+    val etaText = if (hasDriverCoords && NativeLocationEvaluator.isValidCoordinate(pickupLat, pickupLng)) {
+        val distKm = haversineKm(driverLat!!, driverLng!!, pickupLat, pickupLng)
+        val mins = ((distKm / 20.0) * 60.0).roundToInt().coerceAtLeast(1)
+        "$mins min (${String.format(Locale.US, "%.1f", distKm)} km away)"
+    } else if (isDriverAssigned) {
+        "En-route to pickup"
+    } else {
+        "Dispatch matching..."
+    }
 
     Column(
         modifier = Modifier
             .fillMaxSize()
             .background(CanvasBlack)
-            .padding(16.dp)
+            .imePadding()
             .verticalScroll(rememberScrollState())
+            .padding(16.dp)
     ) {
-        NeoHeader(title = if (isDriverAssigned) "Pilot En-Route" else "Trip Matching", subtitle = headerSubtitle, onBack = { onNavigate("map_home") })
-        Spacer(modifier = Modifier.height(16.dp))
+        NeoHeader(
+            title = if (isDriverAssigned) "Pilot En-Route" else "Trip Matching",
+            subtitle = etaText,
+            onBack = { onNavigate("map_home") }
+        )
+        Spacer(modifier = Modifier.height(10.dp))
+
+        // Live Driver & Pickup Map Card (MAP-007)
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(220.dp)
+                .clip(RoundedCornerShape(20.dp))
+                .border(1.dp, BorderSubtle, RoundedCornerShape(20.dp))
+        ) {
+            MapboxLiveView(
+                modifier = Modifier.fillMaxSize(),
+                pickupLat = pickupLat,
+                pickupLng = pickupLng,
+                dropLat = if (hasDriverCoords) 0.0 else bookingDraft.destinationLat,
+                dropLng = if (hasDriverCoords) 0.0 else bookingDraft.destinationLng,
+                showRoute = !hasDriverCoords,
+                pickupLabel = activeRide?.pickupAddress ?: bookingDraft.pickupAddress,
+                dropLabel = activeRide?.destinationAddress ?: bookingDraft.destinationAddress,
+                driverLat = driverLat,
+                driverLng = driverLng,
+                driverLabel = driverDisplayName
+            )
+            NeoBadge(
+                text = etaText.uppercase(Locale.US),
+                backgroundColor = SurfaceElevated.copy(alpha = 0.92f),
+                textColor = ElectricCyan,
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .padding(10.dp)
+            )
+        }
+
+        Spacer(modifier = Modifier.height(14.dp))
 
         // Chauffeur Identity Card
         NeoCard(borderColor = if (isDriverAssigned) BorderFocus else BorderSubtle) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
                 Box(
                     modifier = Modifier
-                        .size(60.dp)
+                        .size(56.dp)
                         .clip(CircleShape)
                         .background(if (isDriverAssigned) SapphireGlow else SurfaceDark),
                     contentAlignment = Alignment.Center
                 ) {
-                    Text(text = if (isDriverAssigned) "👨‍✈️" else "⏳", fontSize = 32.sp)
+                    Text(text = if (isDriverAssigned) "👨‍✈️" else "⏳", fontSize = 28.sp)
                 }
-                Spacer(modifier = Modifier.width(14.dp))
                 Column(modifier = Modifier.weight(1f)) {
-                    Text(text = driverDisplayName, color = TextWhite, fontSize = 16.sp, fontWeight = FontWeight.Bold)
-                    Text(text = driverSubtitle, color = if (isDriverAssigned) AmberGold else TextMuted, fontSize = 12.sp)
-                    Text(text = vehicleModel, color = TextMuted, fontSize = 12.sp)
+                    Text(
+                        text = driverDisplayName,
+                        color = TextWhite,
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = driverSubtitle,
+                        color = if (isDriverAssigned) AmberGold else TextMuted,
+                        fontSize = 12.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = vehicleModel,
+                        color = TextMuted,
+                        fontSize = 12.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
                 NeoBadge(
                     text = vehiclePlate,
@@ -268,7 +399,7 @@ fun PilotAssignedScreen(onNavigate: (String) -> Unit) {
             }
         }
 
-        Spacer(modifier = Modifier.height(16.dp))
+        Spacer(modifier = Modifier.height(14.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             NeoButton(
                 text = "Chat Pilot",
@@ -278,7 +409,7 @@ fun PilotAssignedScreen(onNavigate: (String) -> Unit) {
                 icon = "💬"
             )
             NeoButton(
-                text = "Vehicle RC & PUC",
+                text = "Vehicle RC",
                 onClick = { onNavigate("driver_rc") },
                 modifier = Modifier.weight(1f),
                 backgroundColor = SurfaceElevated,
@@ -287,7 +418,7 @@ fun PilotAssignedScreen(onNavigate: (String) -> Unit) {
         }
 
         if (!activeRide?.otpCode.isNullOrBlank()) {
-            Spacer(modifier = Modifier.height(16.dp))
+            Spacer(modifier = Modifier.height(14.dp))
             NeoCard {
                 Text(text = "Boarding Security OTP", color = TextMuted, fontSize = 12.sp)
                 Spacer(modifier = Modifier.height(6.dp))
@@ -297,19 +428,28 @@ fun PilotAssignedScreen(onNavigate: (String) -> Unit) {
             }
         }
 
-        Spacer(modifier = Modifier.height(20.dp))
+        Spacer(modifier = Modifier.height(18.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             NeoButton(
-                text = "Cancel Ride",
+                text = if (isCancelling) "Cancelling..." else "Cancel Ride",
+                enabled = !isCancelling,
                 onClick = {
-                    val rideId = activeRide?.id ?: ""
-                    if (rideId.isNotBlank()) {
-                        kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
-                            RiderRepository.cancelActiveRide(rideId)
+                    val rideId = activeRide?.id.orEmpty()
+                    if (rideId.isBlank()) {
+                        onNavigate("map_home")
+                        return@NeoButton
+                    }
+                    isCancelling = true
+                    scope.launch {
+                        val res = withContext(Dispatchers.IO) { RiderRepository.cancelActiveRide(rideId) }
+                        isCancelling = false
+                        if (res.isSuccess) {
+                            DialogController.showToast("Ride cancelled.")
+                            onNavigate("map_home")
+                        } else {
+                            DialogController.showToast("Could not cancel ride: ${res.exceptionOrNull()?.message ?: "Retry"}")
                         }
                     }
-                    DialogController.showToast("Ride cancelled in Supabase.")
-                    onNavigate("map_home")
                 },
                 modifier = Modifier.weight(1f),
                 backgroundColor = CrimsonRed
@@ -335,10 +475,10 @@ fun VehicleRcDocumentScreen(onNavigate: (String) -> Unit) {
 
     LaunchedEffect(rideId) {
         if (!rideId.isNullOrBlank()) {
-            kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
-                val res = RiderRepository.getVehicleCredentials(rideId)
-                res.getOrNull()?.let { vehicleData = it }
+            val res = withContext(Dispatchers.IO) {
+                RiderRepository.getVehicleCredentials(rideId)
             }
+            res.getOrNull()?.let { vehicleData = it }
         }
     }
 
@@ -346,8 +486,8 @@ fun VehicleRcDocumentScreen(onNavigate: (String) -> Unit) {
         modifier = Modifier
             .fillMaxSize()
             .background(CanvasBlack)
-            .padding(16.dp)
             .verticalScroll(rememberScrollState())
+            .padding(16.dp)
     ) {
         NeoHeader(title = "Government RC & Fitness", subtitle = "Transport Dept Verification", onBack = { onNavigate("pilot_assigned") })
         Spacer(modifier = Modifier.height(16.dp))
@@ -375,10 +515,18 @@ fun VehicleRcDocumentScreen(onNavigate: (String) -> Unit) {
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(vertical = 4.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text(text = k, color = TextMuted, fontSize = 12.sp)
-                        Text(text = v, color = TextWhite, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                        Text(text = k, color = TextMuted, fontSize = 12.sp, modifier = Modifier.weight(1f))
+                        Text(
+                            text = v,
+                            color = TextWhite,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
                     }
                 }
             }
@@ -414,6 +562,7 @@ fun PilotArrivedScreen(onNavigate: (String) -> Unit) {
         modifier = Modifier
             .fillMaxSize()
             .background(CanvasBlack)
+            .verticalScroll(rememberScrollState())
             .padding(16.dp)
     ) {
         NeoHeader(title = "Pilot Arrived", subtitle = "Waiting at $pickup", onBack = { onNavigate("pilot_assigned") })
@@ -423,9 +572,9 @@ fun PilotArrivedScreen(onNavigate: (String) -> Unit) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(text = "🎯", fontSize = 32.sp)
                 Spacer(modifier = Modifier.width(12.dp))
-                Column {
+                Column(modifier = Modifier.weight(1f)) {
                     Text(text = "Vehicle Waiting Outside", color = EmeraldGreen, fontSize = 16.sp, fontWeight = FontWeight.Bold)
-                    Text(text = "Plate: $plate", color = TextWhite, fontSize = 13.sp)
+                    Text(text = "Plate: $plate", color = TextWhite, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
             Spacer(modifier = Modifier.height(16.dp))
@@ -439,9 +588,7 @@ fun PilotArrivedScreen(onNavigate: (String) -> Unit) {
         Spacer(modifier = Modifier.height(20.dp))
         NeoButton(
             text = "Share OTP with Pilot to Start Trip →",
-            onClick = {
-                onNavigate("boarding_otp")
-            },
+            onClick = { onNavigate("boarding_otp") },
             backgroundColor = EmeraldGreen
         )
     }
@@ -456,13 +603,31 @@ fun BoardingOtpScreen(onNavigate: (String) -> Unit) {
         modifier = Modifier
             .fillMaxSize()
             .background(CanvasBlack)
-            .padding(24.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.Center
+            .verticalScroll(rememberScrollState())
+            .padding(16.dp),
+        horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        Text(text = "🔒 Start Trip Security PIN (6-Digit OTP)", color = TextWhite, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+        NeoHeader(
+            title = "Boarding Security PIN",
+            subtitle = "Share 6-digit OTP to start trip",
+            onBack = { onNavigate("pilot_arrived") }
+        )
+        Spacer(modifier = Modifier.height(32.dp))
+        Text(
+            text = "🔒 Start Trip Security PIN",
+            color = TextWhite,
+            fontSize = 20.sp,
+            fontWeight = FontWeight.Bold,
+            textAlign = TextAlign.Center
+        )
         Spacer(modifier = Modifier.height(8.dp))
-        Text(text = "Tell this OTP to pilot to verify your identity and start trip meters:", color = TextMuted, fontSize = 13.sp)
+        Text(
+            text = "Tell this OTP to your pilot to verify your identity and start trip meters:",
+            color = TextMuted,
+            fontSize = 13.sp,
+            textAlign = TextAlign.Center,
+            modifier = Modifier.padding(horizontal = 16.dp)
+        )
         Spacer(modifier = Modifier.height(24.dp))
         OtpDisplayBox(otp = activeRide?.otpCode ?: "------")
         Spacer(modifier = Modifier.height(30.dp))
@@ -473,27 +638,117 @@ fun BoardingOtpScreen(onNavigate: (String) -> Unit) {
 // Screen 28: Live Telemetry & Speedometer HUD
 @Composable
 fun TelemetryHudScreen(onNavigate: (String) -> Unit) {
+    val scope = rememberCoroutineScope()
     val activeRide by RiderRepository.activeRide.collectAsState()
     val bookingDraft by RiderRepository.bookingDraft.collectAsState()
     val isAudioRecordingActive by RiderRepository.isAudioRecordingActive.collectAsState()
     var showChangeDestSheet by remember { mutableStateOf(false) }
     var isRouteDeviated by remember { mutableStateOf(false) }
-    var deviationMeters by remember { mutableStateOf(0) }
+    var deviationMeters by remember { mutableIntStateOf(0) }
+    var isRefreshing by remember { mutableStateOf(false) }
+    var liveRoutePoints by remember { mutableStateOf<List<Point>>(emptyList()) }
+
+    val pickupLat = activeRide?.pickupLatitude ?: bookingDraft.pickupLat
+    val pickupLng = activeRide?.pickupLongitude ?: bookingDraft.pickupLng
+    val destLat = bookingDraft.destinationLat
+    val destLng = bookingDraft.destinationLng
+    val driverLat = activeRide?.driverLat
+    val driverLng = activeRide?.driverLng
+
+    LaunchedEffect(pickupLat, pickupLng, destLat, destLng, bookingDraft.stops) {
+        if (NativeLocationEvaluator.isValidCoordinate(pickupLat, pickupLng) &&
+            NativeLocationEvaluator.isValidCoordinate(destLat, destLng)
+        ) {
+            liveRoutePoints = BookingLocationBridge.fetchRoadRoutePreview(
+                originLat = pickupLat,
+                originLng = pickupLng,
+                destLat = destLat,
+                destLng = destLng,
+                stops = bookingDraft.stops
+            )?.points.orEmpty()
+        }
+    }
+
+    val liveSpeed = activeRide?.speedKmh
+    val speedDisplay = liveSpeed?.roundToInt()?.toString() ?: "--"
+    val speedBadgeText = when {
+        liveSpeed == null -> "TELEMETRY SYNCING"
+        liveSpeed <= 35.0 -> "SPEED LIMIT: 35 KM/H (CONFORMANT ✓)"
+        else -> "ALERT: ${liveSpeed.roundToInt()} KM/H (> 35 KM/H)"
+    }
+    val speedBadgeColor = when {
+        liveSpeed == null -> TextMuted
+        liveSpeed <= 35.0 -> EmeraldGreen
+        else -> CrimsonRed
+    }
+
+    val remainingKm = remember(driverLat, driverLng, destLat, destLng) {
+        if (driverLat != null && driverLng != null &&
+            NativeLocationEvaluator.isValidCoordinate(driverLat, driverLng) &&
+            NativeLocationEvaluator.isValidCoordinate(destLat, destLng)
+        ) {
+            haversineKm(driverLat, driverLng, destLat, destLng)
+        } else null
+    }
+    val remainingText = remainingKm?.let { "${String.format(Locale.US, "%.1f", it)} km left" } ?: "--"
+    val etaMinutesText = remainingKm?.let { km ->
+        val effectiveKmh = (liveSpeed ?: 20.0).coerceAtLeast(12.0)
+        "${((km / effectiveKmh) * 60.0).roundToInt().coerceAtLeast(1)} mins"
+    } ?: "--"
+    val meterDisplay = activeRide?.fare?.takeIf { it > 0.0 }?.let {
+        "₹${String.format(Locale.US, "%.2f", it)}"
+    } ?: "--"
 
     Column(
         modifier = Modifier
             .fillMaxSize()
             .background(CanvasBlack)
-            .padding(16.dp)
+            .imePadding()
             .verticalScroll(rememberScrollState())
+            .padding(16.dp)
     ) {
         NeoHeader(
             title = "Trip In-Progress HUD",
             subtitle = "Active EV Corridor Telemetry",
+            onBack = { onNavigate("pilot_assigned") },
             actionIcon = "🚨",
             onAction = { DialogController.show(RiderPopupType.SOS_112) }
         )
-        Spacer(modifier = Modifier.height(14.dp))
+        Spacer(modifier = Modifier.height(10.dp))
+
+        // Embedded Live Trip Mapbox View (MAP-007)
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(210.dp)
+                .clip(RoundedCornerShape(20.dp))
+                .border(1.dp, BorderSubtle, RoundedCornerShape(20.dp))
+        ) {
+            MapboxLiveView(
+                modifier = Modifier.fillMaxSize(),
+                pickupLat = pickupLat,
+                pickupLng = pickupLng,
+                dropLat = destLat,
+                dropLng = destLng,
+                showRoute = true,
+                pickupLabel = activeRide?.pickupAddress ?: bookingDraft.pickupAddress,
+                dropLabel = activeRide?.destinationAddress ?: bookingDraft.destinationAddress.ifBlank { "Destination" },
+                routePoints = liveRoutePoints,
+                driverLat = driverLat,
+                driverLng = driverLng,
+                driverLabel = activeRide?.driverName ?: "Pilot"
+            )
+            NeoBadge(
+                text = if (etaMinutesText != "--") "ETA $etaMinutesText" else "LIVE CORRIDOR",
+                backgroundColor = SurfaceElevated.copy(alpha = 0.92f),
+                textColor = ElectricCyan,
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .padding(10.dp)
+            )
+        }
+
+        Spacer(modifier = Modifier.height(12.dp))
 
         if (isAudioRecordingActive) {
             Box(
@@ -506,30 +761,36 @@ fun TelemetryHudScreen(onNavigate: (String) -> Unit) {
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.weight(1f)
+                    ) {
                         Text(text = "🔴", fontSize = 12.sp)
                         Spacer(modifier = Modifier.width(8.dp))
                         Text(
                             text = "AUDIO SAFETY RECORDING ACTIVE",
                             color = CrimsonRed,
                             fontSize = 11.sp,
-                            fontWeight = FontWeight.Bold
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                     Text(
                         text = "DPDP Encrypted",
                         color = TextMuted,
-                        fontSize = 11.sp
+                        fontSize = 11.sp,
+                        maxLines = 1,
+                        softWrap = false
                     )
                 }
             }
             Spacer(modifier = Modifier.height(10.dp))
         }
 
-        // Live Route Deviation / Anomaly Alert Banner (Domain I)
         if (isRouteDeviated) {
             Box(
                 modifier = Modifier
@@ -539,9 +800,11 @@ fun TelemetryHudScreen(onNavigate: (String) -> Unit) {
                     .border(1.5.dp, CrimsonRed, RoundedCornerShape(16.dp))
                     .padding(14.dp)
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(text = "⚠️", fontSize = 24.sp)
-                    Spacer(modifier = Modifier.width(12.dp))
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(text = "⚠️", fontSize = 22.sp)
                     Column(modifier = Modifier.weight(1f)) {
                         Text(text = "ROUTE DEVIATION DETECTED", color = CrimsonRed, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                         Text(text = "+$deviationMeters m off planned corridor. Are you safe?", color = TextWhite, fontSize = 12.sp)
@@ -554,7 +817,7 @@ fun TelemetryHudScreen(onNavigate: (String) -> Unit) {
                                 .clickable { isRouteDeviated = false }
                                 .padding(horizontal = 10.dp, vertical = 6.dp)
                         ) {
-                            Text(text = "I'm Safe ✓", color = EmeraldGreen, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                            Text(text = "Safe ✓", color = EmeraldGreen, fontSize = 11.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
                         }
                         Box(
                             modifier = Modifier
@@ -563,7 +826,7 @@ fun TelemetryHudScreen(onNavigate: (String) -> Unit) {
                                 .clickable { DialogController.show(RiderPopupType.SOS_112) }
                                 .padding(horizontal = 10.dp, vertical = 6.dp)
                         ) {
-                            Text(text = "SOS", color = TextWhite, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                            Text(text = "SOS", color = TextWhite, fontSize = 11.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
                         }
                     }
                 }
@@ -578,19 +841,23 @@ fun TelemetryHudScreen(onNavigate: (String) -> Unit) {
                 .clip(RoundedCornerShape(24.dp))
                 .background(SurfaceCard)
                 .border(1.dp, BorderFocus, RoundedCornerShape(24.dp))
-                .padding(20.dp),
+                .padding(18.dp),
             contentAlignment = Alignment.Center
         ) {
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 Text(text = "CURRENT SPEED", color = TextMuted, fontSize = 11.sp, fontWeight = FontWeight.Bold)
                 Spacer(modifier = Modifier.height(4.dp))
                 Row(verticalAlignment = Alignment.Bottom) {
-                    Text(text = "28", color = ElectricCyan, fontSize = 52.sp, fontWeight = FontWeight.ExtraBold)
+                    Text(text = speedDisplay, color = ElectricCyan, fontSize = 48.sp, fontWeight = FontWeight.ExtraBold)
                     Spacer(modifier = Modifier.width(6.dp))
-                    Text(text = "km/h", color = TextDim, fontSize = 16.sp, modifier = Modifier.padding(bottom = 10.dp))
+                    Text(text = "km/h", color = TextDim, fontSize = 16.sp, modifier = Modifier.padding(bottom = 8.dp))
                 }
                 Spacer(modifier = Modifier.height(6.dp))
-                NeoBadge(text = "SPEED LIMIT: 35 KM/H (CONFORMANT ✓)", backgroundColor = EmeraldGlow, textColor = EmeraldGreen)
+                NeoBadge(
+                    text = speedBadgeText,
+                    backgroundColor = if (liveSpeed != null && liveSpeed > 35.0) CrimsonGlow else EmeraldGlow,
+                    textColor = speedBadgeColor
+                )
             }
         }
 
@@ -598,15 +865,25 @@ fun TelemetryHudScreen(onNavigate: (String) -> Unit) {
         NeoCard {
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(text = "Live Journey Metrics", color = TextWhite, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                Text(
+                    text = "Live Journey Metrics",
+                    color = TextWhite,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.weight(1f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
                 Text(
                     text = "Change Dest 🔄",
                     color = ElectricCyan,
                     fontSize = 12.sp,
                     fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    softWrap = false,
                     modifier = Modifier
                         .clip(RoundedCornerShape(8.dp))
                         .background(SapphireGlow)
@@ -615,18 +892,21 @@ fun TelemetryHudScreen(onNavigate: (String) -> Unit) {
                 )
             }
             Spacer(modifier = Modifier.height(10.dp))
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                Column {
-                    Text(text = "Distance Travelled", color = TextMuted, fontSize = 11.sp)
-                    Text(text = "2.1 / 3.96 km", color = TextWhite, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(text = "Distance", color = TextMuted, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(text = remainingText, color = TextWhite, fontSize = 14.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
-                Column {
-                    Text(text = "Time Remaining", color = TextMuted, fontSize = 11.sp)
-                    Text(text = "6 mins", color = TextWhite, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(text = "Remaining", color = TextMuted, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(text = etaMinutesText, color = TextWhite, fontSize = 14.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
-                Column {
-                    Text(text = "Trip Meter", color = TextMuted, fontSize = 11.sp)
-                    Text(text = "₹129.04", color = ElectricCyan, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                Column(modifier = Modifier.weight(1f), horizontalAlignment = Alignment.End) {
+                    Text(text = "Trip Meter", color = TextMuted, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(text = meterDisplay, color = ElectricCyan, fontSize = 14.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
                 }
             }
             Spacer(modifier = Modifier.height(10.dp))
@@ -636,11 +916,13 @@ fun TelemetryHudScreen(onNavigate: (String) -> Unit) {
             ) {
                 Text(text = "Destination: ", color = TextMuted, fontSize = 11.sp)
                 Text(
-                    text = bookingDraft.destinationAddress.ifBlank { "Connaught Place Gate 4" },
+                    text = activeRide?.destinationAddress ?: bookingDraft.destinationAddress.ifBlank { "Selected Destination" },
                     color = TextWhite,
                     fontSize = 12.sp,
                     fontWeight = FontWeight.SemiBold,
-                    maxLines = 1
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
                 )
             }
         }
@@ -648,14 +930,14 @@ fun TelemetryHudScreen(onNavigate: (String) -> Unit) {
         Spacer(modifier = Modifier.height(14.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             NeoButton(
-                text = "Share Live Trip",
+                text = "Share Trip",
                 onClick = { onNavigate("safety_share") },
                 modifier = Modifier.weight(1f),
                 backgroundColor = SurfaceElevated,
                 icon = "🔗"
             )
             NeoButton(
-                text = "Cabin Audio SOS",
+                text = "Audio SOS",
                 onClick = { DialogController.show(RiderPopupType.AUDIO_CONSENT) },
                 modifier = Modifier.weight(1f),
                 backgroundColor = SurfaceElevated,
@@ -666,13 +948,19 @@ fun TelemetryHudScreen(onNavigate: (String) -> Unit) {
         Spacer(modifier = Modifier.height(12.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             NeoButton(
-                text = "Simulate 500m Deviation",
+                text = "Report Detour",
                 onClick = {
+                    val rideId = activeRide?.id
+                    if (rideId.isNullOrBlank()) {
+                        DialogController.showToast("No active ride for anomaly report.")
+                        return@NeoButton
+                    }
                     isRouteDeviated = true
                     deviationMeters = 540
-                    val rideId = activeRide?.id ?: "ride-latest"
-                    kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
-                        RiderRepository.reportRouteAnomaly(rideId, 28.6350, 77.2250)
+                    val lat = driverLat ?: pickupLat
+                    val lng = driverLng ?: pickupLng
+                    scope.launch(Dispatchers.IO) {
+                        RiderRepository.reportRouteAnomaly(rideId, lat, lng)
                     }
                 },
                 modifier = Modifier.weight(1f),
@@ -691,18 +979,28 @@ fun TelemetryHudScreen(onNavigate: (String) -> Unit) {
         Spacer(modifier = Modifier.height(16.dp))
         val isTripDone = activeRide?.status == "COMPLETED"
         NeoButton(
-            text = if (isTripDone) "Trip Completed — View Receipt →" else "Refresh Live Trip Status 🔄",
+            text = when {
+                isRefreshing -> "Refreshing Status..."
+                isTripDone -> "Trip Completed — View Receipt →"
+                else -> "Refresh Live Trip Status 🔄"
+            },
+            enabled = !isRefreshing,
             onClick = {
                 if (isTripDone) {
                     onNavigate("ride_receipt")
                 } else {
-                    kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
-                        RiderRepository.fetchActiveRide()
-                    }
-                    if (activeRide?.status == "COMPLETED") {
-                        onNavigate("ride_receipt")
-                    } else {
-                        DialogController.showToast("Ride is currently in progress.")
+                    scope.launch {
+                        isRefreshing = true
+                        val res = withContext(Dispatchers.IO) { RiderRepository.fetchActiveRide() }
+                        isRefreshing = false
+                        val latest = res.getOrNull() ?: RiderRepository.activeRide.value
+                        if (latest?.status == "COMPLETED") {
+                            onNavigate("ride_receipt")
+                        } else if (res.isFailure) {
+                            DialogController.showToast("Could not refresh ride status.")
+                        } else {
+                            DialogController.showToast("Ride is currently in progress.")
+                        }
                     }
                 }
             },
@@ -710,35 +1008,56 @@ fun TelemetryHudScreen(onNavigate: (String) -> Unit) {
         )
     }
 
-    // Domain H: Dynamic Mid-Trip Destination Change Modal
     if (showChangeDestSheet) {
         MidTripDestinationChangeModal(
-            currentDest = bookingDraft.destinationAddress.ifBlank { "Current Destination" },
+            currentDest = activeRide?.destinationAddress ?: bookingDraft.destinationAddress.ifBlank { "Current Destination" },
+            currentFare = activeRide?.fare?.takeIf { it > 0.0 },
+            proximityLat = driverLat ?: pickupLat,
+            proximityLng = driverLng ?: pickupLng,
             onDismiss = { showChangeDestSheet = false },
-            onConfirmNewDestination = { newDest, resolvedResult, extraCostRupees ->
-                val rideId = activeRide?.id ?: "ride-latest"
-                kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
-                    val target = resolvedResult
-                        ?: RiderRepository.searchMapboxPlaces(newDest).firstOrNull()
-                    if (target == null || !com.vaisentra.mobility.rider.data.NativeLocationEvaluator.isValidCoordinate(target.latitude, target.longitude)) {
-                        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
-                            DialogController.showToast("Select a valid destination from search suggestions.")
+            onConfirmNewDestination = { newDest, resolvedResult ->
+                val rideId = activeRide?.id
+                if (rideId.isNullOrBlank()) {
+                    DialogController.showToast("No active ride to reroute.")
+                    return@MidTripDestinationChangeModal
+                }
+                scope.launch {
+                    val target = if (resolvedResult != null) {
+                        if (resolvedResult.requiresRetrieve && resolvedResult.mapboxId.isNotBlank()) {
+                            withContext(Dispatchers.IO) {
+                                RiderRepository.retrievePlaceDetails(
+                                    resolvedResult.mapboxId,
+                                    UUID.randomUUID().toString()
+                                )
+                            }
+                        } else resolvedResult
+                    } else {
+                        withContext(Dispatchers.IO) {
+                            RiderRepository.resolveDestinationCoordinatesStrict(
+                                newDest,
+                                driverLat ?: pickupLat,
+                                driverLng ?: pickupLng
+                            ).getOrNull()
                         }
+                    }
+
+                    if (target == null || !target.hasValidCoordinates) {
+                        DialogController.showToast("Select a valid destination from search suggestions.")
                         return@launch
                     }
-                    val res = RiderRepository.requestDestinationChange(
-                        rideId = rideId,
-                        newAddress = target.full_address.ifBlank { newDest },
-                        latitude = target.latitude,
-                        longitude = target.longitude
-                    )
-                    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
-                        showChangeDestSheet = false
-                        if (res.isSuccess) {
-                            DialogController.showToast("Destination updated! Pilot notified (+₹${extraCostRupees.toInt()}).")
-                        } else {
-                            DialogController.showToast("Could not update destination: ${res.exceptionOrNull()?.message}")
-                        }
+                    val res = withContext(Dispatchers.IO) {
+                        RiderRepository.requestDestinationChange(
+                            rideId = rideId,
+                            newAddress = target.fullAddress.ifBlank { newDest },
+                            latitude = target.latitude,
+                            longitude = target.longitude
+                        )
+                    }
+                    showChangeDestSheet = false
+                    if (res.isSuccess) {
+                        DialogController.showToast("Destination updated! Pilot notified.")
+                    } else {
+                        DialogController.showToast("Could not update destination: ${res.exceptionOrNull()?.message}")
                     }
                 }
             }
@@ -750,24 +1069,32 @@ fun TelemetryHudScreen(onNavigate: (String) -> Unit) {
 @Composable
 private fun MidTripDestinationChangeModal(
     currentDest: String,
+    currentFare: Double?,
+    proximityLat: Double,
+    proximityLng: Double,
     onDismiss: () -> Unit,
-    onConfirmNewDestination: (String, com.vaisentra.mobility.rider.data.MapSearchResult?, Double) -> Unit
+    onConfirmNewDestination: (String, MapSearchResult?) -> Unit
 ) {
+    val sessionToken = remember { UUID.randomUUID().toString() }
     var searchQuery by remember { mutableStateOf("") }
     var selectedNewDest by remember { mutableStateOf("") }
-    var selectedPlace by remember { mutableStateOf<com.vaisentra.mobility.rider.data.MapSearchResult?>(null) }
-    var searchResults by remember { mutableStateOf<List<com.vaisentra.mobility.rider.data.MapSearchResult>>(emptyList()) }
+    var selectedPlace by remember { mutableStateOf<MapSearchResult?>(null) }
+    var searchResults by remember { mutableStateOf<List<MapSearchResult>>(emptyList()) }
     var isSearching by remember { mutableStateOf(false) }
-    var extraDistance by remember { mutableStateOf(1.8) }
-    var extraFare by remember { mutableStateOf(35.0) }
 
     LaunchedEffect(searchQuery) {
         val trimmed = searchQuery.trim()
         if (trimmed.length >= 2) {
             isSearching = true
             delay(250L)
-            searchResults = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                RiderRepository.searchMapboxPlaces(trimmed)
+            val hasProx = NativeLocationEvaluator.isValidCoordinate(proximityLat, proximityLng)
+            searchResults = withContext(Dispatchers.IO) {
+                RiderRepository.suggestPlaces(
+                    query = trimmed,
+                    sessionToken = sessionToken,
+                    proximityLat = if (hasProx) proximityLat else null,
+                    proximityLng = if (hasProx) proximityLng else null
+                )
             }
             isSearching = false
         } else {
@@ -784,16 +1111,21 @@ private fun MidTripDestinationChangeModal(
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(text = "🔄", fontSize = 22.sp)
                 Spacer(modifier = Modifier.width(8.dp))
-                Column {
+                Column(modifier = Modifier.weight(1f)) {
                     Text(text = "Change Destination Mid-Trip", color = TextWhite, fontSize = 16.sp, fontWeight = FontWeight.Bold)
                     Text(text = "Live recalculation & pilot corridor sync", color = TextMuted, fontSize = 11.sp)
                 }
             }
         },
         text = {
-            Column(modifier = Modifier.fillMaxWidth()) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 380.dp)
+                    .verticalScroll(rememberScrollState())
+            ) {
                 Text(text = "CURRENT DESTINATION:", color = TextMuted, fontSize = 10.sp, fontWeight = FontWeight.Bold)
-                Text(text = currentDest, color = ElectricCyan, fontSize = 12.sp, maxLines = 1)
+                Text(text = currentDest, color = ElectricCyan, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Spacer(modifier = Modifier.height(12.dp))
 
                 NeoTextField(
@@ -809,12 +1141,17 @@ private fun MidTripDestinationChangeModal(
                 )
 
                 Spacer(modifier = Modifier.height(10.dp))
-                Text(text = if (isSearching) "SEARCHING LOCATIONS..." else "MATCHING DESTINATIONS:", color = TextMuted, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                Text(
+                    text = if (isSearching) "SEARCHING LOCATIONS..." else "MATCHING DESTINATIONS:",
+                    color = TextMuted,
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.Bold
+                )
                 Spacer(modifier = Modifier.height(6.dp))
 
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     searchResults.take(4).forEach { result ->
-                        val isChosen = selectedPlace == result
+                        val isChosen = selectedPlace?.stableResultKey() == result.stableResultKey()
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -823,13 +1160,13 @@ private fun MidTripDestinationChangeModal(
                                 .border(1.dp, if (isChosen) BorderFocus else BorderSubtle, RoundedCornerShape(10.dp))
                                 .clickable {
                                     selectedPlace = result
-                                    selectedNewDest = result.full_address.ifBlank { result.name }
+                                    selectedNewDest = result.fullAddress.ifBlank { result.name }
                                 }
                                 .padding(horizontal = 12.dp, vertical = 8.dp)
                         ) {
                             Column {
-                                Text(text = result.name, color = TextWhite, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
-                                Text(text = result.full_address, color = TextMuted, fontSize = 10.sp, maxLines = 1)
+                                Text(text = result.name, color = TextWhite, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(text = result.fullAddress, color = TextMuted, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }
                         }
                     }
@@ -848,12 +1185,30 @@ private fun MidTripDestinationChangeModal(
                         Column {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Text(text = "Revised Trip Estimate:", color = TextWhite, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                                Text(text = "₹${(129.04 + extraFare).toInt()}.00", color = EmeraldGreen, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                                Text(
+                                    text = "Current Meter:",
+                                    color = TextWhite,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Text(
+                                    text = currentFare?.let { "₹${String.format(Locale.US, "%.2f", it)}" } ?: "Recalculated by server",
+                                    color = EmeraldGreen,
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
                             }
-                            Text(text = "Base rate ₹12/km + ₹1/min waiting apply to delta distance.", color = TextMuted, fontSize = 10.sp)
+                            Text(
+                                text = "Revised tariff is calculated automatically by the routing server upon confirmation.",
+                                color = TextMuted,
+                                fontSize = 10.sp
+                            )
                         }
                     }
                 }
@@ -863,11 +1218,8 @@ private fun MidTripDestinationChangeModal(
             NeoButton(
                 text = "Confirm & Reroute →",
                 enabled = selectedNewDest.isNotBlank(),
-                onClick = {
-                    onConfirmNewDestination(selectedNewDest, selectedPlace, extraFare)
-                },
-                backgroundColor = SapphirePrimary,
-                modifier = Modifier.fillMaxWidth()
+                onClick = { onConfirmNewDestination(selectedNewDest, selectedPlace) },
+                backgroundColor = SapphirePrimary
             )
         },
         dismissButton = {
@@ -881,6 +1233,7 @@ private fun MidTripDestinationChangeModal(
 // Screen 34: In-Trip Pilot Chat & Auto-Translate
 @Composable
 fun InTripChatScreen(onNavigate: (String) -> Unit) {
+    val scope = rememberCoroutineScope()
     val activeRide by RiderRepository.activeRide.collectAsState()
     var chatInput by remember { mutableStateOf("") }
     val chatHistory = remember {
@@ -890,7 +1243,7 @@ fun InTripChatScreen(onNavigate: (String) -> Unit) {
     val rideId = activeRide?.id
     LaunchedEffect(rideId) {
         if (!rideId.isNullOrBlank()) {
-            val res = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            val res = withContext(Dispatchers.IO) {
                 RiderRepository.getInTripChatMessages(rideId)
             }
             res.getOrNull()?.let { rows ->
@@ -912,6 +1265,7 @@ fun InTripChatScreen(onNavigate: (String) -> Unit) {
         modifier = Modifier
             .fillMaxSize()
             .background(CanvasBlack)
+            .imePadding()
             .padding(16.dp)
     ) {
         NeoHeader(
@@ -933,7 +1287,7 @@ fun InTripChatScreen(onNavigate: (String) -> Unit) {
                     Spacer(modifier = Modifier.height(8.dp))
                     Text(text = "No Messages Yet", color = TextWhite, fontSize = 15.sp, fontWeight = FontWeight.Bold)
                     Spacer(modifier = Modifier.height(4.dp))
-                    Text(text = "Send a message to your pilot (e.g. Landmark, waiting spot).", color = TextMuted, fontSize = 12.sp)
+                    Text(text = "Send a message to your pilot (e.g. Landmark, waiting spot).", color = TextMuted, fontSize = 12.sp, textAlign = TextAlign.Center)
                 }
             }
         } else {
@@ -941,7 +1295,7 @@ fun InTripChatScreen(onNavigate: (String) -> Unit) {
                 modifier = Modifier.weight(1f),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                items(chatHistory) { (sender, text) ->
+                itemsIndexed(chatHistory, key = { idx, pair -> "${idx}_${pair.first}_${pair.second.hashCode()}" }) { _, (sender, text) ->
                     val isMe = sender == "You"
                     Column(
                         modifier = Modifier.fillMaxWidth(),
@@ -981,7 +1335,7 @@ fun InTripChatScreen(onNavigate: (String) -> Unit) {
                                 val msgToSend = chatInput
                                 chatHistory.add(Pair("You", msgToSend))
                                 chatInput = ""
-                                kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
+                                scope.launch(Dispatchers.IO) {
                                     RiderRepository.sendInTripChatMessage(currentRideId, msgToSend)
                                 }
                             }
@@ -992,4 +1346,3 @@ fun InTripChatScreen(onNavigate: (String) -> Unit) {
         }
     }
 }
-

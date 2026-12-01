@@ -8,14 +8,22 @@ import android.location.Location
 import android.location.LocationManager
 import android.os.Build
 import android.os.CancellationSignal
+import android.util.LruCache
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -30,18 +38,28 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import com.mapbox.geojson.Point
 import com.vaisentra.mobility.rider.components.*
+import com.vaisentra.mobility.rider.data.IntermediateStopInput
+import com.vaisentra.mobility.rider.data.MapRoutePreviewRequest
+import com.vaisentra.mobility.rider.data.MapSearchResult
+import com.vaisentra.mobility.rider.data.NativeLocationEvaluator
+import com.vaisentra.mobility.rider.data.NetworkClient
 import com.vaisentra.mobility.rider.data.RiderRepository
+import com.vaisentra.mobility.rider.data.RoutePointDto
 import com.vaisentra.mobility.rider.theme.*
-import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
@@ -50,14 +68,145 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.TimeZone
-import java.util.concurrent.ConcurrentHashMap
+import java.util.UUID
 import java.util.concurrent.TimeUnit
 
-private val categoryImageCache = ConcurrentHashMap<String, ImageBitmap>()
+private val categoryImageCache = object : LruCache<String, ImageBitmap>(32) {}
 private val categoryImageClient = OkHttpClient.Builder()
     .connectTimeout(8, TimeUnit.SECONDS)
     .readTimeout(10, TimeUnit.SECONDS)
     .build()
+
+internal data class RoadRoutePreviewData(
+    val points: List<Point>,
+    val distanceKm: Double? = null,
+    val durationMinutes: Double? = null
+)
+
+internal fun MapSearchResult.stableResultKey(): String =
+    mapboxId.ifBlank { id }.ifBlank { "$name|$fullAddress|$latitude|$longitude" }
+
+internal object BookingLocationBridge {
+
+    suspend fun fetchRoadRoutePreview(
+        originLat: Double,
+        originLng: Double,
+        destLat: Double,
+        destLng: Double,
+        stops: List<IntermediateStopInput> = emptyList()
+    ): RoadRoutePreviewData? = withContext(Dispatchers.IO) {
+        if (!NativeLocationEvaluator.isValidCoordinate(originLat, originLng) ||
+            !NativeLocationEvaluator.isValidCoordinate(destLat, destLng)
+        ) {
+            return@withContext null
+        }
+
+        val validStopPoints = stops
+            .filter { NativeLocationEvaluator.isValidCoordinate(it.latitude, it.longitude) }
+            .map { RoutePointDto(latitude = it.latitude, longitude = it.longitude) }
+
+        val response = runCatching {
+            if (validStopPoints.isNotEmpty()) {
+                val res = NetworkClient.apiService.getRoutePreviewMapbox(
+                    MapRoutePreviewRequest(
+                        origin_lat = originLat,
+                        origin_lng = originLng,
+                        destination_lat = destLat,
+                        destination_lng = destLng,
+                        intermediate_stops = validStopPoints
+                    )
+                )
+                if (res.isSuccessful) res.body() else null
+            } else {
+                RiderRepository.getMapboxRoutePreview(originLat, originLng, destLat, destLng)
+            }
+        }.getOrNull() ?: return@withContext null
+
+        val pts = buildList {
+            response.points.forEach { pt ->
+                if (NativeLocationEvaluator.isValidCoordinate(pt.latitude, pt.longitude)) {
+                    add(Point.fromLngLat(pt.longitude, pt.latitude))
+                }
+            }
+            if (size < 2) {
+                clear()
+                response.coordinates?.forEach { pair ->
+                    if (pair.size >= 2) {
+                        val lng = pair[0]
+                        val lat = pair[1]
+                        if (NativeLocationEvaluator.isValidCoordinate(lat, lng)) {
+                            add(Point.fromLngLat(lng, lat))
+                        }
+                    }
+                }
+            }
+            if (size < 2) {
+                clear()
+                response.polyline?.takeIf { it.isNotBlank() }?.let { addAll(decodePolyline(it)) }
+            }
+        }
+
+        RoadRoutePreviewData(
+            points = pts,
+            distanceKm = response.distanceKm.takeIf { it > 0.0 },
+            durationMinutes = response.durationMinutes.takeIf { it > 0.0 }
+        )
+    }
+
+    private fun decodePolyline(encoded: String): List<Point> {
+        val poly = ArrayList<Point>()
+        var index = 0
+        val len = encoded.length
+        var lat = 0
+        var lng = 0
+        while (index < len) {
+            var b: Int
+            var shift = 0
+            var result = 0
+            do {
+                if (index >= len) return poly
+                b = encoded[index++].code - 63
+                result = result or ((b and 0x1f) shl shift)
+                shift += 5
+            } while (b >= 0x20)
+            val dlat = if ((result and 1) != 0) (result shr 1).inv() else (result shr 1)
+            lat += dlat
+
+            shift = 0
+            result = 0
+            do {
+                if (index >= len) return poly
+                b = encoded[index++].code - 63
+                result = result or ((b and 0x1f) shl shift)
+                shift += 5
+            } while (b >= 0x20)
+            val dlng = if ((result and 1) != 0) (result shr 1).inv() else (result shr 1)
+            lng += dlng
+
+            val latDeg = lat / 1E5
+            val lngDeg = lng / 1E5
+            if (NativeLocationEvaluator.isValidCoordinate(latDeg, lngDeg)) {
+                poly.add(Point.fromLngLat(lngDeg, latDeg))
+            }
+        }
+        return poly
+    }
+}
+
+private fun decodeSampledImageBitmap(bytes: ByteArray, targetSizePx: Int = 192): ImageBitmap? {
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+    var inSampleSize = 1
+    while ((bounds.outWidth / inSampleSize) > targetSizePx * 2 ||
+        (bounds.outHeight / inSampleSize) > targetSizePx * 2
+    ) {
+        inSampleSize *= 2
+    }
+    val opts = BitmapFactory.Options().apply {
+        this.inSampleSize = inSampleSize
+    }
+    return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)?.asImageBitmap()
+}
 
 @Composable
 private fun CategoryVehicleIcon(
@@ -76,7 +225,7 @@ private fun CategoryVehicleIcon(
         return
     }
 
-    var bitmap by remember(cleanUrl) { mutableStateOf(categoryImageCache[cleanUrl]) }
+    var bitmap by remember(cleanUrl) { mutableStateOf(categoryImageCache.get(cleanUrl)) }
     LaunchedEffect(cleanUrl) {
         if (bitmap == null) {
             val loaded = withContext(Dispatchers.IO) {
@@ -85,12 +234,12 @@ private fun CategoryVehicleIcon(
                     categoryImageClient.newCall(req).execute().use { resp ->
                         if (!resp.isSuccessful) return@use null
                         val bytes = resp.body?.bytes() ?: return@use null
-                        BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
+                        decodeSampledImageBitmap(bytes)
                     }
                 }.getOrNull()
             }
             if (loaded != null) {
-                categoryImageCache[cleanUrl] = loaded
+                categoryImageCache.put(cleanUrl, loaded)
                 bitmap = loaded
             }
         }
@@ -109,6 +258,15 @@ private fun CategoryVehicleIcon(
     } else {
         Text(text = fallbackEmoji, fontSize = fontSizeSp.sp)
     }
+}
+
+private fun paymentMethodDisplayLabel(code: String): String = when (code.trim().uppercase(Locale.US)) {
+    "UPI" -> "⚡ Instant UPI"
+    "WALLET" -> "👛 RiderGo Wallet"
+    "CARD" -> "💳 Card"
+    "CASH" -> "💵 Cash"
+    "CORPORATE_BILLING" -> "🏢 Corporate Billing"
+    else -> "💳 $code"
 }
 
 // =============================================================================
@@ -177,7 +335,7 @@ fun MapHomeScreen(onNavigate: (String) -> Unit) {
         ) == PackageManager.PERMISSION_GRANTED
 
         if (!hasFine && !hasCoarse) {
-            if (!com.vaisentra.mobility.rider.data.NativeLocationEvaluator.isValidCoordinate(currentLat, currentLng)) {
+            if (!NativeLocationEvaluator.isValidCoordinate(currentLat, currentLng)) {
                 RiderRepository.updatePickupLocation(0.0, 0.0, "Allow Location permission for GPS pickup")
             }
             try {
@@ -188,14 +346,13 @@ fun MapHomeScreen(onNavigate: (String) -> Unit) {
                     )
                 )
             } catch (_: Exception) {
-                // Protected against un-registered launcher state
             }
             return
         }
 
         val lm = context.getSystemService(Context.LOCATION_SERVICE) as? LocationManager
         if (lm == null) {
-            if (!com.vaisentra.mobility.rider.data.NativeLocationEvaluator.isValidCoordinate(currentLat, currentLng)) {
+            if (!NativeLocationEvaluator.isValidCoordinate(currentLat, currentLng)) {
                 RiderRepository.updatePickupLocation(0.0, 0.0, "Location service unavailable")
             }
             if (showToast) DialogController.showToast("Location service unavailable")
@@ -215,7 +372,7 @@ fun MapHomeScreen(onNavigate: (String) -> Unit) {
         }
 
         if (enabledProviders.isEmpty()) {
-            if (!com.vaisentra.mobility.rider.data.NativeLocationEvaluator.isValidCoordinate(currentLat, currentLng)) {
+            if (!NativeLocationEvaluator.isValidCoordinate(currentLat, currentLng)) {
                 RiderRepository.updatePickupLocation(0.0, 0.0, "Turn ON GPS Location & tap recenter")
             }
             if (showToast) {
@@ -236,7 +393,7 @@ fun MapHomeScreen(onNavigate: (String) -> Unit) {
                     null
                 }
             }
-            val bestLast = com.vaisentra.mobility.rider.data.NativeLocationEvaluator.selectBestLastKnown(cachedCandidates)
+            val bestLast = NativeLocationEvaluator.selectBestLastKnown(cachedCandidates)
 
             if (bestLast != null) {
                 lastAcceptedSample = bestLast
@@ -264,7 +421,7 @@ fun MapHomeScreen(onNavigate: (String) -> Unit) {
                 ) { freshLoc ->
                     if (freshLoc != null) {
                         val candidate = freshLoc.toRiderSample(provider)
-                        val selected = com.vaisentra.mobility.rider.data.NativeLocationEvaluator.selectBestLocation(
+                        val selected = NativeLocationEvaluator.selectBestLocation(
                             lastAcceptedSample, candidate
                         ) ?: candidate
                         lastAcceptedSample = selected
@@ -282,7 +439,7 @@ fun MapHomeScreen(onNavigate: (String) -> Unit) {
                 @Suppress("DEPRECATION")
                 lm.requestSingleUpdate(provider, { freshLoc ->
                     val candidate = freshLoc.toRiderSample(provider)
-                    val selected = com.vaisentra.mobility.rider.data.NativeLocationEvaluator.selectBestLocation(
+                    val selected = NativeLocationEvaluator.selectBestLocation(
                         lastAcceptedSample, candidate
                     ) ?: candidate
                     lastAcceptedSample = selected
@@ -345,21 +502,19 @@ fun MapHomeScreen(onNavigate: (String) -> Unit) {
                     )
                 )
             } catch (_: Exception) {
-                // Safeguard against launch before registry attachment
             }
         }
     }
 
     LaunchedEffect(Unit) {
         while (true) {
-            kotlinx.coroutines.delay(10_000L)
-            if (com.vaisentra.mobility.rider.data.NativeLocationEvaluator.isValidCoordinate(currentLat, currentLng)) {
+            delay(10_000L)
+            if (NativeLocationEvaluator.isValidCoordinate(currentLat, currentLng)) {
                 RiderRepository.syncLiveLocationAndVehicles(currentLat, currentLng)
             }
         }
     }
 
-    // ==================== YEH UI HISSA MISSING THA ====================
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -382,34 +537,47 @@ fun MapHomeScreen(onNavigate: (String) -> Unit) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(top = 44.dp, start = 16.dp, end = 16.dp)
+                .padding(top = 12.dp, start = 16.dp, end = 16.dp)
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Box(
                     modifier = Modifier
+                        .weight(1f, fill = false)
                         .clip(RoundedCornerShape(16.dp))
                         .background(SurfaceElevated.copy(alpha = 0.92f))
                         .border(1.dp, BorderSubtle, RoundedCornerShape(16.dp))
-                        .padding(horizontal = 14.dp, vertical = 9.dp)
+                        .padding(horizontal = 12.dp, vertical = 9.dp)
                 ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(text = "⚡ RiderGo", color = TextWhite, fontWeight = FontWeight.Bold, fontSize = 14.sp)
-                        Spacer(modifier = Modifier.width(6.dp))
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = "⚡ RiderGo",
+                            color = TextWhite,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 14.sp,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis
+                        )
                         NeoBadge(text = "LIVE EV", backgroundColor = EmeraldGlow, textColor = EmeraldGreen)
                     }
                 }
 
+                Spacer(modifier = Modifier.weight(1f))
+
                 Row(
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Box(
                         modifier = Modifier
-                            .size(42.dp)
+                            .size(40.dp)
                             .clip(CircleShape)
                             .background(SurfaceElevated.copy(alpha = 0.92f))
                             .border(1.dp, CrimsonRed.copy(alpha = 0.4f), CircleShape)
@@ -429,16 +597,19 @@ fun MapHomeScreen(onNavigate: (String) -> Unit) {
                         contentAlignment = Alignment.Center
                     ) {
                         Text(
-                            text = wallet?.displayBalanceRupees?.let { "👛 ₹${it.toInt()}" } ?: "👛 Balance unavailable",
+                            text = wallet?.displayBalanceRupees?.let { "👛 ₹${it.toInt()}" } ?: "👛 --",
                             color = EmeraldGreen,
                             fontSize = 12.sp,
-                            fontWeight = FontWeight.Bold
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                 }
             }
 
-            Spacer(modifier = Modifier.height(14.dp))
+            Spacer(modifier = Modifier.height(12.dp))
 
             // 3. Live Pickup & Destination Search Bar
             Box(
@@ -448,9 +619,12 @@ fun MapHomeScreen(onNavigate: (String) -> Unit) {
                     .background(SurfaceElevated.copy(alpha = 0.95f))
                     .border(1.5.dp, BorderFocus, RoundedCornerShape(20.dp))
                     .clickable { onNavigate("destination_search") }
-                    .padding(16.dp)
+                    .padding(14.dp)
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
                     Box(
                         modifier = Modifier
                             .size(36.dp)
@@ -460,13 +634,14 @@ fun MapHomeScreen(onNavigate: (String) -> Unit) {
                     ) {
                         Text(text = "🔍", fontSize = 16.sp)
                     }
-                    Spacer(modifier = Modifier.width(12.dp))
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
                             text = "Where are you going?",
                             color = TextWhite,
                             fontSize = 15.sp,
-                            fontWeight = FontWeight.Bold
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                         Spacer(modifier = Modifier.height(2.dp))
                         val nearbyText = when {
@@ -483,14 +658,17 @@ fun MapHomeScreen(onNavigate: (String) -> Unit) {
                                 else -> TextMuted
                             },
                             fontSize = 11.sp,
-                            maxLines = 1
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                     Text(
                         text = "Go →",
                         color = ElectricCyan,
                         fontSize = 13.sp,
-                        fontWeight = FontWeight.Bold
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        softWrap = false
                     )
                 }
             }
@@ -501,7 +679,6 @@ fun MapHomeScreen(onNavigate: (String) -> Unit) {
             modifier = Modifier
                 .fillMaxWidth()
                 .align(Alignment.BottomCenter)
-                .padding(bottom = 72.dp)
                 .clip(RoundedCornerShape(topStart = 26.dp, topEnd = 26.dp))
                 .background(SurfaceElevated.copy(alpha = 0.96f))
                 .border(1.dp, BorderSubtle, RoundedCornerShape(topStart = 26.dp, topEnd = 26.dp))
@@ -517,29 +694,34 @@ fun MapHomeScreen(onNavigate: (String) -> Unit) {
                         .align(Alignment.CenterHorizontally)
                 )
 
-                Spacer(modifier = Modifier.height(12.dp))
+                Spacer(modifier = Modifier.height(10.dp))
 
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
                         text = "Choose Your Ride",
                         color = TextWhite,
                         fontSize = 16.sp,
-                        fontWeight = FontWeight.ExtraBold
+                        fontWeight = FontWeight.ExtraBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
                     )
                     Text(
                         text = "Multi-Stop →",
                         color = ElectricCyan,
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        softWrap = false,
                         modifier = Modifier.clickable { onNavigate("multi_stop") }
                     )
                 }
 
-                Spacer(modifier = Modifier.height(14.dp))
+                Spacer(modifier = Modifier.height(12.dp))
 
                 if (categories.isEmpty()) {
                     Text(
@@ -549,17 +731,17 @@ fun MapHomeScreen(onNavigate: (String) -> Unit) {
                         modifier = Modifier.padding(vertical = 12.dp)
                     )
                 } else {
-                    Row(
+                    LazyRow(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        categories.take(4).forEach { cat ->
+                        items(categories, key = { it.id }) { cat ->
                             val rule = fareRules.firstOrNull { it.categoryId == cat.id }
                             val subLabel = if (rule != null) "₹${rule.baseFareRupees} Base" else "${cat.capacity} Seats"
 
                             Box(
                                 modifier = Modifier
-                                    .weight(1f)
+                                    .widthIn(min = 90.dp, max = 124.dp)
                                     .clip(RoundedCornerShape(16.dp))
                                     .background(SurfaceCard)
                                     .border(1.dp, BorderSubtle, RoundedCornerShape(16.dp))
@@ -567,7 +749,7 @@ fun MapHomeScreen(onNavigate: (String) -> Unit) {
                                         RiderRepository.selectVehicleCategory(cat.code)
                                         onNavigate("destination_search")
                                     }
-                                    .padding(vertical = 12.dp, horizontal = 4.dp),
+                                    .padding(vertical = 12.dp, horizontal = 8.dp),
                                 contentAlignment = Alignment.Center
                             ) {
                                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
@@ -576,16 +758,19 @@ fun MapHomeScreen(onNavigate: (String) -> Unit) {
                                     Text(
                                         text = cat.name,
                                         color = TextWhite,
-                                        fontSize = 10.sp,
+                                        fontSize = 11.sp,
                                         fontWeight = FontWeight.Bold,
-                                        maxLines = 1
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
                                     )
                                     Text(
                                         text = subLabel,
                                         color = EmeraldGreen,
                                         fontSize = 10.sp,
                                         fontWeight = FontWeight.SemiBold,
-                                        maxLines = 1
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        overflow = TextOverflow.Ellipsis
                                     )
                                 }
                             }
@@ -596,25 +781,45 @@ fun MapHomeScreen(onNavigate: (String) -> Unit) {
         }
     }
 }
+
 // =============================================================================
-// SCREEN 8: DESTINATION SEARCH WITH MAPBOX AUTOCOMPLETE
+// SCREEN 8: DESTINATION SEARCH WITH MAPBOX SEARCH BOX AUTOCOMPLETE + RETRIEVE
 // =============================================================================
 @Composable
 fun DestinationSearchScreen(onNavigate: (String) -> Unit) {
+    val scope = rememberCoroutineScope()
     var query by remember { mutableStateOf("") }
+    var selectedPlaceType by remember { mutableStateOf("ALL") }
+    var sessionToken by remember { mutableStateOf(UUID.randomUUID().toString()) }
     val savedPlaces by RiderRepository.savedPlaces.collectAsState()
     val bookingDraft by RiderRepository.bookingDraft.collectAsState()
-    var searchResults by remember { mutableStateOf(listOf<com.vaisentra.mobility.rider.data.MapSearchResult>()) }
+    var searchResults by remember { mutableStateOf<List<MapSearchResult>>(emptyList()) }
     var isSearching by remember { mutableStateOf(false) }
+    var isRetrieving by remember { mutableStateOf(false) }
 
-    // Debounced live search jab user type kare
-    LaunchedEffect(query) {
+    val placeTypeFilters = listOf(
+        "ALL" to "All",
+        "HOSPITAL" to "Hospital",
+        "VILLAGE" to "Village",
+        "PINCODE" to "Pincode",
+        "SHOP" to "Shop",
+        "LANDMARK" to "Landmark"
+    )
+
+    LaunchedEffect(query, selectedPlaceType) {
         val trimmed = query.trim()
         if (trimmed.length >= 2) {
             isSearching = true
-            kotlinx.coroutines.delay(300L)
-            searchResults = kotlinx.coroutines.withContext(Dispatchers.IO) {
-                RiderRepository.searchMapboxPlaces(trimmed)
+            delay(280L)
+            val hasProx = NativeLocationEvaluator.isValidCoordinate(bookingDraft.pickupLat, bookingDraft.pickupLng)
+            searchResults = withContext(Dispatchers.IO) {
+                RiderRepository.suggestPlaces(
+                    query = trimmed,
+                    sessionToken = sessionToken,
+                    proximityLat = if (hasProx) bookingDraft.pickupLat else null,
+                    proximityLng = if (hasProx) bookingDraft.pickupLng else null,
+                    placeType = selectedPlaceType.takeIf { it != "ALL" }
+                )
             }
             isSearching = false
         } else {
@@ -623,18 +828,51 @@ fun DestinationSearchScreen(onNavigate: (String) -> Unit) {
         }
     }
 
+    fun commitPlaceSelection(place: MapSearchResult) {
+        if (isRetrieving) return
+        scope.launch {
+            val resolved = if (place.requiresRetrieve || !place.hasValidCoordinates) {
+                if (place.mapboxId.isBlank()) {
+                    DialogController.showToast("Coordinates unavailable for selected place.")
+                    return@launch
+                }
+                isRetrieving = true
+                val retrieved = withContext(Dispatchers.IO) {
+                    RiderRepository.retrievePlaceDetails(place.mapboxId, sessionToken)
+                }
+                isRetrieving = false
+                if (retrieved == null || !retrieved.hasValidCoordinates) {
+                    DialogController.showToast("Could not retrieve verified coordinates for this place.")
+                    return@launch
+                }
+                retrieved
+            } else {
+                place
+            }
+
+            if (!resolved.hasValidCoordinates) {
+                DialogController.showToast("Invalid destination coordinates. Please choose another place.")
+                return@launch
+            }
+            RiderRepository.updateDestination(resolved.fullAddress.ifBlank { resolved.name }, resolved.latitude, resolved.longitude)
+            sessionToken = UUID.randomUUID().toString()
+            onNavigate("fare_matrix")
+        }
+    }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
             .background(CanvasBlack)
+            .imePadding()
             .padding(16.dp)
     ) {
         NeoHeader(
             title = "Where To?",
-            subtitle = "Mapbox Geocoding & Instant Autocomplete",
+            subtitle = "Mapbox Search Box & Verified Indian Places",
             onBack = { onNavigate("map_home") }
         )
-        Spacer(modifier = Modifier.height(14.dp))
+        Spacer(modifier = Modifier.height(10.dp))
 
         Box(
             modifier = Modifier
@@ -653,7 +891,9 @@ fun DestinationSearchScreen(onNavigate: (String) -> Unit) {
                         color = TextWhite,
                         fontSize = 13.sp,
                         fontWeight = FontWeight.Medium,
-                        maxLines = 1
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
                     )
                 }
 
@@ -665,7 +905,15 @@ fun DestinationSearchScreen(onNavigate: (String) -> Unit) {
                     OutlinedTextField(
                         value = query,
                         onValueChange = { query = it },
-                        placeholder = { Text(text = "Enter drop landmark, station, chowk...", color = TextDim, fontSize = 13.sp) },
+                        placeholder = {
+                            Text(
+                                text = "Enter drop landmark, village, hospital, pincode...",
+                                color = TextDim,
+                                fontSize = 13.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        },
                         colors = OutlinedTextFieldDefaults.colors(
                             focusedContainerColor = Color.Transparent,
                             unfocusedContainerColor = Color.Transparent,
@@ -683,7 +931,10 @@ fun DestinationSearchScreen(onNavigate: (String) -> Unit) {
                             color = TextMuted,
                             fontSize = 14.sp,
                             modifier = Modifier
-                                .clickable { query = "" }
+                                .clickable {
+                                    query = ""
+                                    sessionToken = UUID.randomUUID().toString()
+                                }
                                 .padding(horizontal = 8.dp)
                         )
                     }
@@ -691,97 +942,205 @@ fun DestinationSearchScreen(onNavigate: (String) -> Unit) {
             }
         }
 
-        Spacer(modifier = Modifier.height(18.dp))
+        Spacer(modifier = Modifier.height(10.dp))
+
+        // Place-type filter chips
+        LazyRow(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            items(placeTypeFilters, key = { it.first }) { (typeKey, label) ->
+                val isSelected = selectedPlaceType == typeKey
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(if (isSelected) SapphirePrimary else SurfaceElevated)
+                        .border(1.dp, if (isSelected) BorderFocus else BorderSubtle, RoundedCornerShape(16.dp))
+                        .clickable { selectedPlaceType = typeKey }
+                        .padding(horizontal = 12.dp, vertical = 6.dp)
+                ) {
+                    Text(
+                        text = label,
+                        color = if (isSelected) TextWhite else TextMuted,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                }
+            }
+        }
+
+        Spacer(modifier = Modifier.height(14.dp))
 
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
-                text = if (query.trim().length < 2) "Saved Places" else "Mapbox Suggested Places",
+                text = if (query.trim().length < 2) "Saved Places" else "Suggested Places",
                 color = TextMuted,
                 fontSize = 12.sp,
-                fontWeight = FontWeight.Bold
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier.weight(1f),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
             )
-            if (isSearching) {
-                Text(text = "Searching...", color = ElectricCyan, fontSize = 11.sp)
+            if (isSearching || isRetrieving) {
+                Text(
+                    text = if (isRetrieving) "Resolving pin..." else "Searching...",
+                    color = ElectricCyan,
+                    fontSize = 11.sp,
+                    maxLines = 1,
+                    softWrap = false
+                )
             }
         }
         Spacer(modifier = Modifier.height(10.dp))
 
-        LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        LazyColumn(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
             if (query.trim().length >= 2) {
                 if (searchResults.isNotEmpty()) {
-                    items(searchResults) { place ->
+                    items(searchResults, key = { it.stableResultKey() }) { place ->
                         NeoCard(
-                            modifier = Modifier.clickable {
-                                RiderRepository.updateDestination(place.full_address, place.latitude, place.longitude)
-                                onNavigate("fare_matrix")
+                            modifier = Modifier.clickable(enabled = !isRetrieving) {
+                                commitPlaceSelection(place)
                             },
                             cornerRadius = 14.dp
                         ) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
                                 Text(text = "📍", fontSize = 18.sp)
-                                Spacer(modifier = Modifier.width(12.dp))
                                 Column(modifier = Modifier.weight(1f)) {
-                                    Text(text = place.name, color = TextWhite, fontSize = 13.sp, fontWeight = FontWeight.Bold)
-                                    Text(text = place.full_address, color = ElectricCyan, fontSize = 11.sp, maxLines = 2)
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Text(
+                                            text = place.name,
+                                            color = TextWhite,
+                                            fontSize = 13.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f, fill = false)
+                                        )
+                                        if (place.isVerified) {
+                                            NeoBadge(
+                                                text = "VERIFIED",
+                                                backgroundColor = EmeraldGlow,
+                                                textColor = EmeraldGreen
+                                            )
+                                        }
+                                    }
+                                    Spacer(modifier = Modifier.height(2.dp))
+                                    Text(
+                                        text = place.fullAddress,
+                                        color = ElectricCyan,
+                                        fontSize = 11.sp,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Spacer(modifier = Modifier.height(4.dp))
+                                    Row(
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        NeoBadge(
+                                            text = place.placeType?.ifBlank { "LANDMARK" }?.uppercase(Locale.US) ?: "LANDMARK",
+                                            backgroundColor = SapphireGlow,
+                                            textColor = ElectricCyan
+                                        )
+                                        place.distanceKm?.let { km ->
+                                            Text(
+                                                text = "${String.format(Locale.US, "%.1f", km)} km",
+                                                color = TextMuted,
+                                                fontSize = 10.sp,
+                                                maxLines = 1,
+                                                softWrap = false
+                                            )
+                                        }
+                                    }
                                 }
-                                Text(text = "Select →", color = EmeraldGreen, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                Text(
+                                    text = "Select →",
+                                    color = EmeraldGreen,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
                             }
                         }
                     }
-                // In BookingScreens.kt (DestinationSearchScreen)
                 } else if (!isSearching) {
-                    item {
+                    item(key = "manual_strict_lookup") {
                         NeoCard(
-                            modifier = Modifier.clickable {
-                                isSearching = true
-                                kotlinx.coroutines.CoroutineScope(Dispatchers.Main).launch {
-                                    val resolved = kotlinx.coroutines.withContext(Dispatchers.IO) {
-                                        RiderRepository.resolveDestinationCoordinates(
-                                            query.trim(),
-                                            bookingDraft.pickupLat,
-                                            bookingDraft.pickupLng
+                            modifier = Modifier.clickable(enabled = !isRetrieving) {
+                                scope.launch {
+                                    isRetrieving = true
+                                    val resolved = withContext(Dispatchers.IO) {
+                                        RiderRepository.resolveDestinationCoordinatesStrict(
+                                            address = query.trim(),
+                                            proximityLat = bookingDraft.pickupLat,
+                                            proximityLng = bookingDraft.pickupLng
                                         )
                                     }
-                                    isSearching = false
-                                    RiderRepository.updateDestination(
-                                        resolved.full_address,
-                                        resolved.latitude,
-                                        resolved.longitude
-                                    )
-                                    onNavigate("fare_matrix")
+                                    isRetrieving = false
+                                    resolved.onSuccess { place ->
+                                        commitPlaceSelection(place)
+                                    }.onFailure { err ->
+                                        DialogController.showToast(err.message ?: "Unable to verify destination coordinates.")
+                                    }
                                 }
                             },
                             cornerRadius = 14.dp
                         ) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
                                 Text(text = "🧭", fontSize = 18.sp)
-                                Spacer(modifier = Modifier.width(12.dp))
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(
                                         text = "Search landmark: \"${query.trim()}\"",
                                         color = TextWhite,
                                         fontSize = 13.sp,
-                                        fontWeight = FontWeight.Bold
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
                                     )
                                     Text(
-                                        text = "Resolve real GPS location & calculate fare",
+                                        text = "Verify exact GPS coordinates & calculate fare",
                                         color = ElectricCyan,
-                                        fontSize = 11.sp
+                                        fontSize = 11.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
                                     )
                                 }
-                                Text(text = "Go →", color = EmeraldGreen, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                Text(
+                                    text = "Go →",
+                                    color = EmeraldGreen,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
                             }
                         }
                     }
                 }
             } else {
-                // When query < 2 chars, render real saved places from database
                 if (savedPlaces.isEmpty()) {
-                    item {
+                    item(key = "empty_saved_places") {
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -789,23 +1148,31 @@ fun DestinationSearchScreen(onNavigate: (String) -> Unit) {
                             contentAlignment = Alignment.Center
                         ) {
                             Text(
-                                text = "No saved places found in database.\nSearch destination above to plan your ride.",
+                                text = "No saved places found.\nSearch destination above to plan your ride.",
                                 color = TextMuted,
                                 fontSize = 12.sp,
-                                textAlign = androidx.compose.ui.text.style.TextAlign.Center
+                                textAlign = TextAlign.Center
                             )
                         }
                     }
                 } else {
-                    items(savedPlaces) { place ->
+                    items(savedPlaces, key = { it.id }) { place ->
                         NeoCard(
                             modifier = Modifier.clickable {
+                                if (!NativeLocationEvaluator.isValidCoordinate(place.latitude, place.longitude)) {
+                                    DialogController.showToast("Saved place coordinates are invalid.")
+                                    return@clickable
+                                }
                                 RiderRepository.updateDestination(place.address, place.latitude, place.longitude)
                                 onNavigate("fare_matrix")
                             },
                             cornerRadius = 14.dp
                         ) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
                                 Box(
                                     modifier = Modifier
                                         .size(38.dp)
@@ -814,7 +1181,7 @@ fun DestinationSearchScreen(onNavigate: (String) -> Unit) {
                                     contentAlignment = Alignment.Center
                                 ) {
                                     Text(
-                                        text = when (place.tag.uppercase()) {
+                                        text = when (place.tag.uppercase(Locale.US)) {
                                             "HOME" -> "🏠"
                                             "WORK" -> "💼"
                                             "AIRPORT" -> "✈️"
@@ -823,12 +1190,31 @@ fun DestinationSearchScreen(onNavigate: (String) -> Unit) {
                                         fontSize = 16.sp
                                     )
                                 }
-                                Spacer(modifier = Modifier.width(12.dp))
                                 Column(modifier = Modifier.weight(1f)) {
-                                    Text(text = place.name, color = TextWhite, fontSize = 14.sp, fontWeight = FontWeight.Bold)
-                                    Text(text = place.address, color = TextMuted, fontSize = 12.sp, maxLines = 1)
+                                    Text(
+                                        text = place.name,
+                                        color = TextWhite,
+                                        fontSize = 14.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = place.address,
+                                        color = TextMuted,
+                                        fontSize = 12.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
                                 }
-                                Text(text = "Select →", color = ElectricCyan, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                Text(
+                                    text = "Select →",
+                                    color = ElectricCyan,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
                             }
                         }
                     }
@@ -839,45 +1225,40 @@ fun DestinationSearchScreen(onNavigate: (String) -> Unit) {
 }
 
 // =============================================================================
-// SCREEN 9: MULTI-STOP ROUTE PLANNER
-// =============================================================================
-// SCREEN 9: MULTI-STOP ROUTE ENGINE WITH DYNAMIC REORDERING & WAITING POLICY
+// SCREEN 9: MULTI-STOP ROUTE ENGINE WITH DYNAMIC REORDERING & STRICT RESOLUTION
 // =============================================================================
 @Composable
-fun MultiStopRouteScreen(onNavigate: (String) -> Unit) {
+fun MultiStopRouteScreen(
+    onBack: (() -> Unit)? = null,
+    onNavigate: (String) -> Unit
+) {
+    val scope = rememberCoroutineScope()
     val bookingDraft by RiderRepository.bookingDraft.collectAsState()
     var pickupAddress by remember { mutableStateOf(bookingDraft.pickupAddress.ifBlank { "Current Pickup Location" }) }
-    var destinationAddress by remember { mutableStateOf(bookingDraft.destinationAddress.ifBlank { "Final Destination" }) }
+    var destinationAddress by remember { mutableStateOf(bookingDraft.destinationAddress) }
     val waypoints = remember {
-        mutableStateListOf(
-            "Metro Station Gate 2",
-            "Apollo Pharmacy Sector 62"
-        )
+        mutableStateListOf<String>().apply {
+            addAll(bookingDraft.stops.map { it.address }.filter { it.isNotBlank() })
+        }
     }
-
-    // Dynamic distance and fare estimation based on number of stops
-    val baseDistanceKm = 4.2
-    val extraPerStopKm = 1.4
-    val totalDistanceKm = baseDistanceKm + (waypoints.size * extraPerStopKm)
-    val estimatedMinutes = (totalDistanceKm * 2.8).toInt() + (waypoints.size * 5)
-    val estimatedFare = 25.0 + (totalDistanceKm * 12.0) + (waypoints.size * 10.0)
+    var isResolving by remember { mutableStateOf(false) }
 
     Column(
         modifier = Modifier
             .fillMaxSize()
             .background(CanvasBlack)
-            .padding(16.dp)
+            .imePadding()
             .verticalScroll(rememberScrollState())
+            .padding(16.dp)
     ) {
         NeoHeader(
             title = "Multi-Stop Planner",
             subtitle = "Up to 4 intermediate waypoints with waiting billing",
-            onBack = { onNavigate("destination_search") }
+            onBack = { onBack?.invoke() ?: onNavigate("destination_search") }
         )
         Spacer(modifier = Modifier.height(14.dp))
 
         NeoCard {
-            // Point A (Pickup)
             NeoTextField(
                 value = pickupAddress,
                 onValueChange = { pickupAddress = it },
@@ -887,7 +1268,6 @@ fun MultiStopRouteScreen(onNavigate: (String) -> Unit) {
             )
             Spacer(modifier = Modifier.height(10.dp))
 
-            // Dynamic Intermediate Waypoints
             Text(
                 text = "INTERMEDIATE WAYPOINTS (${waypoints.size}/4)",
                 color = ElectricCyan,
@@ -895,6 +1275,15 @@ fun MultiStopRouteScreen(onNavigate: (String) -> Unit) {
                 fontWeight = FontWeight.Bold
             )
             Spacer(modifier = Modifier.height(6.dp))
+
+            if (waypoints.isEmpty()) {
+                Text(
+                    text = "No intermediate stops added yet. Tap below to add a waypoint.",
+                    color = TextMuted,
+                    fontSize = 12.sp,
+                    modifier = Modifier.padding(vertical = 6.dp)
+                )
+            }
 
             waypoints.forEachIndexed { index, stopText ->
                 Row(
@@ -907,14 +1296,13 @@ fun MultiStopRouteScreen(onNavigate: (String) -> Unit) {
                         NeoTextField(
                             value = stopText,
                             onValueChange = { waypoints[index] = it },
-                            placeholder = "Stop ${index + 1} address",
+                            placeholder = "Enter Stop ${index + 1} landmark or address",
                             label = "Stop ${index + 1}",
                             leadingIcon = "🟡"
                         )
                     }
                     Spacer(modifier = Modifier.width(6.dp))
 
-                    // Reorder Controls (Move Up / Move Down)
                     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         if (index > 0) {
                             Box(
@@ -947,7 +1335,6 @@ fun MultiStopRouteScreen(onNavigate: (String) -> Unit) {
                     }
 
                     Spacer(modifier = Modifier.width(4.dp))
-                    // Remove button
                     Box(
                         modifier = Modifier
                             .size(28.dp)
@@ -966,20 +1353,28 @@ fun MultiStopRouteScreen(onNavigate: (String) -> Unit) {
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(10.dp))
                         .background(SurfaceElevated)
-                        .clickable { waypoints.add("Waypoint ${waypoints.size + 1}") }
+                        .border(1.dp, BorderSubtle, RoundedCornerShape(10.dp))
+                        .clickable { waypoints.add("") }
                         .padding(vertical = 10.dp),
                     contentAlignment = Alignment.Center
                 ) {
-                    Text(text = "+ Add Intermediate Stop (${4 - waypoints.size} remaining)", color = ElectricCyan, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                    Text(
+                        text = "+ Add Intermediate Stop (${4 - waypoints.size} remaining)",
+                        color = ElectricCyan,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
             }
 
             Spacer(modifier = Modifier.height(10.dp))
-            // Point C (Final Drop)
             NeoTextField(
                 value = destinationAddress,
                 onValueChange = { destinationAddress = it },
-                placeholder = "Final Destination",
+                placeholder = "Enter final destination address",
                 label = "Point ${('A'.code + waypoints.size + 1).toChar()} (Final Drop)",
                 leadingIcon = "🔴"
             )
@@ -987,72 +1382,90 @@ fun MultiStopRouteScreen(onNavigate: (String) -> Unit) {
 
         Spacer(modifier = Modifier.height(14.dp))
 
-        // Waiting Time Policy Card
         NeoCard(borderColor = SapphireGlow) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(text = "WAITING TIME POLICY", color = ElectricCyan, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                Text(
+                    text = "WAITING TIME POLICY",
+                    color = ElectricCyan,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.weight(1f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
                 NeoBadge(text = "3 MINS FREE DWELL", backgroundColor = EmeraldGlow, textColor = EmeraldGreen)
             }
             Spacer(modifier = Modifier.height(6.dp))
             Text(
-                text = "Each intermediate stop includes 3 mins complimentary dwell. Thereafter, live waiting charge of ₹2.00/min is billed to trip meter.",
+                text = "Each intermediate stop includes 3 mins complimentary dwell. Live road fare and distance are computed by the tariff engine on confirmation.",
                 color = TextMuted,
                 fontSize = 11.sp
             )
-            Spacer(modifier = Modifier.height(12.dp))
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Column {
-                    Text(text = "Total Distance:", color = TextDim, fontSize = 11.sp)
-                    Text(text = String.format("%.1f km", totalDistanceKm), color = TextWhite, fontSize = 14.sp, fontWeight = FontWeight.Bold)
-                }
-                Column {
-                    Text(text = "Est. Journey Time:", color = TextDim, fontSize = 11.sp)
-                    Text(text = "$estimatedMinutes mins", color = TextWhite, fontSize = 14.sp, fontWeight = FontWeight.Bold)
-                }
-                Column {
-                    Text(text = "Estimated Fare:", color = TextDim, fontSize = 11.sp)
-                    Text(text = "₹${estimatedFare.toInt()}.00", color = ElectricCyan, fontSize = 16.sp, fontWeight = FontWeight.ExtraBold)
-                }
-            }
         }
 
         Spacer(modifier = Modifier.height(16.dp))
         NeoButton(
-            text = "Confirm Multi-Stop Route & Compare Fares →",
+            text = if (isResolving) "Verifying Waypoints..." else "Confirm Route & Compare Fares →",
+            enabled = !isResolving,
             onClick = {
                 val cleanDest = destinationAddress.trim()
-                if (cleanDest.isBlank()) {
-                    DialogController.showToast("Please enter a final destination address.")
+                if (cleanDest.length < 2) {
+                    DialogController.showToast("Please enter a valid final destination address.")
                     return@NeoButton
                 }
                 val draftState = RiderRepository.bookingDraft.value
-                kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Main).launch {
-                    val destResolved = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                        RiderRepository.resolveDestinationCoordinates(cleanDest, draftState.pickupLat, draftState.pickupLng)
+                scope.launch {
+                    isResolving = true
+                    val destRes = withContext(Dispatchers.IO) {
+                        RiderRepository.resolveDestinationCoordinatesStrict(
+                            cleanDest,
+                            draftState.pickupLat,
+                            draftState.pickupLng
+                        )
                     }
-                    val resolvedStops = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                        waypoints.mapNotNull { wp ->
-                            val cleanWp = wp.trim()
-                            if (cleanWp.isBlank() || cleanWp.startsWith("Waypoint ")) null
-                            else {
-                                val r = RiderRepository.resolveDestinationCoordinates(cleanWp, draftState.pickupLat, draftState.pickupLng)
-                                com.vaisentra.mobility.rider.data.IntermediateStopInput(
-                                    address = r.full_address,
-                                    latitude = r.latitude,
-                                    longitude = r.longitude
-                                )
-                            }
+                    if (destRes.isFailure) {
+                        isResolving = false
+                        DialogController.showToast(destRes.exceptionOrNull()?.message ?: "Final destination could not be geocoded.")
+                        return@launch
+                    }
+                    val resolvedDest = destRes.getOrThrow()
+
+                    val resolvedStops = mutableListOf<IntermediateStopInput>()
+                    for (wp in waypoints) {
+                        val cleanWp = wp.trim()
+                        if (cleanWp.isBlank()) continue
+                        val wpRes = withContext(Dispatchers.IO) {
+                            RiderRepository.resolveDestinationCoordinatesStrict(
+                                cleanWp,
+                                draftState.pickupLat,
+                                draftState.pickupLng
+                            )
                         }
+                        if (wpRes.isFailure) {
+                            isResolving = false
+                            DialogController.showToast("Could not resolve stop \"$cleanWp\". Please refine the address.")
+                            return@launch
+                        }
+                        val stopItem = wpRes.getOrThrow()
+                        resolvedStops.add(
+                            IntermediateStopInput(
+                                address = stopItem.fullAddress,
+                                latitude = stopItem.latitude,
+                                longitude = stopItem.longitude
+                            )
+                        )
                     }
+                    isResolving = false
                     RiderRepository.updateStops(resolvedStops)
-                    RiderRepository.updateDestination(destResolved.full_address, destResolved.latitude, destResolved.longitude)
+                    RiderRepository.updateDestination(
+                        resolvedDest.fullAddress,
+                        resolvedDest.latitude,
+                        resolvedDest.longitude
+                    )
                     onNavigate("fare_matrix")
                 }
             },
@@ -1063,41 +1476,63 @@ fun MultiStopRouteScreen(onNavigate: (String) -> Unit) {
 }
 
 // =============================================================================
-// SCREEN 10: RAPIDO VEHICLE TIER WITH MAPBOX ROUTE POLYLINE BACKDROP
+// SCREEN 10: RAPIDO VEHICLE TIER WITH BOTTOM-UP SHEET OVER LIVE ROAD ROUTE MAP
 // =============================================================================
 @Composable
 fun VehicleFareMatrixScreen(onNavigate: (String) -> Unit) {
     val scope = rememberCoroutineScope()
     val bookingDraft by RiderRepository.bookingDraft.collectAsState()
     val corpAccount by RiderRepository.corporateAccount.collectAsState()
+    val screenHeightDp = LocalConfiguration.current.screenHeightDp.dp
+
     var isCorporateBilling by remember { mutableStateOf(false) }
-    var selectedCategory by remember { mutableStateOf(bookingDraft.selectedCategoryCode) }
+    var selectedCategory by remember(bookingDraft.selectedCategoryCode) {
+        mutableStateOf(bookingDraft.selectedCategoryCode)
+    }
     var fareComparisons by remember { mutableStateOf<List<com.vaisentra.mobility.rider.data.VehicleFareComparisonDto>>(emptyList()) }
+    var routePreview by remember { mutableStateOf<RoadRoutePreviewData?>(null) }
     var isLoading by remember { mutableStateOf(true) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
     var isNetworkError by remember { mutableStateOf(false) }
+    var sheetVisible by remember { mutableStateOf(false) }
+    var isSheetExpanded by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
+        sheetVisible = true
         RiderRepository.fetchCorporateAccount()
     }
 
-    val loadFares: () -> Unit = {
+    val loadFaresAndRoute: () -> Unit = {
         scope.launch {
             isLoading = true
             errorMessage = null
             isNetworkError = false
+
+            val routeDeferred = scope.launch {
+                routePreview = BookingLocationBridge.fetchRoadRoutePreview(
+                    originLat = bookingDraft.pickupLat,
+                    originLng = bookingDraft.pickupLng,
+                    destLat = bookingDraft.destinationLat,
+                    destLng = bookingDraft.destinationLng,
+                    stops = bookingDraft.stops
+                )
+            }
+
             val res = RiderRepository.compareFares(
                 bookingDraft.pickupLat,
                 bookingDraft.pickupLng,
                 bookingDraft.destinationLat,
                 bookingDraft.destinationLng
             )
+            routeDeferred.join()
             isLoading = false
             res.onSuccess { list ->
                 fareComparisons = list
                 errorMessage = null
                 if (list.isNotEmpty() && list.none { it.code == selectedCategory }) {
-                    selectedCategory = list.first().code
+                    val fallbackCode = list.first().code
+                    selectedCategory = fallbackCode
+                    RiderRepository.selectVehicleCategory(fallbackCode)
                 }
             }.onFailure { err ->
                 fareComparisons = emptyList()
@@ -1108,18 +1543,35 @@ fun VehicleFareMatrixScreen(onNavigate: (String) -> Unit) {
         }
     }
 
-    LaunchedEffect(bookingDraft) {
-        loadFares()
+    // Keyed only on route coordinates and stops so selecting a vehicle/payment never re-fetches fares
+    LaunchedEffect(
+        bookingDraft.pickupLat,
+        bookingDraft.pickupLng,
+        bookingDraft.destinationLat,
+        bookingDraft.destinationLng,
+        bookingDraft.stops
+    ) {
+        loadFaresAndRoute()
     }
 
     val firstEstimate = fareComparisons.firstOrNull()?.estimate
     val destTitle = bookingDraft.destinationAddress.ifBlank { "Selected Destination" }
+    val mapStops = remember(bookingDraft.stops) {
+        bookingDraft.stops.map {
+            MapRouteStop(latitude = it.latitude, longitude = it.longitude, label = it.address)
+        }
+    }
+    val sheetMaxHeight = remember(screenHeightDp, isSheetExpanded) {
+        val ratio = if (isSheetExpanded) 0.68f else 0.58f
+        (screenHeightDp * ratio).coerceAtLeast(280.dp)
+    }
 
     Box(
         modifier = Modifier
             .fillMaxSize()
             .background(CanvasBlack)
     ) {
+        // 1. Persistent Live Mapbox View with real road route points and stops
         MapboxLiveView(
             modifier = Modifier.fillMaxSize(),
             pickupLat = bookingDraft.pickupLat,
@@ -1128,13 +1580,17 @@ fun VehicleFareMatrixScreen(onNavigate: (String) -> Unit) {
             dropLng = bookingDraft.destinationLng,
             showRoute = true,
             pickupLabel = bookingDraft.pickupAddress,
-            dropLabel = destTitle
+            dropLabel = destTitle,
+            routePoints = routePreview?.points.orEmpty(),
+            intermediateStops = mapStops
         )
 
+        // 2. Top Route Summary Card (kept clear above the bounded bottom sheet)
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(top = 44.dp, start = 16.dp, end = 16.dp)
+                .align(Alignment.TopCenter)
+                .padding(top = 12.dp, start = 16.dp, end = 16.dp)
                 .clip(RoundedCornerShape(18.dp))
                 .background(SurfaceElevated.copy(alpha = 0.94f))
                 .border(1.dp, BorderSubtle, RoundedCornerShape(18.dp))
@@ -1142,7 +1598,8 @@ fun VehicleFareMatrixScreen(onNavigate: (String) -> Unit) {
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Box(
                     modifier = Modifier
@@ -1154,15 +1611,24 @@ fun VehicleFareMatrixScreen(onNavigate: (String) -> Unit) {
                 ) {
                     Text(text = "←", color = TextWhite, fontSize = 16.sp, fontWeight = FontWeight.Bold)
                 }
-                Spacer(modifier = Modifier.width(12.dp))
                 Column(modifier = Modifier.weight(1f)) {
-                    Text(text = "Route to $destTitle", color = TextWhite, fontSize = 14.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                    Text(
+                        text = "Route to $destTitle",
+                        color = TextWhite,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    val displayDistance = routePreview?.distanceKm ?: firstEstimate?.distanceKm
+                    val displayDuration = routePreview?.durationMinutes ?: firstEstimate?.estimatedDurationMinutes
                     Text(
                         text = when {
                             isLoading -> "Calculating live route & fare..."
                             errorMessage != null -> "Fare unavailable: $errorMessage"
                             fareComparisons.isEmpty() -> "No active tariffs configured for route"
-                            firstEstimate != null -> "${firstEstimate.distanceKm} km • Estimated ${firstEstimate.estimatedDurationMinutes.toInt()} mins"
+                            displayDistance != null && displayDuration != null ->
+                                "${String.format(Locale.US, "%.1f", displayDistance)} km • Est. ${displayDuration.toInt()} mins"
                             else -> "Route ready"
                         },
                         color = when {
@@ -1171,161 +1637,225 @@ fun VehicleFareMatrixScreen(onNavigate: (String) -> Unit) {
                             else -> ElectricCyan
                         },
                         fontSize = 11.sp,
-                        maxLines = 1
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
                 if (!isLoading && errorMessage == null && fareComparisons.isNotEmpty()) {
                     NeoBadge(text = "LIVE FARE", backgroundColor = SapphireGlow, textColor = ElectricCyan)
                 } else if (errorMessage != null) {
-                    NeoBadge(text = if (isNetworkError) "OFFLINE" else "ERROR", backgroundColor = CrimsonGlow, textColor = CrimsonRed)
+                    NeoBadge(
+                        text = if (isNetworkError) "OFFLINE" else "ERROR",
+                        backgroundColor = CrimsonGlow,
+                        textColor = CrimsonRed
+                    )
                 } else if (!isLoading && fareComparisons.isEmpty()) {
-                    NeoBadge(text = "UNCONFIGURED", backgroundColor = AmberGold.copy(alpha = 0.2f), textColor = AmberGold)
+                    NeoBadge(
+                        text = "UNCONFIGURED",
+                        backgroundColor = AmberGold.copy(alpha = 0.2f),
+                        textColor = AmberGold
+                    )
                 }
             }
         }
 
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .align(Alignment.BottomCenter)
-                .padding(bottom = 72.dp)
-                .clip(RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
-                .background(SurfaceElevated.copy(alpha = 0.98f))
-                .border(1.dp, BorderSubtle, RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
-                .padding(horizontal = 16.dp, vertical = 14.dp)
+        // 3. Smooth Bottom-Up Vehicle Selection Sheet (responsive height, scrollable list, pinned CTA footer)
+        AnimatedVisibility(
+            visible = sheetVisible,
+            enter = slideInVertically(animationSpec = tween(durationMillis = 300)) { it } + fadeIn(),
+            exit = slideOutVertically { it } + fadeOut(),
+            modifier = Modifier.align(Alignment.BottomCenter)
         ) {
-            Column {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 260.dp, max = sheetMaxHeight)
+                    .clip(RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
+                    .background(SurfaceElevated.copy(alpha = 0.98f))
+                    .border(1.dp, BorderSubtle, RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
+                    .padding(horizontal = 16.dp, vertical = 12.dp)
+            ) {
+                // Drag handle (tap to expand/compact sheet)
                 Box(
                     modifier = Modifier
-                        .width(36.dp)
-                        .height(4.dp)
-                        .clip(RoundedCornerShape(2.dp))
-                        .background(BorderSubtle)
-                        .align(Alignment.CenterHorizontally)
-                )
+                        .fillMaxWidth()
+                        .clickable { isSheetExpanded = !isSheetExpanded }
+                        .padding(vertical = 4.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .width(40.dp)
+                            .height(4.dp)
+                            .clip(RoundedCornerShape(2.dp))
+                            .background(BorderSubtle)
+                    )
+                }
 
-                Spacer(modifier = Modifier.height(10.dp))
+                Spacer(modifier = Modifier.height(6.dp))
 
-                if (isLoading) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(vertical = 24.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(32.dp),
-                                color = ElectricCyan,
-                                strokeWidth = 3.dp
-                            )
-                            Spacer(modifier = Modifier.height(12.dp))
-                            Text(
-                                text = "Calculating live vehicle tariffs...",
-                                color = TextWhite,
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.SemiBold
-                            )
-                            Text(
-                                text = "Contacting routing engine & active tariff ledger",
-                                color = TextMuted,
-                                fontSize = 11.sp
-                            )
+                // Scrollable middle section
+                Box(modifier = Modifier.weight(1f, fill = false)) {
+                    if (isLoading) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 24.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(32.dp),
+                                    color = ElectricCyan,
+                                    strokeWidth = 3.dp
+                                )
+                                Spacer(modifier = Modifier.height(10.dp))
+                                Text(
+                                    text = "Calculating live vehicle tariffs...",
+                                    color = TextWhite,
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                Text(
+                                    text = "Contacting routing engine & active tariff ledger",
+                                    color = TextMuted,
+                                    fontSize = 11.sp
+                                )
+                            }
                         }
-                    }
-                } else if (errorMessage != null) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(16.dp))
-                            .background(SurfaceDark)
-                            .border(1.dp, CrimsonRed.copy(alpha = 0.4f), RoundedCornerShape(16.dp))
-                            .padding(16.dp)
-                    ) {
-                        Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.fillMaxWidth()) {
-                            Text(
-                                text = if (isNetworkError) "📡 Network Connection Error" else "⚠️ Fare Calculation Error",
-                                color = CrimsonRed,
-                                fontSize = 14.sp,
-                                fontWeight = FontWeight.Bold
-                            )
-                            Spacer(modifier = Modifier.height(6.dp))
-                            Text(
-                                text = errorMessage ?: "Unable to fetch live fare rates.",
-                                color = TextMuted,
-                                fontSize = 11.sp,
-                                modifier = Modifier.padding(horizontal = 8.dp)
-                            )
-                            Spacer(modifier = Modifier.height(14.dp))
-                            NeoButton(
-                                text = "Retry Fare Calculation",
-                                onClick = { loadFares() },
-                                backgroundColor = SapphirePrimary,
-                                modifier = Modifier.height(44.dp)
-                            )
+                    } else if (errorMessage != null) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(16.dp))
+                                .background(SurfaceDark)
+                                .border(1.dp, CrimsonRed.copy(alpha = 0.4f), RoundedCornerShape(16.dp))
+                                .padding(14.dp)
+                        ) {
+                            Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.fillMaxWidth()) {
+                                Text(
+                                    text = if (isNetworkError) "📡 Network Connection Error" else "⚠️ Fare Calculation Error",
+                                    color = CrimsonRed,
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Spacer(modifier = Modifier.height(6.dp))
+                                Text(
+                                    text = errorMessage ?: "Unable to fetch live fare rates.",
+                                    color = TextMuted,
+                                    fontSize = 11.sp,
+                                    textAlign = TextAlign.Center
+                                )
+                                Spacer(modifier = Modifier.height(12.dp))
+                                NeoButton(
+                                    text = "Retry Fare Calculation",
+                                    onClick = { loadFaresAndRoute() },
+                                    backgroundColor = SapphirePrimary
+                                )
+                            }
                         }
-                    }
-                } else if (fareComparisons.isEmpty()) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(16.dp))
-                            .background(SurfaceDark)
+                    } else if (fareComparisons.isEmpty()) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(16.dp))
+                                .background(SurfaceDark)
                             .border(1.dp, AmberGold.copy(alpha = 0.4f), RoundedCornerShape(16.dp))
-                            .padding(16.dp)
-                    ) {
-                        Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.fillMaxWidth()) {
-                            Text(
-                                text = "🚫 No Active Tariffs Configured",
-                                color = AmberGold,
-                                fontSize = 14.sp,
-                                fontWeight = FontWeight.Bold
-                            )
-                            Spacer(modifier = Modifier.height(6.dp))
-                            Text(
-                                text = "No active fare rules were found in the database for the available vehicle categories on this route. Please contact administration or try another destination.",
-                                color = TextMuted,
-                                fontSize = 11.sp,
-                                modifier = Modifier.padding(horizontal = 8.dp)
-                            )
-                            Spacer(modifier = Modifier.height(14.dp))
-                            NeoButton(
-                                text = "Refresh Fares",
-                                onClick = { loadFares() },
-                                backgroundColor = SapphirePrimary,
-                                modifier = Modifier.height(44.dp)
-                            )
+                                .padding(14.dp)
+                        ) {
+                            Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.fillMaxWidth()) {
+                                Text(
+                                    text = "🚫 No Active Tariffs Configured",
+                                    color = AmberGold,
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Spacer(modifier = Modifier.height(6.dp))
+                                Text(
+                                    text = "No active fare rules were found for this route. Please try another destination.",
+                                    color = TextMuted,
+                                    fontSize = 11.sp,
+                                    textAlign = TextAlign.Center
+                                )
+                                Spacer(modifier = Modifier.height(12.dp))
+                                NeoButton(
+                                    text = "Refresh Fares",
+                                    onClick = { loadFaresAndRoute() },
+                                    backgroundColor = SapphirePrimary
+                                )
+                            }
                         }
-                    }
-                } else {
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        fareComparisons.forEach { tier ->
-                            val isSelected = selectedCategory == tier.code
-                            val fareRupees = tier.estimate?.estimatedFareRupees ?: 0.0
-                            val detailText = "₹${String.format(Locale.US, "%.2f", fareRupees)} • ${tier.capacity} Seats • ${tier.description ?: ""}"
+                    } else {
+                        LazyColumn(
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            items(fareComparisons, key = { it.code }) { tier ->
+                                val isSelected = selectedCategory == tier.code
+                                val fareRupees = tier.estimate?.estimatedFareRupees ?: 0.0
+                                val etaMins = tier.estimate?.estimatedDurationMinutes?.toInt()
+                                val subtitleText = buildString {
+                                    append("${tier.capacity} Seats")
+                                    if (etaMins != null && etaMins > 0) append(" • $etaMins min")
+                                    if (!tier.description.isNullOrBlank()) append(" • ${tier.description}")
+                                }
 
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(16.dp))
-                                    .background(if (isSelected) SurfaceCard else SurfaceDark)
-                                    .border(
-                                        1.5.dp,
-                                        if (isSelected) BorderFocus else Color.Transparent,
-                                        RoundedCornerShape(16.dp)
-                                    )
-                                    .clickable { selectedCategory = tier.code }
-                                    .padding(horizontal = 14.dp, vertical = 10.dp)
-                            ) {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    CategoryVehicleIcon(iconUrl = tier.iconUrl, size = 40.dp, fontSizeSp = 26)
-                                    Spacer(modifier = Modifier.width(12.dp))
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(text = tier.name, color = TextWhite, fontSize = 14.sp, fontWeight = FontWeight.Bold)
-                                        Text(text = detailText, color = if (isSelected) ElectricCyan else TextMuted, fontSize = 11.sp, maxLines = 1)
-                                    }
-                                    if (isSelected) {
-                                        NeoBadge(text = "SELECTED", backgroundColor = SapphireGlow, textColor = ElectricCyan)
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(16.dp))
+                                        .background(if (isSelected) SurfaceCard else SurfaceDark)
+                                        .border(
+                                            1.5.dp,
+                                            if (isSelected) BorderFocus else Color.Transparent,
+                                            RoundedCornerShape(16.dp)
+                                        )
+                                        .clickable {
+                                            selectedCategory = tier.code
+                                            RiderRepository.selectVehicleCategory(tier.code)
+                                        }
+                                        .padding(horizontal = 12.dp, vertical = 10.dp)
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                    ) {
+                                        CategoryVehicleIcon(iconUrl = tier.iconUrl, size = 38.dp, fontSizeSp = 24)
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = tier.name,
+                                                color = TextWhite,
+                                                fontSize = 14.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            Text(
+                                                text = subtitleText,
+                                                color = if (isSelected) ElectricCyan else TextMuted,
+                                                fontSize = 11.sp,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                        Column(horizontalAlignment = Alignment.End) {
+                                            Text(
+                                                text = "₹${String.format(Locale.US, "%.0f", fareRupees)}",
+                                                color = if (isSelected) ElectricCyan else TextWhite,
+                                                fontSize = 15.sp,
+                                                fontWeight = FontWeight.ExtraBold,
+                                                maxLines = 1,
+                                                softWrap = false
+                                            )
+                                            if (isSelected) {
+                                                Spacer(modifier = Modifier.height(2.dp))
+                                                NeoBadge(
+                                                    text = "SELECTED",
+                                                    backgroundColor = SapphireGlow,
+                                                    textColor = ElectricCyan
+                                                )
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -1333,31 +1863,44 @@ fun VehicleFareMatrixScreen(onNavigate: (String) -> Unit) {
                     }
                 }
 
-                Spacer(modifier = Modifier.height(12.dp))
+                Spacer(modifier = Modifier.height(10.dp))
 
+                // Pinned Footer: Payment Picker, Promo & Book CTA
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.clickable { onNavigate("payment_methods") }
+                        modifier = Modifier
+                            .weight(1f)
+                            .clickable { onNavigate("payment_methods") }
                     ) {
-                        Text(text = "💳 UPI (GPay)", color = TextWhite, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                        Text(text = " ▾", color = TextMuted, fontSize = 12.sp)
+                        Text(
+                            text = paymentMethodDisplayLabel(bookingDraft.paymentMethod),
+                            color = TextWhite,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false)
+                        )
+                        Text(text = " ▾", color = TextMuted, fontSize = 12.sp, maxLines = 1, softWrap = false)
                     }
                     Text(
                         text = "Apply Promo →",
                         color = EmeraldGreen,
                         fontSize = 11.sp,
                         fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        softWrap = false,
                         modifier = Modifier.clickable { DialogController.show(RiderPopupType.PROMO_APPLIED) }
                     )
                 }
 
                 if (corpAccount?.status in listOf("APPROVED", "ACTIVE")) {
-                    Spacer(modifier = Modifier.height(10.dp))
+                    Spacer(modifier = Modifier.height(8.dp))
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -1372,10 +1915,18 @@ fun VehicleFareMatrixScreen(onNavigate: (String) -> Unit) {
                                 .clip(RoundedCornerShape(8.dp))
                                 .background(if (!isCorporateBilling) SapphirePrimary else Color.Transparent)
                                 .clickable { isCorporateBilling = false }
-                                .padding(vertical = 8.dp),
+                                .padding(vertical = 8.dp, horizontal = 4.dp),
                             contentAlignment = Alignment.Center
                         ) {
-                            Text("👤 Personal Ride", color = if (!isCorporateBilling) TextWhite else TextMuted, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                            Text(
+                                text = "👤 Personal",
+                                color = if (!isCorporateBilling) TextWhite else TextMuted,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis
+                            )
                         }
                         Box(
                             modifier = Modifier
@@ -1383,21 +1934,30 @@ fun VehicleFareMatrixScreen(onNavigate: (String) -> Unit) {
                                 .clip(RoundedCornerShape(8.dp))
                                 .background(if (isCorporateBilling) ElectricCyan else Color.Transparent)
                                 .clickable { isCorporateBilling = true }
-                                .padding(vertical = 8.dp),
+                                .padding(vertical = 8.dp, horizontal = 4.dp),
                             contentAlignment = Alignment.Center
                         ) {
-                            Text("🏢 Corporate Ride", color = if (isCorporateBilling) CanvasBlack else TextMuted, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                            Text(
+                                text = "🏢 Corporate",
+                                color = if (isCorporateBilling) CanvasBlack else TextMuted,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis
+                            )
                         }
                     }
                 }
 
-                Spacer(modifier = Modifier.height(12.dp))
+                Spacer(modifier = Modifier.height(10.dp))
 
                 var isBooking by remember { mutableStateOf(false) }
 
                 val selectedTier = fareComparisons.firstOrNull { it.code == selectedCategory }
                 val selectedTierName = selectedTier?.name ?: "Ride"
-                val canBook = !isLoading && errorMessage == null && selectedTier != null && (selectedTier.estimate?.estimatedFareRupees ?: 0.0) > 0.0
+                val canBook = !isLoading && errorMessage == null && selectedTier != null &&
+                    (selectedTier.estimate?.estimatedFareRupees ?: 0.0) > 0.0
 
                 val buttonText = when {
                     isBooking -> "Requesting Live Pilot..."
@@ -1424,7 +1984,9 @@ fun VehicleFareMatrixScreen(onNavigate: (String) -> Unit) {
                                 estimateId = selectedTier?.estimate?.estimateId,
                                 paymentMethod = if (isCorporateBilling) "CORPORATE_BILLING" else bookingDraft.paymentMethod,
                                 bookingMode = if (isCorporateBilling) "CORPORATE_BILLING" else "STANDARD",
-                                businessCostCenter = if (isCorporateBilling) corpAccount?.membership?.costCenter ?: corpAccount?.defaultCostCenter else null,
+                                businessCostCenter = if (isCorporateBilling) {
+                                    corpAccount?.membership?.costCenter ?: corpAccount?.defaultCostCenter
+                                } else null,
                                 pickupLat = bookingDraft.pickupLat,
                                 pickupLng = bookingDraft.pickupLng,
                                 destLat = bookingDraft.destinationLat,
@@ -1450,46 +2012,71 @@ fun VehicleFareMatrixScreen(onNavigate: (String) -> Unit) {
 // =============================================================================
 @Composable
 fun ScheduleRideScreen(onNavigate: (String) -> Unit) {
+    val scope = rememberCoroutineScope()
     val bookingDraft by RiderRepository.bookingDraft.collectAsState()
     var flightNo by remember { mutableStateOf("") }
     var pickupDate by remember { mutableStateOf("Tomorrow, 07:30 AM") }
+    var isScheduling by remember { mutableStateOf(false) }
 
     Column(
         modifier = Modifier
             .fillMaxSize()
             .background(CanvasBlack)
+            .imePadding()
+            .verticalScroll(rememberScrollState())
             .padding(16.dp)
     ) {
-        NeoHeader(title = "Schedule Later & Airport", subtitle = "Reserve rides with automatic flight sync", onBack = { onNavigate("map_home") })
+        NeoHeader(
+            title = "Schedule Later & Airport",
+            subtitle = "Reserve rides with automatic flight sync",
+            onBack = { onNavigate("map_home") }
+        )
         Spacer(modifier = Modifier.height(16.dp))
 
         NeoCard {
-            NeoTextField(value = pickupDate, onValueChange = { pickupDate = it }, placeholder = "Pickup Date & Time", label = "Scheduled Pickup")
+            NeoTextField(
+                value = pickupDate,
+                onValueChange = { pickupDate = it },
+                placeholder = "YYYY-MM-DD HH:mm",
+                label = "Scheduled Pickup"
+            )
             Spacer(modifier = Modifier.height(14.dp))
-            NeoTextField(value = flightNo, onValueChange = { flightNo = it }, placeholder = "Flight Number (Optional)", label = "Airport Flight Number", trailingText = "AUTO-SYNC ✈️")
+            NeoTextField(
+                value = flightNo,
+                onValueChange = { flightNo = it },
+                placeholder = "Flight Number (Optional)",
+                label = "Airport Flight Number",
+                trailingText = "AUTO-SYNC ✈️"
+            )
             Spacer(modifier = Modifier.height(20.dp))
-            NeoButton(text = "Confirm Scheduled Ride", onClick = {
-                val cleanInput = pickupDate.trim()
-                val scheduledIso = runCatching {
-                    SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US).apply {
-                        isLenient = false
-                        timeZone = TimeZone.getDefault()
-                    }.parse(cleanInput)?.let { parsedDate ->
-                        SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", Locale.US).apply {
-                            timeZone = TimeZone.getTimeZone("UTC")
-                        }.format(parsedDate)
-                    }
-                }.getOrNull() ?: SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", Locale.US).apply {
-                    timeZone = TimeZone.getTimeZone("UTC")
-                }.format(Date(System.currentTimeMillis() + 86_400_000L))
+            NeoButton(
+                text = if (isScheduling) "Scheduling Ride..." else "Confirm Scheduled Ride",
+                enabled = !isScheduling,
+                onClick = {
+                    val cleanInput = pickupDate.trim()
+                    val scheduledIso = runCatching {
+                        SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US).apply {
+                            isLenient = false
+                            timeZone = TimeZone.getDefault()
+                        }.parse(cleanInput)?.let { parsedDate ->
+                            SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", Locale.US).apply {
+                                timeZone = TimeZone.getTimeZone("UTC")
+                            }.format(parsedDate)
+                        }
+                    }.getOrNull() ?: SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", Locale.US).apply {
+                        timeZone = TimeZone.getTimeZone("UTC")
+                    }.format(Date(System.currentTimeMillis() + 86_400_000L))
 
-                CoroutineScope(Dispatchers.IO).launch {
-                    val res = RiderRepository.scheduleRideBooking(
-                        pickup = bookingDraft.pickupAddress,
-                        dest = bookingDraft.destinationAddress,
-                        pickupTimeIso = scheduledIso
-                    )
-                    kotlinx.coroutines.withContext(Dispatchers.Main) {
+                    scope.launch {
+                        isScheduling = true
+                        val res = withContext(Dispatchers.IO) {
+                            RiderRepository.scheduleRideBooking(
+                                pickup = bookingDraft.pickupAddress,
+                                dest = bookingDraft.destinationAddress,
+                                pickupTimeIso = scheduledIso
+                            )
+                        }
+                        isScheduling = false
                         if (res.isSuccess) {
                             DialogController.showToast("Ride scheduled for $cleanInput!")
                             onNavigate("map_home")
@@ -1501,7 +2088,7 @@ fun ScheduleRideScreen(onNavigate: (String) -> Unit) {
                         }
                     }
                 }
-            })
+            )
         }
     }
 }
@@ -1522,9 +2109,15 @@ fun BookForGuestScreen(onNavigate: (String) -> Unit) {
         modifier = Modifier
             .fillMaxSize()
             .background(CanvasBlack)
+            .imePadding()
+            .verticalScroll(rememberScrollState())
             .padding(16.dp)
     ) {
-        NeoHeader(title = "Book for Guest / Family", subtitle = "SMS tracking link sent to passenger", onBack = { onNavigate("map_home") })
+        NeoHeader(
+            title = "Book for Guest / Family",
+            subtitle = "SMS tracking link sent to passenger",
+            onBack = { onNavigate("map_home") }
+        )
         Spacer(modifier = Modifier.height(16.dp))
 
         NeoCard {
@@ -1542,8 +2135,8 @@ fun BookForGuestScreen(onNavigate: (String) -> Unit) {
                         DialogController.showToast("Enter valid guest name and 10-digit phone number.")
                         return@NeoButton
                     }
-                    if (!com.vaisentra.mobility.rider.data.NativeLocationEvaluator.isValidCoordinate(bookingDraft.pickupLat, bookingDraft.pickupLng) ||
-                        !com.vaisentra.mobility.rider.data.NativeLocationEvaluator.isValidCoordinate(bookingDraft.destinationLat, bookingDraft.destinationLng)
+                    if (!NativeLocationEvaluator.isValidCoordinate(bookingDraft.pickupLat, bookingDraft.pickupLng) ||
+                        !NativeLocationEvaluator.isValidCoordinate(bookingDraft.destinationLat, bookingDraft.destinationLng)
                     ) {
                         DialogController.showToast("Select pickup and destination before booking for a guest.")
                         return@NeoButton
@@ -1553,7 +2146,7 @@ fun BookForGuestScreen(onNavigate: (String) -> Unit) {
                         val catId = categories.firstOrNull {
                             it.id == bookingDraft.selectedCategoryCode || it.code == bookingDraft.selectedCategoryCode
                         }?.id ?: categories.firstOrNull()?.id ?: bookingDraft.selectedCategoryCode
-                        val result = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                        val result = withContext(Dispatchers.IO) {
                             RiderRepository.createRideBooking(
                                 pickupAddress = bookingDraft.pickupAddress,
                                 destinationAddress = bookingDraft.destinationAddress,

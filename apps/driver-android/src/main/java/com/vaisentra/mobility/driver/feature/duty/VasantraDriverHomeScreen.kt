@@ -95,8 +95,11 @@ import com.vaisentra.mobility.driver.data.DriverEarningsSummaryDto
 import com.vaisentra.mobility.driver.data.DriverLiveLocation
 import com.vaisentra.mobility.driver.data.DriverLocationManager
 import com.vaisentra.mobility.driver.data.DriverRepository
+import com.vaisentra.mobility.driver.data.DriverWebSocketClient
 import androidx.compose.runtime.collectAsState
 import com.vaisentra.mobility.driver.theme.DriverGoTheme
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
 
 @Composable
 fun VasantraDriverHomeScreen(
@@ -111,9 +114,7 @@ fun VasantraDriverHomeScreen(
     val dailyTarget by DriverRepository.dailyTarget.collectAsState()
 
     val hasActiveRide = remember(activeRide?.id, activeRide?.status) {
-        activeRide != null &&
-        !activeRide?.id.isNullOrBlank() &&
-        activeRide?.status?.uppercase() in listOf("ASSIGNED", "ARRIVED", "IN_PROGRESS", "STARTED")
+        activeRide?.isActiveStatus() == true
     }
     val hasActiveOffer = remember(activeOffer?.rideId) {
         activeOffer != null && !activeOffer?.rideId.isNullOrBlank()
@@ -174,30 +175,49 @@ fun VasantraDriverHomeScreen(
         }
         com.vaisentra.mobility.driver.fcm.DriverFcmManager.syncTokenIfAuthenticated(context)
 
-        DriverRepository.fetchDriverProfile()
-        DriverRepository.fetchEarningsSummary()
-        DriverRepository.fetchDailyTargets()
-        DriverRepository.fetchActiveRide()
-        DriverRepository.fetchUnreadNotificationsCount()
+        coroutineScope {
+            launch { DriverRepository.fetchMapConfig() }
+            launch { DriverRepository.fetchDriverProfile() }
+            launch { DriverRepository.fetchDriverAvailability() }
+            launch { DriverRepository.fetchEarningsSummary() }
+            launch { DriverRepository.fetchDailyTargets() }
+            launch { DriverRepository.fetchActiveRide() }
+            launch { DriverRepository.fetchUnreadNotificationsCount() }
+        }
     }
 
     LaunchedEffect(isOnline) {
         if (isOnline) {
-            DriverRepository.fetchActiveOffers()
-            DriverRepository.fetchActiveRide()
+            DriverWebSocketClient.connectDispatchChannel()
+            coroutineScope {
+                launch { DriverRepository.fetchActiveOffers() }
+                launch { DriverRepository.fetchActiveRide() }
+            }
             var loopTicks = 0
             while (true) {
                 delay(5000)
                 if (DriverRepository.isOnline.value) {
-                    if (DriverRepository.activeRide.value == null) {
+                    val dispatchWsConnected = DriverWebSocketClient.isDispatchConnected.value
+                    val rideWsConnected = DriverWebSocketClient.isRideTrackingConnected.value
+                    val currentActiveRide = DriverRepository.activeRide.value
+
+                    // Gate high-frequency REST polling when corresponding WebSocket channel is healthy.
+                    if (!dispatchWsConnected && currentActiveRide == null) {
                         DriverRepository.fetchActiveOffers()
                     }
-                    DriverRepository.fetchActiveRide()
+                    if (!rideWsConnected && currentActiveRide != null) {
+                        DriverRepository.fetchActiveRide()
+                    } else if (!dispatchWsConnected && currentActiveRide == null) {
+                        DriverRepository.fetchActiveRide()
+                    }
+
                     loopTicks++
-                    // Every 5 ticks (~17-20 seconds), refresh live earnings & target metrics from backend
-                    if (loopTicks % 5 == 0) {
-                        DriverRepository.fetchEarningsSummary()
-                        DriverRepository.fetchDailyTargets()
+                    // Every 6 ticks (~30 seconds), refresh live earnings & target metrics from backend
+                    if (loopTicks % 6 == 0) {
+                        coroutineScope {
+                            launch { DriverRepository.fetchEarningsSummary() }
+                            launch { DriverRepository.fetchDailyTargets() }
+                        }
                     }
                 }
             }
@@ -375,11 +395,16 @@ fun VasantraDriverHomeScreen(
                     .padding(start = 14.dp, end = 14.dp, bottom = 14.dp)
             ) {
                 activeRide?.let { ride ->
+                    val statusRoute = when (ride.status.uppercase()) {
+                        "ASSIGNED" -> "pickup_nav"
+                        "ARRIVED" -> "arrived"
+                        else -> "in_trip_nav"
+                    }
                     VasantraCurrentRideCard(
                         modifier = Modifier.fillMaxWidth(),
                         activeRide = ride,
-                        onNavigateClick = { onNavigate("navigation") },
-                        onEndRideClick = { onNavigate("end_ride") }
+                        onNavigateClick = { onNavigate(statusRoute) },
+                        onEndRideClick = { onNavigate(statusRoute) }
                     )
                 }
             }
@@ -501,7 +526,7 @@ fun VasantraMapSection(
     onRecenterClick: () -> Unit = {}
 ) {
     val liveLoc = location ?: DriverRepository.driverLocation.collectAsState().value
-    var showNativeMap by remember { mutableStateOf(false) }
+    var showNativeMap by remember { mutableStateOf(true) }
 
     Card(
         modifier = modifier,
@@ -522,7 +547,8 @@ fun VasantraMapSection(
                         driverLat = liveLoc.latitude,
                         driverLng = liveLoc.longitude,
                         headingDegrees = liveLoc.heading,
-                        onRecenterClicked = onRecenterClick
+                        onRecenterClicked = onRecenterClick,
+                        onMapUnavailable = { showNativeMap = false }
                     )
                 }
             } else {
@@ -751,7 +777,10 @@ fun VasantraRideRequestCard(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.weight(1f)
+                ) {
                     // Green lightning bolt icon
                     Canvas(modifier = Modifier.size(22.dp)) {
                         val boltPath = Path().apply {
@@ -768,21 +797,27 @@ fun VasantraRideRequestCard(
 
                     Spacer(modifier = Modifier.width(8.dp))
 
-                    Column {
+                    Column(modifier = Modifier.weight(1f)) {
                         Text(
                             text = stringResource(id = R.string.ride_request_tag),
                             fontSize = 17.sp,
                             fontWeight = FontWeight.Bold,
-                            color = Color(0xFF0F172A)
+                            color = Color(0xFF0F172A),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                         Text(
                             text = offer?.vehicleCategory?.ifBlank { "Category unavailable" } ?: "No active offer",
                             fontSize = 12.sp,
                             color = Color(0xFF6B7280),
-                            fontWeight = FontWeight.Medium
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                 }
+
+                Spacer(modifier = Modifier.width(8.dp))
 
                 Column(horizontalAlignment = Alignment.End) {
                     Text(
@@ -1057,7 +1092,10 @@ fun VasantraCurrentRideCard(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.weight(1f)
+                ) {
                     // White Car icon
                     Canvas(modifier = Modifier.size(24.dp)) {
                         val carPath = Path().apply {
@@ -1081,11 +1119,15 @@ fun VasantraCurrentRideCard(
                         text = stringResource(id = R.string.current_ride_tag),
                         color = Color.White,
                         fontSize = 18.sp,
-                        fontWeight = FontWeight.Bold
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
 
-                // En Route Tag Pill
+                Spacer(modifier = Modifier.width(8.dp))
+
+                // Status Tag Pill
                 Box(
                     modifier = Modifier
                         .clip(RoundedCornerShape(20.dp))
@@ -1097,7 +1139,9 @@ fun VasantraCurrentRideCard(
                         text = activeRide?.status?.replace("_", " ") ?: stringResource(id = R.string.tag_en_route),
                         color = Color(0xFF059669),
                         fontSize = 13.sp,
-                        fontWeight = FontWeight.Bold
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
             }
@@ -1108,7 +1152,9 @@ fun VasantraCurrentRideCard(
                 text = activeRide?.pickupAddress?.takeIf { it.isNotBlank() }?.let { "Pickup: $it" } ?: stringResource(id = R.string.sample_current_pickup),
                 fontSize = 13.sp,
                 color = Color(0xFFE2E8F0),
-                fontWeight = FontWeight.Medium
+                fontWeight = FontWeight.Medium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
             )
 
             Spacer(modifier = Modifier.height(2.dp))
@@ -1117,7 +1163,9 @@ fun VasantraCurrentRideCard(
                 text = activeRide?.destinationAddress?.takeIf { it.isNotBlank() }?.let { "Drop: $it" } ?: stringResource(id = R.string.sample_current_drop),
                 fontSize = 13.sp,
                 color = Color(0xFFE2E8F0),
-                fontWeight = FontWeight.Medium
+                fontWeight = FontWeight.Medium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
             )
 
             Spacer(modifier = Modifier.height(14.dp))
@@ -1135,10 +1183,10 @@ fun VasantraCurrentRideCard(
                 ) {
                     Canvas(modifier = Modifier.fillMaxWidth()) {
                         val strokeW = 4.dp.toPx()
-                        val progressFraction = when (activeRide?.status) {
+                        val progressFraction = when (activeRide?.status?.uppercase()) {
                             "ASSIGNED" -> 0.25f
                             "ARRIVED" -> 0.5f
-                            "IN_PROGRESS" -> 0.75f
+                            "IN_PROGRESS", "PAUSED", "STARTED" -> 0.75f
                             else -> 0.6f
                         }
                         val activeWidth = size.width * progressFraction
@@ -1543,7 +1591,9 @@ fun VasantraSosBannerCard(
                     text = stringResource(id = R.string.emergency_assistance),
                     fontSize = 13.sp,
                     fontWeight = FontWeight.Medium,
-                    color = Color(0xFF991B1B)
+                    color = Color(0xFF991B1B),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
 
@@ -1582,7 +1632,10 @@ fun VasantraBonusCard(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.weight(1f)
+                ) {
                     // Trophy icon
                     Canvas(modifier = Modifier.size(24.dp)) {
                         val cupPath = Path().apply {
@@ -1599,21 +1652,27 @@ fun VasantraBonusCard(
 
                     Spacer(modifier = Modifier.width(12.dp))
 
-                    Column {
+                    Column(modifier = Modifier.weight(1f)) {
                         Text(
                             text = stringResource(id = R.string.bonus_title),
                             fontSize = 14.sp,
                             fontWeight = FontWeight.Bold,
-                            color = Color(0xFFFACC15)
+                            color = Color(0xFFFACC15),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                         Text(
                             text = if (dailyTarget.targetRides > 0) "Complete ${dailyTarget.targetRides} rides for ₹${"%.0f".format(dailyTarget.rewardRupees)}" else "No active daily bonus target",
                             fontSize = 13.sp,
                             fontWeight = FontWeight.Medium,
-                            color = Color.White
+                            color = Color.White,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                 }
+
+                Spacer(modifier = Modifier.width(8.dp))
 
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
@@ -1678,7 +1737,10 @@ fun VasantraMoreFeaturesGrid(
                 text = stringResource(id = R.string.more_features_title),
                 fontSize = 16.sp,
                 fontWeight = FontWeight.Bold,
-                color = Color(0xFF0F172A)
+                color = Color(0xFF0F172A),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
             )
 
             Text(

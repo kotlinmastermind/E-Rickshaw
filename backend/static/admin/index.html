@@ -216,6 +216,10 @@
                 class="tab-btn px-3 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 text-slate-400 hover:text-white transition-all whitespace-nowrap">
                 <i data-lucide="map-pin" class="w-3.5 h-3.5 text-amber-glow"></i> Geofences & Surge
             </button>
+            <button onclick="switchTab('places')" id="tab-btn-places"
+                class="tab-btn px-3 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 text-slate-400 hover:text-white transition-all whitespace-nowrap">
+                <i data-lucide="compass" class="w-3.5 h-3.5 text-emerald-glow"></i> Verified Places
+            </button>
             <button onclick="switchTab('disputes')" id="tab-btn-disputes"
                 class="tab-btn px-3 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 text-slate-400 hover:text-white transition-all whitespace-nowrap">
                 <i data-lucide="scale" class="w-3.5 h-3.5 text-purple-400"></i> Disputes & Refunds
@@ -382,6 +386,40 @@
             <!-- Mapbox GL JS Full-Screen Map Container -->
             <div id="command-map" class="flex-1 w-full h-full z-0"></div>
 
+            <!-- Floating Indian Place & PIN Search Bar on Command Map -->
+            <div class="absolute top-28 left-6 z-20 w-[26rem] max-w-[calc(100vw-3rem)] pointer-events-auto">
+                <div class="glass-panel rounded-2xl border border-border p-2.5 shadow-2xl space-y-2">
+                    <div class="flex items-center gap-1.5">
+                        <div class="relative flex-1">
+                            <input type="text" id="command-map-place-search"
+                                placeholder="Search village, city, hospital, shop or PIN..."
+                                class="w-full bg-card border border-border rounded-xl pl-3 pr-8 py-1.5 text-xs text-white placeholder-slate-400 focus:outline-none focus:border-cyan-glow/60">
+                            <button type="button" id="command-map-search-clear" title="Clear Search"
+                                class="hidden absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-white text-xs">✕</button>
+                        </div>
+                        <select id="command-map-place-type"
+                            class="bg-card border border-border rounded-xl px-2 py-1.5 text-[11px] text-slate-200 font-mono focus:outline-none focus:border-cyan-glow/60">
+                            <option value="">All Types</option>
+                            <option value="CITY">CITY</option>
+                            <option value="VILLAGE">VILLAGE</option>
+                            <option value="LOCALITY">LOCALITY</option>
+                            <option value="HOSPITAL">HOSPITAL</option>
+                            <option value="SHOP">SHOP</option>
+                            <option value="TRANSIT">TRANSIT</option>
+                            <option value="PINCODE">PIN</option>
+                            <option value="LANDMARK">LANDMARK</option>
+                        </select>
+                        <button type="button" id="command-map-search-btn"
+                            class="px-3 py-1.5 rounded-xl bg-cyan-glow text-black font-bold text-xs hover:opacity-90 transition-all">
+                            Go
+                        </button>
+                    </div>
+                    <div id="command-map-search-results"
+                        class="hidden max-h-64 overflow-y-auto divide-y divide-border rounded-xl bg-surface/95 border border-border">
+                    </div>
+                </div>
+            </div>
+
             <!-- Floating Map Filter & Corridor Navigation Overlay -->
             <div
                 class="absolute bottom-6 left-6 z-20 flex flex-wrap items-center gap-2 glass-panel p-2.5 rounded-2xl border border-border shadow-2xl">
@@ -403,7 +441,7 @@
                 </button>
                 <button onclick="filterMap('riders')" id="filter-riders"
                     class="map-filter-btn px-3 py-1 rounded-xl text-xs font-semibold bg-surface hover:bg-card text-amber-glow border border-amber-glow/30 font-mono">
-                    🟡 Waiting Riders (5)
+                    🟡 Waiting Riders (<span id="filter-riders-count">0</span>)
                 </button>
 
                 <div class="h-4 w-px bg-border mx-1"></div>
@@ -1493,6 +1531,156 @@
         </section>
 
         <!-- ============================================================== -->
+        <!-- TAB 9B: VERIFIED INDIAN PLACES & PIN REGISTRY                  -->
+        <!-- ============================================================== -->
+        <section id="section-places" class="tab-section hidden flex-1 p-6 overflow-y-auto space-y-6">
+            <div class="flex flex-wrap items-center justify-between gap-3">
+                <div>
+                    <h2 class="text-xl font-bold text-white flex items-center gap-2 text-emerald-glow">
+                        <i data-lucide="compass" class="w-6 h-6 text-emerald-glow"></i>
+                        Verified Indian Places & PIN Code Registry
+                    </h2>
+                    <p class="text-xs text-slate-400">Curated cities, villages, hospitals, shops, transit hubs & 6-digit Indian PINs for pickup/drop geocoding</p>
+                </div>
+                <div class="flex items-center gap-2">
+                    <button type="button" onclick="seedBaselineVerifiedPlaces()"
+                        class="px-3.5 py-1.5 rounded-xl bg-emerald-glow text-black font-extrabold text-xs hover:opacity-90 flex items-center gap-1.5 transition-all">
+                        <i data-lucide="sparkles" class="w-3.5 h-3.5"></i> Seed Baseline Places
+                    </button>
+                    <button type="button" onclick="loadVerifiedPlacesData()"
+                        class="px-3 py-1.5 rounded-xl bg-card border border-border text-xs text-slate-300 hover:text-cyan-glow flex items-center gap-1.5 transition-all">
+                        <i data-lucide="refresh-cw" class="w-3.5 h-3.5"></i> Refresh Places
+                    </button>
+                </div>
+            </div>
+
+            <!-- Upsert Verified Place Card -->
+            <div class="glass-card p-5 rounded-2xl border border-border space-y-4">
+                <h3 class="text-sm font-bold text-white flex items-center gap-2">
+                    <i data-lucide="map-pin" class="w-4 h-4 text-emerald-glow"></i> Add or Update Verified Place
+                </h3>
+                <div class="grid grid-cols-1 md:grid-cols-4 gap-3">
+                    <div>
+                        <label class="block text-[11px] text-slate-400 mb-1">Place Name *</label>
+                        <input type="text" id="vp-name" placeholder="e.g. AIIMS Patna"
+                            class="w-full bg-card border border-border rounded-xl px-3 py-2 text-xs text-white focus:outline-none focus:border-emerald-glow/50">
+                    </div>
+                    <div>
+                        <label class="block text-[11px] text-slate-400 mb-1">Place Type *</label>
+                        <select id="vp-type"
+                            class="w-full bg-card border border-border rounded-xl px-3 py-2 text-xs text-white font-mono focus:outline-none focus:border-emerald-glow/50">
+                            <option value="LANDMARK">LANDMARK</option>
+                            <option value="CITY">CITY</option>
+                            <option value="VILLAGE">VILLAGE</option>
+                            <option value="LOCALITY">LOCALITY</option>
+                            <option value="HOSPITAL">HOSPITAL</option>
+                            <option value="SHOP">SHOP</option>
+                            <option value="TRANSIT">TRANSIT</option>
+                            <option value="PINCODE">PINCODE</option>
+                            <option value="DISTRICT">DISTRICT</option>
+                            <option value="ADDRESS">ADDRESS</option>
+                        </select>
+                    </div>
+                    <div>
+                        <label class="block text-[11px] text-slate-400 mb-1">6-Digit PIN Code</label>
+                        <input type="text" id="vp-pincode" placeholder="e.g. 801507" maxlength="6"
+                            class="w-full bg-card border border-border rounded-xl px-3 py-2 text-xs text-white font-mono focus:outline-none focus:border-emerald-glow/50">
+                    </div>
+                    <div>
+                        <label class="block text-[11px] text-slate-400 mb-1">City / Town</label>
+                        <input type="text" id="vp-city" placeholder="e.g. Patna"
+                            class="w-full bg-card border border-border rounded-xl px-3 py-2 text-xs text-white focus:outline-none focus:border-emerald-glow/50">
+                    </div>
+                    <div>
+                        <label class="block text-[11px] text-slate-400 mb-1">District</label>
+                        <input type="text" id="vp-district" placeholder="e.g. Patna"
+                            class="w-full bg-card border border-border rounded-xl px-3 py-2 text-xs text-white focus:outline-none focus:border-emerald-glow/50">
+                    </div>
+                    <div>
+                        <label class="block text-[11px] text-slate-400 mb-1">State</label>
+                        <input type="text" id="vp-state" placeholder="e.g. Bihar"
+                            class="w-full bg-card border border-border rounded-xl px-3 py-2 text-xs text-white focus:outline-none focus:border-emerald-glow/50">
+                    </div>
+                    <div>
+                        <label class="block text-[11px] text-slate-400 mb-1">Latitude *</label>
+                        <input type="number" step="0.000001" id="vp-lat" placeholder="25.5615"
+                            class="w-full bg-card border border-border rounded-xl px-3 py-2 text-xs text-white font-mono focus:outline-none focus:border-emerald-glow/50">
+                    </div>
+                    <div>
+                        <label class="block text-[11px] text-slate-400 mb-1">Longitude *</label>
+                        <input type="number" step="0.000001" id="vp-lng" placeholder="85.0441"
+                            class="w-full bg-card border border-border rounded-xl px-3 py-2 text-xs text-white font-mono focus:outline-none focus:border-emerald-glow/50">
+                    </div>
+                </div>
+                <div class="grid grid-cols-1 md:grid-cols-3 gap-3 items-end">
+                    <div class="md:col-span-2">
+                        <label class="block text-[11px] text-slate-400 mb-1">Full Address *</label>
+                        <input type="text" id="vp-full-address" placeholder="Full street / village / PIN address"
+                            class="w-full bg-card border border-border rounded-xl px-3 py-2 text-xs text-white focus:outline-none focus:border-emerald-glow/50">
+                    </div>
+                    <div class="flex items-center justify-between gap-3">
+                        <label class="flex items-center gap-2 text-xs text-slate-300 cursor-pointer">
+                            <input type="checkbox" id="vp-is-verified" checked class="rounded border-border bg-card">
+                            Verified
+                        </label>
+                        <button type="button" onclick="submitUpsertVerifiedPlace()"
+                            class="px-5 py-2 rounded-xl bg-emerald-glow text-black font-bold text-xs hover:opacity-90 shadow-lg shadow-emerald-glow/20">
+                            Save Verified Place
+                        </button>
+                    </div>
+                </div>
+            </div>
+
+            <!-- Verified Places Directory Table -->
+            <div class="glass-card rounded-2xl overflow-hidden border border-border shadow-xl">
+                <div class="p-4 border-b border-border flex flex-wrap items-center justify-between gap-3">
+                    <h3 class="text-xs font-bold text-white uppercase tracking-wider font-mono">
+                        Verified Places Directory (<span id="vp-total-count">0</span>)
+                    </h3>
+                    <div class="flex flex-wrap items-center gap-2">
+                        <input type="text" id="vp-filter-query" placeholder="Filter name, city, PIN..."
+                            class="bg-card border border-border rounded-xl px-3 py-1.5 text-xs text-white focus:outline-none focus:border-emerald-glow/50">
+                        <select id="vp-filter-type"
+                            class="bg-card border border-border rounded-xl px-2.5 py-1.5 text-xs text-slate-200 font-mono">
+                            <option value="">All Types</option>
+                            <option value="CITY">CITY</option>
+                            <option value="VILLAGE">VILLAGE</option>
+                            <option value="LOCALITY">LOCALITY</option>
+                            <option value="HOSPITAL">HOSPITAL</option>
+                            <option value="SHOP">SHOP</option>
+                            <option value="TRANSIT">TRANSIT</option>
+                            <option value="PINCODE">PINCODE</option>
+                            <option value="LANDMARK">LANDMARK</option>
+                        </select>
+                        <button type="button" onclick="loadVerifiedPlacesData()"
+                            class="px-3 py-1.5 rounded-xl bg-surface border border-border text-xs text-emerald-glow hover:bg-card">
+                            Filter
+                        </button>
+                    </div>
+                </div>
+                <div class="overflow-x-auto">
+                    <table class="w-full text-left text-xs">
+                        <thead class="bg-surface/90 text-slate-400 uppercase font-mono text-[10px] tracking-wider border-b border-border">
+                            <tr>
+                                <th class="py-3 px-4">Place & Address</th>
+                                <th class="py-3 px-4">Type</th>
+                                <th class="py-3 px-4">City / PIN</th>
+                                <th class="py-3 px-4">Coordinates</th>
+                                <th class="py-3 px-4">Status</th>
+                                <th class="py-3 px-4 text-right">Actions</th>
+                            </tr>
+                        </thead>
+                        <tbody id="verified-places-table-body" class="divide-y divide-border text-slate-300">
+                            <tr>
+                                <td colspan="6" class="py-6 text-center text-slate-500 font-mono">Click Verified Places or Refresh to load curated Indian places...</td>
+                            </tr>
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+        </section>
+
+        <!-- ============================================================== -->
         <!-- TAB 10: DISPUTES, REFUNDS & WALLET COMPENSATIONS               -->
         <!-- ============================================================== -->
         <section id="section-disputes" class="tab-section hidden flex-1 p-6 overflow-y-auto space-y-6">
@@ -2544,6 +2732,10 @@
             driverEarningsOffset: 0,
             geofences: [],
             surgeRules: [],
+            verifiedPlaces: [],
+            mapSearchResults: [],
+            searchMarker: null,
+            mapSearchSessionToken: (typeof crypto !== 'undefined' && crypto.randomUUID) ? crypto.randomUUID() : ('sess-' + Math.random().toString(36).slice(2)),
             disputes: [],
             auditLogs: [],
             activeSettlePayout: null,
@@ -2571,6 +2763,7 @@
         document.addEventListener('DOMContentLoaded', () => {
             lucide.createIcons();
             updateAdminProfileBadge();
+            initCommandMapSearch();
             initMapboxMap();
             loadInitialData();
             // WebSocket starts only after an authenticated admin session is available.
@@ -2582,7 +2775,13 @@
         const _nativeFetch = window.fetch.bind(window);
         window.fetch = async (input, init = {}) => {
             const url = typeof input === 'string' ? input : (input && input.url) || '';
-            const isAdminApi = url.startsWith('/api/v1/admin/') || url.includes('/admin/');
+            const isAdminApi =
+                url.startsWith('/api/v1/admin/') ||
+                url.includes('/admin/') ||
+                url.startsWith('/api/v1/vehicles/categories') ||
+                url.includes('/api/v1/vehicles/categories') ||
+                url.startsWith('/api/v1/location/admin/') ||
+                url.includes('/api/v1/location/admin/');
             if (!isAdminApi) {
                 return _nativeFetch(input, init);
             }
@@ -2857,6 +3056,8 @@
             } else if (tabId === 'geofences') {
                 loadGeofencesData();
                 loadSurgeRulesData();
+            } else if (tabId === 'places') {
+                loadVerifiedPlacesData();
             } else if (tabId === 'disputes') {
                 loadDisputesData();
             } else if (tabId === 'audit') {
@@ -2898,6 +3099,7 @@
                 STATE.map.addControl(new mapboxgl.NavigationControl({ showCompass: true }), 'bottom-right');
                 STATE.map.on('load', () => {
                     STATE.mapReady = true;
+                    renderGeofencePolygons();
                     renderMapMarkers();
                     fitMapToLiveEntities();
                 });
@@ -3211,6 +3413,471 @@
             STATE.routePolyline = null;
         }
 
+        function _zonePolygonColor(zone) {
+            if (!zone || !zone.is_active) return '#64748B';
+            const t = String(zone.zone_type || '').toUpperCase();
+            if (t === 'SERVICE_AREA') return '#10B981';
+            if (t === 'AIRPORT_ZONE') return '#00F2FE';
+            if (t === 'HIGH_DENSITY_CORRIDOR') return '#F59E0B';
+            if (t === 'RESTRICTED_ZONE' || t === 'RESTRICTED') return '#EF4444';
+            return '#38BDF8';
+        }
+
+        function _extractZoneRing(zone) {
+            let coords = zone && zone.coordinates;
+            if (typeof coords === 'string') {
+                try { coords = JSON.parse(coords); } catch (_) { coords = []; }
+            }
+            if (!Array.isArray(coords) || coords.length < 3) return null;
+            const ring = coords
+                .map(pt => Array.isArray(pt) ? [Number(pt[0]), Number(pt[1])] : [Number(pt?.lng), Number(pt?.lat)])
+                .filter(pair => Number.isFinite(pair[0]) && Number.isFinite(pair[1]));
+            if (ring.length < 3) return null;
+            const first = ring[0];
+            const last = ring[ring.length - 1];
+            if (first[0] !== last[0] || first[1] !== last[1]) {
+                ring.push([first[0], first[1]]);
+            }
+            return ring.length >= 4 ? ring : null;
+        }
+
+        function renderGeofencePolygons() {
+            if (!STATE.map || !STATE.mapReady) return;
+            const sourceId = 'admin-geofences-source';
+            const fillLayerId = 'admin-geofences-fill';
+            const outlineLayerId = 'admin-geofences-outline';
+            const features = [];
+            (STATE.geofences || []).forEach(zone => {
+                const ring = _extractZoneRing(zone);
+                if (!ring) return;
+                features.push({
+                    type: 'Feature',
+                    properties: {
+                        id: String(zone.id || ''),
+                        name: String(zone.name || 'Geofence'),
+                        zone_type: String(zone.zone_type || ''),
+                        city_code: String(zone.city_code || ''),
+                        surge_multiplier: Number(zone.surge_multiplier || 1.0),
+                        is_active: Boolean(zone.is_active),
+                        color: _zonePolygonColor(zone),
+                    },
+                    geometry: { type: 'Polygon', coordinates: [ring] },
+                });
+            });
+            const geojson = { type: 'FeatureCollection', features };
+            const existingSource = STATE.map.getSource(sourceId);
+            if (existingSource) {
+                existingSource.setData(geojson);
+                return;
+            }
+            STATE.map.addSource(sourceId, { type: 'geojson', data: geojson });
+            STATE.map.addLayer({
+                id: fillLayerId,
+                type: 'fill',
+                source: sourceId,
+                paint: {
+                    'fill-color': ['get', 'color'],
+                    'fill-opacity': ['case', ['boolean', ['get', 'is_active'], true], 0.14, 0.05],
+                },
+            });
+            STATE.map.addLayer({
+                id: outlineLayerId,
+                type: 'line',
+                source: sourceId,
+                paint: {
+                    'line-color': ['get', 'color'],
+                    'line-width': 2,
+                    'line-opacity': ['case', ['boolean', ['get', 'is_active'], true], 0.85, 0.35],
+                },
+            });
+            STATE.map.on('click', fillLayerId, (e) => {
+                const props = e?.features?.[0]?.properties;
+                if (props) {
+                    showToast(`${props.name} (${props.zone_type}) • ${Number(props.surge_multiplier || 1.0).toFixed(1)}x`);
+                }
+            });
+        }
+
+        function focusGeofenceOnMap(zone) {
+            if (!zone) return;
+            switchTab('map');
+            renderGeofencePolygons();
+            const ring = _extractZoneRing(zone);
+            if (ring && STATE.map && STATE.mapReady && typeof mapboxgl !== 'undefined') {
+                const bounds = new mapboxgl.LngLatBounds();
+                ring.forEach(pt => bounds.extend(pt));
+                if (!bounds.isEmpty()) {
+                    STATE.map.fitBounds(bounds, { padding: 90, maxZoom: 14, duration: 900 });
+                }
+            }
+            showToast(`Previewing ${zone.name} boundary on live map`);
+        }
+
+        function initCommandMapSearch() {
+            const input = document.getElementById('command-map-place-search');
+            const btn = document.getElementById('command-map-search-btn');
+            const clearBtn = document.getElementById('command-map-search-clear');
+            const resultsBox = document.getElementById('command-map-search-results');
+            if (!input || !btn) return;
+            const toggleClear = () => {
+                if (clearBtn) clearBtn.classList.toggle('hidden', !input.value.trim());
+            };
+            input.addEventListener('input', toggleClear);
+            input.addEventListener('keydown', (e) => {
+                if (e.key === 'Enter') {
+                    e.preventDefault();
+                    searchCommandMapPlaces();
+                }
+            });
+            btn.addEventListener('click', searchCommandMapPlaces);
+            clearBtn?.addEventListener('click', () => {
+                input.value = '';
+                toggleClear();
+                if (resultsBox) {
+                    resultsBox.innerHTML = '';
+                    resultsBox.classList.add('hidden');
+                }
+                STATE.searchMarker?.remove();
+                STATE.searchMarker = null;
+            });
+        }
+
+        async function searchCommandMapPlaces() {
+            const input = document.getElementById('command-map-place-search');
+            const typeSel = document.getElementById('command-map-place-type');
+            const resultsBox = document.getElementById('command-map-search-results');
+            if (!input || !resultsBox) return;
+            const query = input.value.trim();
+            if (!query) {
+                showToast('Enter a village, city, hospital, shop, or 6-digit PIN', 'error');
+                return;
+            }
+            const center = STATE.map?.getCenter?.();
+            const payload = {
+                query,
+                place_type: typeSel?.value || null,
+                session_token: STATE.mapSearchSessionToken,
+                limit: 8,
+            };
+            if (center && Number.isFinite(center.lat) && Number.isFinite(center.lng)) {
+                payload.proximity_lat = center.lat;
+                payload.proximity_lng = center.lng;
+            }
+            try {
+                const res = await fetch('/api/v1/location/search', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(payload),
+                });
+                const data = await res.json().catch(() => ({}));
+                if (!res.ok) {
+                    showToast(data.detail || 'Place search failed', 'error');
+                    return;
+                }
+                const results = Array.isArray(data.results) ? data.results : [];
+                STATE.mapSearchResults = results;
+                resultsBox.replaceChildren();
+                resultsBox.classList.remove('hidden');
+                if (!results.length) {
+                    const empty = document.createElement('div');
+                    empty.className = 'p-3 text-xs text-slate-400 font-mono text-center';
+                    empty.textContent = 'No Indian places or PINs matched "' + query + '".';
+                    resultsBox.appendChild(empty);
+                    return;
+                }
+                results.forEach(place => {
+                    const row = document.createElement('div');
+                    row.className = 'p-2.5 hover:bg-card/80 transition-colors space-y-1.5';
+                    const header = document.createElement('div');
+                    header.className = 'flex items-start justify-between gap-2';
+                    const titleWrap = document.createElement('div');
+                    const title = document.createElement('div');
+                    title.className = 'text-xs font-bold text-white';
+                    title.textContent = place.name || place.full_address || 'Unknown Place';
+                    const sub = document.createElement('div');
+                    sub.className = 'text-[10px] text-slate-400 leading-snug';
+                    sub.textContent = [place.full_address, place.pincode ? ('PIN ' + place.pincode) : ''].filter(Boolean).join(' • ');
+                    titleWrap.append(title, sub);
+                    const badge = document.createElement('span');
+                    badge.className = 'px-1.5 py-0.5 rounded text-[9px] font-mono font-bold shrink-0 ' +
+                        (place.is_verified ? 'bg-emerald-dim text-emerald-glow' : 'bg-surface text-cyan-glow border border-border');
+                    badge.textContent = (place.place_type || 'PLACE') + (place.is_verified ? ' ✓' : '');
+                    header.append(titleWrap, badge);
+
+                    const actions = document.createElement('div');
+                    actions.className = 'flex flex-wrap items-center gap-1.5';
+                    const flyBtn = document.createElement('button');
+                    flyBtn.type = 'button';
+                    flyBtn.className = 'px-2 py-0.5 rounded bg-cyan-glow text-black font-bold text-[10px]';
+                    flyBtn.textContent = 'Fly To';
+                    flyBtn.addEventListener('click', () => flyToSearchedPlace(place));
+
+                    const geoBtn = document.createElement('button');
+                    geoBtn.type = 'button';
+                    geoBtn.className = 'px-2 py-0.5 rounded bg-amber-dim text-amber-glow border border-amber-glow/30 font-bold text-[10px]';
+                    geoBtn.textContent = '+ Geofence';
+                    geoBtn.addEventListener('click', () => prefillGeofenceFromPlace(place));
+
+                    const verifyBtn = document.createElement('button');
+                    verifyBtn.type = 'button';
+                    verifyBtn.className = 'px-2 py-0.5 rounded bg-emerald-dim text-emerald-glow border border-emerald-glow/30 font-bold text-[10px]';
+                    verifyBtn.textContent = place.is_verified ? 'Edit Verified' : '+ Verify Place';
+                    verifyBtn.addEventListener('click', () => quickSaveVerifiedPlace(place));
+
+                    actions.append(flyBtn, geoBtn, verifyBtn);
+                    row.append(header, actions);
+                    resultsBox.appendChild(row);
+                });
+            } catch (err) {
+                console.error('Command map place search failed:', err);
+                showToast('Network error during place search', 'error');
+            }
+        }
+
+        async function _resolvePlaceCoords(place) {
+            if (place && place.latitude != null && place.longitude != null &&
+                Number.isFinite(Number(place.latitude)) && Number.isFinite(Number(place.longitude))) {
+                return { ...place, latitude: Number(place.latitude), longitude: Number(place.longitude) };
+            }
+            if (!place || !place.mapbox_id) return null;
+            try {
+                const res = await fetch('/api/v1/location/search/retrieve', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                        mapbox_id: place.mapbox_id,
+                        session_token: STATE.mapSearchSessionToken,
+                    }),
+                });
+                if (!res.ok) return null;
+                const data = await res.json();
+                return data.place || data;
+            } catch (_) {
+                return null;
+            }
+        }
+
+        async function flyToSearchedPlace(place) {
+            const resolved = await _resolvePlaceCoords(place);
+            if (!resolved || !Number.isFinite(Number(resolved.latitude)) || !Number.isFinite(Number(resolved.longitude))) {
+                showToast('Coordinates unavailable for this place', 'error');
+                return;
+            }
+            const lat = Number(resolved.latitude);
+            const lng = Number(resolved.longitude);
+            switchTab('map');
+            if (STATE.map && typeof mapboxgl !== 'undefined') {
+                STATE.searchMarker?.remove();
+                const el = document.createElement('div');
+                el.className = 'w-6 h-6 rounded-full bg-rose-500 border-2 border-white shadow-xl flex items-center justify-center text-[11px]';
+                el.textContent = '📍';
+                el.title = resolved.name || 'Searched place';
+                STATE.searchMarker = new mapboxgl.Marker({ element: el, anchor: 'bottom' })
+                    .setLngLat([lng, lat])
+                    .addTo(STATE.map);
+                STATE.map.flyTo({ center: [lng, lat], zoom: 14.5, duration: 1100 });
+            }
+            showToast(`Centered on ${resolved.name || 'selected place'}`);
+        }
+
+        async function prefillGeofenceFromPlace(place) {
+            const resolved = await _resolvePlaceCoords(place);
+            if (!resolved || !Number.isFinite(Number(resolved.latitude)) || !Number.isFinite(Number(resolved.longitude))) {
+                showToast('Coordinates unavailable to generate geofence', 'error');
+                return;
+            }
+            const lat = Number(resolved.latitude);
+            const lng = Number(resolved.longitude);
+            const delta = 0.008;
+            const polygon = [
+                { lat: Number((lat + delta).toFixed(6)), lng: Number((lng - delta).toFixed(6)) },
+                { lat: Number((lat + delta).toFixed(6)), lng: Number((lng + delta).toFixed(6)) },
+                { lat: Number((lat - delta).toFixed(6)), lng: Number((lng + delta).toFixed(6)) },
+                { lat: Number((lat - delta).toFixed(6)), lng: Number((lng - delta).toFixed(6)) },
+            ];
+            document.getElementById('geo-name').value = resolved.name || 'New Service Zone';
+            document.getElementById('geo-type').value = 'SERVICE_AREA';
+            document.getElementById('geo-city-code').value = String(resolved.city || resolved.pincode || 'INDIA').toUpperCase().replace(/[^A-Z0-9_]/g, '_').slice(0, 32);
+            document.getElementById('geo-coords').value = JSON.stringify(polygon, null, 2);
+            switchTab('geofences');
+            showToast(`Prefilled geofence boundary around ${resolved.name}`);
+        }
+
+        async function quickSaveVerifiedPlace(place) {
+            const resolved = await _resolvePlaceCoords(place);
+            if (!resolved || !Number.isFinite(Number(resolved.latitude)) || !Number.isFinite(Number(resolved.longitude))) {
+                showToast('Coordinates unavailable to verify place', 'error');
+                return;
+            }
+            document.getElementById('vp-name').value = resolved.name || '';
+            document.getElementById('vp-type').value = resolved.place_type || 'LANDMARK';
+            document.getElementById('vp-pincode').value = resolved.pincode || '';
+            document.getElementById('vp-city').value = resolved.city || '';
+            document.getElementById('vp-district').value = resolved.district || '';
+            document.getElementById('vp-state').value = resolved.state || '';
+            document.getElementById('vp-lat').value = resolved.latitude;
+            document.getElementById('vp-lng').value = resolved.longitude;
+            document.getElementById('vp-full-address').value = resolved.full_address || resolved.name || '';
+            document.getElementById('vp-is-verified').checked = true;
+            switchTab('places');
+            showToast(`Loaded "${resolved.name}" into Verified Places editor`);
+        }
+
+        async function loadVerifiedPlacesData() {
+            const tbody = document.getElementById('verified-places-table-body');
+            if (!tbody) return;
+            const q = document.getElementById('vp-filter-query')?.value.trim() || '';
+            const placeType = document.getElementById('vp-filter-type')?.value || '';
+            const params = new URLSearchParams({ limit: '100', offset: '0' });
+            if (q) params.set('q', q);
+            if (placeType) params.set('place_type', placeType);
+            try {
+                const res = await fetch('/api/v1/location/admin/places?' + params.toString());
+                if (!res.ok) {
+                    const err = await res.json().catch(() => ({}));
+                    tbody.innerHTML = '<tr><td colspan="6" class="py-6 text-center text-slate-500 font-mono">Unable to load verified places (HTTP ' + res.status + ').</td></tr>';
+                    showToast(err.detail || 'Failed to load verified places', 'error');
+                    return;
+                }
+                const data = await res.json();
+                STATE.verifiedPlaces = Array.isArray(data.places) ? data.places : [];
+                const totalEl = document.getElementById('vp-total-count');
+                if (totalEl) totalEl.innerText = data.total ?? STATE.verifiedPlaces.length;
+                renderVerifiedPlacesTable();
+            } catch (err) {
+                console.error('Error loading verified places:', err);
+                showToast('Network error loading verified places', 'error');
+            }
+        }
+
+        function renderVerifiedPlacesTable() {
+            const tbody = document.getElementById('verified-places-table-body');
+            if (!tbody) return;
+            const list = STATE.verifiedPlaces || [];
+            tbody.replaceChildren();
+            if (!list.length) {
+                tbody.innerHTML = '<tr><td colspan="6" class="py-6 text-center text-slate-500 font-mono">No verified places match this filter. Use Seed Baseline Places or Add one above.</td></tr>';
+                return;
+            }
+            list.forEach(p => {
+                const tr = document.createElement('tr');
+                tr.className = 'hover:bg-surface/50 transition-colors';
+                tr.innerHTML = `
+                    <td class="py-3 px-4">
+                        <div class="font-semibold text-white">${escHtml(p.name || '')}</div>
+                        <div class="text-[10px] text-slate-400 max-w-md truncate" title="${escHtml(p.full_address || '')}">${escHtml(p.full_address || '')}</div>
+                    </td>
+                    <td class="py-3 px-4 font-mono text-cyan-glow text-[11px]">${escHtml(p.place_type || 'LANDMARK')}</td>
+                    <td class="py-3 px-4 text-slate-300 text-[11px]">
+                        <div>${escHtml([p.city, p.state].filter(Boolean).join(', ') || '—')}</div>
+                        <span class="text-[10px] font-mono text-amber-glow">${escHtml(p.pincode ? 'PIN ' + p.pincode : '')}</span>
+                    </td>
+                    <td class="py-3 px-4 font-mono text-[11px] text-slate-400">${Number(p.latitude).toFixed(5)}, ${Number(p.longitude).toFixed(5)}</td>
+                    <td class="py-3 px-4">
+                        <span class="px-2 py-0.5 rounded-md font-mono text-[10px] font-bold ${p.is_verified ? 'bg-emerald-dim text-emerald-glow' : 'bg-surface text-slate-400'}">
+                            ${p.is_verified ? 'VERIFIED' : 'UNVERIFIED'}
+                        </span>
+                    </td>
+                    <td class="py-3 px-4 text-right whitespace-nowrap space-x-1.5">
+                        <button type="button" data-vp-fly class="px-2 py-1 rounded bg-surface hover:bg-card border border-border text-cyan-glow text-[10px] font-bold">Map</button>
+                        <button type="button" data-vp-geo class="px-2 py-1 rounded bg-amber-dim text-amber-glow border border-amber-glow/30 text-[10px] font-bold">Geofence</button>
+                        <button type="button" data-vp-del class="px-2 py-1 rounded bg-crimson-dim text-crimson-glow border border-crimson-glow/30 text-[10px] font-bold">Delete</button>
+                    </td>
+                `;
+                tr.querySelector('[data-vp-fly]')?.addEventListener('click', () => flyToSearchedPlace(p));
+                tr.querySelector('[data-vp-geo]')?.addEventListener('click', () => prefillGeofenceFromPlace(p));
+                tr.querySelector('[data-vp-del]')?.addEventListener('click', () => deleteVerifiedPlace(p.id, p.name));
+                tbody.appendChild(tr);
+            });
+        }
+
+        async function submitUpsertVerifiedPlace() {
+            const name = document.getElementById('vp-name')?.value.trim() || '';
+            const placeType = document.getElementById('vp-type')?.value || 'LANDMARK';
+            const pincode = document.getElementById('vp-pincode')?.value.trim() || null;
+            const city = document.getElementById('vp-city')?.value.trim() || null;
+            const district = document.getElementById('vp-district')?.value.trim() || null;
+            const state = document.getElementById('vp-state')?.value.trim() || null;
+            const lat = parseFloat(document.getElementById('vp-lat')?.value);
+            const lng = parseFloat(document.getElementById('vp-lng')?.value);
+            const fullAddress = document.getElementById('vp-full-address')?.value.trim() || '';
+            const isVerified = Boolean(document.getElementById('vp-is-verified')?.checked);
+
+            if (name.length < 2 || fullAddress.length < 2) {
+                showToast('Place name and full address (min 2 chars) are required', 'error');
+                return;
+            }
+            if (!Number.isFinite(lat) || !Number.isFinite(lng) || lat < -90 || lat > 90 || lng < -180 || lng > 180) {
+                showToast('Enter valid latitude (-90..90) and longitude (-180..180)', 'error');
+                return;
+            }
+            if (pincode && !/^[1-9][0-9]{5}$/.test(pincode)) {
+                showToast('Indian PIN code must be 6 digits starting with 1-9', 'error');
+                return;
+            }
+            try {
+                const res = await fetch('/api/v1/location/admin/places', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                        name,
+                        full_address: fullAddress,
+                        latitude: lat,
+                        longitude: lng,
+                        place_type: placeType,
+                        pincode,
+                        city,
+                        district,
+                        state,
+                        is_verified: isVerified,
+                    }),
+                });
+                const data = await res.json().catch(() => ({}));
+                if (!res.ok) {
+                    showToast(data.detail || 'Failed to save verified place', 'error');
+                    return;
+                }
+                showToast(`Saved verified place "${name}"`);
+                await loadVerifiedPlacesData();
+            } catch (err) {
+                showToast('Network error saving verified place', 'error');
+            }
+        }
+
+        async function seedBaselineVerifiedPlaces() {
+            try {
+                const res = await fetch('/api/v1/location/admin/places/seed', { method: 'POST' });
+                const data = await res.json().catch(() => ({}));
+                if (!res.ok) {
+                    showToast(data.detail || 'Failed to seed baseline places', 'error');
+                    return;
+                }
+                showToast(`Seeded ${data.seeded ?? 0} new places (total: ${data.total_verified_places ?? 0})`);
+                await loadVerifiedPlacesData();
+            } catch (err) {
+                showToast('Network error seeding baseline places', 'error');
+            }
+        }
+
+        async function deleteVerifiedPlace(placeId, placeName) {
+            if (!placeId) return;
+            if (!confirm(`Delete verified place "${placeName || placeId}"?`)) return;
+            try {
+                const res = await fetch('/api/v1/location/admin/places/' + encodeURIComponent(placeId), {
+                    method: 'DELETE',
+                });
+                const data = await res.json().catch(() => ({}));
+                if (!res.ok) {
+                    showToast(data.detail || 'Failed to delete verified place', 'error');
+                    return;
+                }
+                showToast(`Deleted "${placeName || placeId}"`);
+                await loadVerifiedPlacesData();
+            } catch (err) {
+                showToast('Network error deleting verified place', 'error');
+            }
+        }
+
         // Map Filter Buttons
         function filterMap(type) {
             STATE.mapFilter = type;
@@ -3327,11 +3994,15 @@
 
                         const elWaiting = document.getElementById('stat-waiting-riders');
                         if (elWaiting) elWaiting.innerText = data.stats.waiting_riders || 0;
+                        const elFilterRiders = document.getElementById('filter-riders-count');
+                        if (elFilterRiders) elFilterRiders.innerText = data.stats.waiting_riders ?? 0;
 
                     }
 
                     STATE.drivers = Array.isArray(data.drivers) ? data.drivers : [];
                     STATE.riders = Array.isArray(data.riders) ? data.riders : [];
+                    const elFilterRidersFallback = document.getElementById('filter-riders-count');
+                    if (elFilterRidersFallback && !data.stats) elFilterRidersFallback.innerText = STATE.riders.length;
                     STATE.activeRides = Array.isArray(data.active_rides) ? data.active_rides : [];
                     STATE.customers = Array.isArray(data.customers) ? data.customers : [];
                     STATE.categories = Array.isArray(data.tariffs) ? data.tariffs : [];
@@ -3346,7 +4017,19 @@
                 STATE.customers = [];
                 STATE.categories = [];
                 STATE.vehicleCategories = [];
+                const elFilterRidersReset = document.getElementById('filter-riders-count');
+                if (elFilterRidersReset) elFilterRidersReset.innerText = '0';
                 setAdminConnectionStatus('unavailable');
+            }
+
+            try {
+                const geoRes = await fetch('/api/v1/admin/geofences');
+                if (geoRes.ok) {
+                    STATE.geofences = await geoRes.json();
+                    renderGeofencePolygons();
+                }
+            } catch (e) {
+                console.warn('Unable to load geofences for command map:', e);
             }
 
             renderMapMarkers();
@@ -4816,6 +5499,8 @@
                             if (elRev) elRev.innerText = `₹${Number(data.stats.gross_booking_inr ?? 0).toLocaleString()}`;
                             const elWaiting = document.getElementById('stat-waiting-riders');
                             if (elWaiting) elWaiting.innerText = data.stats.waiting_riders ?? 0;
+                            const elFilterRiders = document.getElementById('filter-riders-count');
+                            if (elFilterRiders) elFilterRiders.innerText = data.stats.waiting_riders ?? 0;
                             const elPending = document.getElementById('stat-pending-kyc');
                             if (elPending) elPending.innerText = data.stats.pending_kyc ?? 0;
                             const elBadge = document.getElementById('badge-pending-kyc');
@@ -5778,6 +6463,7 @@
                 }
                 STATE.geofences = await res.json();
                 renderGeofencesTable();
+                renderGeofencePolygons();
                 updateSurgeZoneDropdown();
             } catch (err) {
                 console.error('Error loading geofences:', err);
@@ -6049,8 +6735,7 @@
                 const previewControl = tr.querySelector('[data-preview-zone-name]');
                 if (previewControl) {
                     previewControl.addEventListener('click', () => {
-                        switchTab('map');
-                        showToast(`Previewing ${z.name} boundary on live map`);
+                        focusGeofenceOnMap(z);
                     });
                 }
                 tbody.appendChild(tr);
@@ -6085,6 +6770,7 @@
                 }
                 STATE.geofences = await refreshed.json();
                 renderGeofencesTable();
+                renderGeofencePolygons();
                 updateSurgeZoneDropdown();
                 const updatedZone = (STATE.geofences || []).find(item => item.id === zoneId);
                 const isNowActive = updatedZone ? Boolean(updatedZone.is_active) : Boolean(payload.is_active);
@@ -6171,21 +6857,22 @@
             list.forEach(r => {
                 const tr = document.createElement('tr');
                 tr.className = 'hover:bg-surface/50 transition-colors';
+                const zoneLabel = r.zone_name || r.zone_id || 'Citywide';
+                const endsLabel = r.ends_at
+                    ? ('Until ' + escHtml(String(r.ends_at).slice(0, 16).replace('T', ' ')))
+                    : ('Expires in ' + escHtml(r.duration_hours || 4) + 'h');
+                const activeBadge = r.is_active === false
+                    ? '<span class="px-2 py-0.5 rounded-md bg-slate-800 text-slate-400 font-mono text-[10px] font-bold">INACTIVE</span>'
+                    : '<span class="px-2 py-0.5 rounded-md bg-emerald-dim text-emerald-glow font-mono text-[10px] font-bold">SCHEDULED ACTIVE</span>';
                 tr.innerHTML = `
                     <td class="py-3 px-4 font-semibold text-white">
                         <div>${escHtml(r.reason || 'Peak Mobility Demand')}</div>
-                        <span class="text-[10px] text-slate-500 font-mono">Zone: ${escHtml(r.zone_name || r.zone_id || 'Citywide')}</span>
+                        <span class="text-[10px] text-slate-500 font-mono">Zone: ${escHtml(zoneLabel)}</span>
                     </td>
                     <td class="py-3 px-4 font-mono font-bold text-amber-glow text-sm">${(Number(r.multiplier) || 1.0).toFixed(1)}x</td>
-                    <td class="py-3 px-4 font-mono text-slate-300">5.0x Cap</td>
-                    <td class="py-3 px-4">
-                        <span class="px-2 py-0.5 rounded-md bg-emerald-dim text-emerald-glow font-mono text-[10px] font-bold">
-                            SCHEDULED ACTIVE
-                        </span>
-                    </td>
-                    <td class="py-3 px-4 text-right font-mono text-slate-400 text-[11px]">
-                        ${r.ends_at ? 'Until ' + escHtml(String(r.ends_at).slice(0, 16).replace('T', ' ')) : 'Expires in ' + escHtml(r.duration_hours || 4) + 'h'}
-                    </td>
+                    <td class="py-3 px-4 font-mono text-slate-300">${Number(r.max_multiplier || 5.0).toFixed(1)}x Cap</td>
+                    <td class="py-3 px-4">${activeBadge}</td>
+                    <td class="py-3 px-4 text-right font-mono text-slate-400 text-[11px]">${endsLabel}</td>
                 `;
                 tbody.appendChild(tr);
             });
@@ -6201,8 +6888,8 @@
                 showToast('Surge multiplier must be between 1.0x and 5.0x', 'error');
                 return;
             }
-            if (!reason) {
-                showToast('Please provide an operational reason for surge activation', 'error');
+            if (!reason || reason.trim().length < 5) {
+                showToast('Operational reason must be at least 5 characters', 'error');
                 return;
             }
 
@@ -6620,7 +7307,8 @@
                 if (STATE.adminToken) headers['Authorization'] = `Bearer ${STATE.adminToken}`;
                 const res = await fetch(url, { headers });
                 if (res.ok) {
-                    STATE.auditLogs = await res.json();
+                    const payload = await res.json();
+                    STATE.auditLogs = Array.isArray(payload) ? payload : (payload.logs || []);
                     renderAuditLogsTable();
                 }
             } catch (err) {
@@ -6631,7 +7319,8 @@
         function renderAuditLogsTable() {
             const tbody = document.getElementById('audit-table-body');
             if (!tbody) return;
-            const list = STATE.auditLogs || [];
+            const payload = STATE.auditLogs;
+            const list = Array.isArray(payload) ? payload : (payload?.logs || []);
             tbody.innerHTML = '';
             if (list.length === 0) {
                 tbody.innerHTML = `<tr><td colspan="6" class="py-6 text-center text-slate-500 font-mono">No operator audit log entries found.</td></tr>`;
@@ -6642,7 +7331,8 @@
                 tr.className = 'hover:bg-surface/50 transition-colors';
                 let diffText = '';
                 try {
-                    diffText = typeof a.changes === 'object' ? JSON.stringify(a.changes) : (a.changes || a.details || '{}');
+                    const rawDiff = a.metadata || a.changes || a.details || {};
+                    diffText = typeof rawDiff === 'object' ? JSON.stringify(rawDiff) : String(rawDiff || '{}');
                 } catch (e) {
                     diffText = '{}';
                 }
@@ -6712,16 +7402,44 @@
                     return;
                 }
                 const data = await res.json();
-                const cases = Array.isArray(data) ? data : (data.cases || data.items || []);
-                const openCount = cases.filter(c => !['RESOLVED', 'CLOSED'].includes((c.status || '').toUpperCase())).length;
+                const cases = Array.isArray(data) ? data : (data.incident_cases || data.cases || data.items || []);
+                const sosAlerts = Array.isArray(data?.emergency_sos_alerts) ? data.emergency_sos_alerts : [];
+                const driverBlocks = Array.isArray(data?.driver_blocks) ? data.driver_blocks : [];
+                const openIncidents = cases.filter(c => !['RESOLVED', 'CLOSED'].includes((c.status || '').toUpperCase())).length;
+                const openSos = sosAlerts.filter(a => !['RESOLVED', 'CLOSED', 'FALSE_ALARM'].includes((a.status || '').toUpperCase())).length;
+                const openCount = openIncidents + openSos;
                 if (badge) {
-                    badge.textContent = openCount > 0 ? `${openCount} ACTIVE SAFETY CASE(S)` : 'ALL SYSTEMS SECURE (0 ACTIVE SOS)';
+                    badge.textContent = openCount > 0
+                        ? `${openCount} ACTIVE SAFETY CASE(S)${openSos > 0 ? ` • ${openSos} SOS` : ''}`
+                        : 'ALL SYSTEMS SECURE (0 ACTIVE SOS)';
                 }
                 tbody.innerHTML = '';
-                if (cases.length === 0) {
+                if (cases.length === 0 && sosAlerts.length === 0 && driverBlocks.length === 0) {
                     tbody.innerHTML = '<tr><td colspan="6" class="py-6 text-center text-slate-500 font-mono">No active SOS alerts or safety incidents recorded.</td></tr>';
                     return;
                 }
+                sosAlerts.forEach(a => {
+                    const tr = document.createElement('tr');
+                    tr.className = 'bg-crimson-dim/20 hover:bg-crimson-dim/30 transition-colors';
+                    const hasCoords = a.latitude != null && a.longitude != null && Number.isFinite(Number(a.latitude)) && Number.isFinite(Number(a.longitude));
+                    const detailsText = [
+                        hasCoords ? `GPS ${Number(a.latitude).toFixed(5)}, ${Number(a.longitude).toFixed(5)}` : null,
+                        a.contacts_notified_count != null ? `${a.contacts_notified_count} contact(s) notified` : null,
+                        a.soc_agent_notes || null,
+                    ].filter(Boolean).join(' • ') || 'Emergency SOS trigger';
+                    tr.innerHTML = `
+                        <td class="py-3.5 px-4 font-bold text-crimson-glow">🚨 SOS • ${escHtml(a.alert_type || 'EMERGENCY')} <span class="text-[10px] font-mono text-slate-400">#${escHtml(String(a.id || '').slice(0, 8))}</span></td>
+                        <td class="py-3.5 px-4 text-slate-200 font-mono text-[11px]">USER ${escHtml(String(a.triggered_by_user_id || '').slice(0, 8))} • Ride #${escHtml(String(a.ride_id || 'N/A').slice(0, 8))}</td>
+                        <td class="py-3.5 px-4 text-xs text-slate-200 max-w-xs truncate" title="${escHtml(detailsText)}">${escHtml(detailsText)}</td>
+                        <td class="py-3.5 px-4 text-slate-400 font-mono text-[11px]">${escHtml(String(a.created_at || '').replace('T', ' ').slice(0, 19))}</td>
+                        <td class="py-3.5 px-4"><span class="px-2 py-0.5 rounded bg-crimson-dim text-crimson-glow font-mono text-[10px] font-bold">${escHtml(a.status || 'ACTIVE')}</span></td>
+                        <td class="py-3.5 px-4 text-right">${hasCoords ? '<button type="button" data-locate-sos class="px-2.5 py-1 rounded-lg bg-surface border border-border text-cyan-glow text-[11px] font-bold">Locate SOS</button>' : '<span class="text-[10px] text-slate-400 font-mono">SOS Alert</span>'}</td>
+                    `;
+                    tr.querySelector('[data-locate-sos]')?.addEventListener('click', () => {
+                        flyToSearchedPlace({ name: `SOS #${String(a.id || '').slice(0, 8)}`, latitude: a.latitude, longitude: a.longitude });
+                    });
+                    tbody.appendChild(tr);
+                });
                 cases.forEach(c => {
                     const tr = document.createElement('tr');
                     tr.className = 'hover:bg-surface/50 transition-colors';
@@ -6745,6 +7463,19 @@
                         if (r.ok) { showToast('Safety case resolved'); loadSafetyCasesData(); }
                         else { showToast('Failed to resolve safety case', 'error'); }
                     });
+                    tbody.appendChild(tr);
+                });
+                driverBlocks.forEach(b => {
+                    const tr = document.createElement('tr');
+                    tr.className = 'hover:bg-surface/50 transition-colors';
+                    tr.innerHTML = `
+                        <td class="py-3.5 px-4 font-bold text-slate-200">DRIVER_BLOCK <span class="text-[10px] font-mono text-slate-500">#${escHtml(String(b.id || '').slice(0, 8))}</span></td>
+                        <td class="py-3.5 px-4 text-slate-300 font-mono text-[11px]">Driver ${escHtml(String(b.driver_id || '').slice(0, 8))} • Ride #${escHtml(String(b.ride_id || 'N/A').slice(0, 8))}</td>
+                        <td class="py-3.5 px-4 text-xs text-slate-300 max-w-xs truncate" title="${escHtml(b.reason || '')}">${escHtml(b.reason || '—')}</td>
+                        <td class="py-3.5 px-4 text-slate-400 font-mono text-[11px]">${escHtml(String(b.created_at || '').replace('T', ' ').slice(0, 19))}</td>
+                        <td class="py-3.5 px-4"><span class="px-2 py-0.5 rounded bg-surface font-mono text-[10px]">${b.is_active ? 'BLOCKED' : 'INACTIVE'}</span></td>
+                        <td class="py-3.5 px-4 text-right"><span class="text-[10px] text-slate-500 font-mono">Block Record</span></td>
+                    `;
                     tbody.appendChild(tr);
                 });
             } catch (e) {
@@ -6909,7 +7640,7 @@
                 document.getElementById('audio-player-dock').classList.remove('hidden');
                 document.getElementById('player-session-id').innerText = sessionId;
                 const player = document.getElementById('html5-audio-player');
-                player.src = playData.authorized_playback_url;
+                player.src = playData.playback_url || playData.download_url || playData.authorized_playback_url || '';
                 player.play();
             } catch (err) {
                 alert("Playback error: " + err.message);

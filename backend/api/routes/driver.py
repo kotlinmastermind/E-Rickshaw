@@ -2,6 +2,8 @@ from typing import Optional, List, Dict, Any
 from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request, status, UploadFile, File, Form, Response
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
+from sqlalchemy import select, func
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from backend.infrastructure.database.session import get_db
 from backend.api.deps import get_current_driver
@@ -138,16 +140,42 @@ async def update_driver_profile(
     user: User = Depends(get_current_driver),
     db: AsyncSession = Depends(get_db)
 ):
+    if payload.phone_number is not None:
+        if payload.phone_number.strip() != (user.phone_number or "").strip():
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Direct phone number mutation is not permitted.",
+            )
     if payload.full_name is not None:
         user.full_name = payload.full_name
     if payload.email is not None:
-        user.email = payload.email
-    if payload.phone_number is not None:
-        user.phone_number = payload.phone_number
+        new_email = payload.email.strip().lower()
+        if not new_email:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Email address cannot be empty.")
+        if new_email != (user.email or "").strip().lower():
+            existing = (
+                await db.execute(
+                    select(User).where(func.lower(User.email) == new_email, User.id != user.id)
+                )
+            ).scalar_one_or_none()
+            if existing:
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail="A user with this email address already exists.",
+                )
+            user.email = new_email
+            user.email_verified = False
     if payload.avatar_url is not None:
         user.avatar_url = payload.avatar_url
-    await db.commit()
-    return {"message": "Driver profile updated.", "avatar_url": user.avatar_url}
+    try:
+        await db.commit()
+    except IntegrityError:
+        await db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Email or unique profile attribute already exists.",
+        )
+    return {"message": "Driver profile updated.", "avatar_url": user.avatar_url, "email_verified": user.email_verified}
 
 @router.put("/avatar")
 @router.post("/avatar")

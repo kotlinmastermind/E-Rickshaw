@@ -1,7 +1,106 @@
+import hashlib
+import ipaddress
+import os
 import time
-from typing import Callable, Optional
+from typing import Dict, Optional
 from fastapi import Request, HTTPException, status
 from backend.infrastructure.cache.redis_client import redis_client
+from backend.integrations.sms.provider import normalize_e164_phone
+
+
+def _parse_trusted_proxies() -> list[ipaddress._BaseNetwork]:
+    raw = os.getenv("TRUSTED_PROXY_IPS", "").strip()
+    if not raw or raw == "*":
+        return []
+    networks = []
+    for item in raw.split(","):
+        candidate = item.strip()
+        if not candidate:
+            continue
+        try:
+            networks.append(ipaddress.ip_network(candidate, strict=False))
+        except ValueError:
+            continue
+    return networks
+
+
+def _is_trusted_proxy_ip(ip_str: str) -> bool:
+    raw_setting = os.getenv("TRUSTED_PROXY_IPS", "").strip()
+    if raw_setting == "*":
+        return True
+    try:
+        addr = ipaddress.ip_address(ip_str)
+    except ValueError:
+        return False
+    for net in _parse_trusted_proxies():
+        if addr in net:
+            return True
+    if os.getenv("TRUST_PROXY_HEADERS", "").strip().lower() in ("1", "true", "yes"):
+        return addr.is_private or addr.is_loopback
+    return False
+
+
+def extract_client_ip(request: Request) -> str:
+    """
+    Determines client IP safely, honoring X-Forwarded-For only when the direct
+    peer is a configured trusted proxy and extracting the rightmost untrusted valid IP.
+    """
+    client = getattr(request, "client", None)
+    direct_ip = getattr(client, "host", None) or "127.0.0.1"
+    headers = getattr(request, "headers", None) or {}
+    forwarded_for = headers.get("x-forwarded-for") or headers.get("X-Forwarded-For")
+    if forwarded_for and _is_trusted_proxy_ip(direct_ip):
+        parts = [p.strip() for p in forwarded_for.split(",") if p.strip()]
+        for candidate in reversed(parts):
+            try:
+                ipaddress.ip_address(candidate)
+            except ValueError:
+                continue
+            if not _is_trusted_proxy_ip(candidate):
+                return candidate
+        for candidate in parts:
+            try:
+                ipaddress.ip_address(candidate)
+                return candidate
+            except ValueError:
+                continue
+    return direct_ip
+
+
+async def _enforce_rate_limit(
+    identifier: str,
+    scope: str,
+    max_requests: int,
+    window_seconds: int,
+) -> Dict[str, str]:
+    now = int(time.time())
+    window_bucket = now // window_seconds
+    cache_key = f"ratelimit:{scope}:{identifier}:{window_bucket}"
+
+    current_count = await redis_client.incr(cache_key, ex=window_seconds * 2)
+    remaining = max(0, max_requests - current_count)
+    reset_time = (window_bucket + 1) * window_seconds
+    retry_after = max(1, reset_time - now)
+
+    headers = {
+        "X-RateLimit-Limit": str(max_requests),
+        "X-RateLimit-Remaining": str(remaining),
+        "X-RateLimit-Reset": str(reset_time),
+    }
+
+    if current_count > max_requests:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail=f"Rate limit exceeded for {scope}. Please retry in {retry_after} seconds.",
+            headers={
+                "Retry-After": str(retry_after),
+                "X-RateLimit-Limit": str(max_requests),
+                "X-RateLimit-Remaining": "0",
+                "X-RateLimit-Reset": str(reset_time),
+            },
+        )
+    return headers
+
 
 class RateLimiter:
     """
@@ -22,52 +121,47 @@ class RateLimiter:
         self.by_user = by_user
 
     async def __call__(self, request: Request):
-        # Determine client identity (protecting against forged X-Forwarded-For headers)
-        client_ip = request.client.host if request.client else "127.0.0.1"
+        client_ip = extract_client_ip(request)
         user_id = None
         if self.by_user:
-            # Check if user is attached to request state (from auth dependency)
             user = getattr(request.state, "user", None)
             if user:
                 user_id = getattr(user, "id", None)
 
         identifier = f"user:{user_id}" if user_id else f"ip:{client_ip}"
-        # Current time window bucket (rounded down to window interval)
-        now = int(time.time())
-        window_bucket = now // self.window_seconds
-        cache_key = f"ratelimit:{self.scope}:{identifier}:{window_bucket}"
-
-        # Increment atomic counter with TTL
-        current_count = await redis_client.incr(cache_key, ex=self.window_seconds * 2)
-
-        remaining = max(0, self.max_requests - current_count)
-        reset_time = (window_bucket + 1) * self.window_seconds
-        retry_after = max(1, reset_time - now)
-
-        # Set rate limit headers on response state if possible
-        request.state.rate_limit_headers = {
-            "X-RateLimit-Limit": str(self.max_requests),
-            "X-RateLimit-Remaining": str(remaining),
-            "X-RateLimit-Reset": str(reset_time)
-        }
-
-        if current_count > self.max_requests:
-            raise HTTPException(
-                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-                detail=f"Rate limit exceeded for {self.scope}. Please retry in {retry_after} seconds.",
-                headers={
-                    "Retry-After": str(retry_after),
-                    "X-RateLimit-Limit": str(self.max_requests),
-                    "X-RateLimit-Remaining": "0",
-                    "X-RateLimit-Reset": str(reset_time)
-                }
-            )
+        request.state.rate_limit_headers = await _enforce_rate_limit(
+            identifier=identifier,
+            scope=self.scope,
+            max_requests=self.max_requests,
+            window_seconds=self.window_seconds,
+        )
         return True
 
-import os
+
+async def enforce_phone_rate_limit(
+    phone_number: str,
+    scope: str = "otp_phone",
+    max_requests: int = 5,
+    window_seconds: int = 300,
+) -> bool:
+    """Enforces a per-normalized-phone rate limit independent of client IP."""
+    norm_phone = normalize_e164_phone(phone_number)
+    if not norm_phone:
+        return True
+    phone_hash = hashlib.sha256(norm_phone.encode("utf-8")).hexdigest()[:32]
+    await _enforce_rate_limit(
+        identifier=f"phone:{phone_hash}",
+        scope=scope,
+        max_requests=max_requests,
+        window_seconds=window_seconds,
+    )
+    return True
+
 
 # Configurable rate limits with environment overrides (elevated during test runs)
 AUTH_LIMIT = int(os.getenv("RATE_LIMIT_AUTH", "1000" if os.getenv("TESTING") == "1" else "60"))
+OTP_PHONE_REQUEST_LIMIT = int(os.getenv("RATE_LIMIT_OTP_PHONE", "5"))
+OTP_PHONE_VERIFY_LIMIT = int(os.getenv("RATE_LIMIT_OTP_VERIFY_PHONE", "10"))
 RIDE_LIMIT = int(os.getenv("RATE_LIMIT_RIDE", "30"))
 DRIVER_LIMIT = int(os.getenv("RATE_LIMIT_DRIVER", "60"))
 PAYMENT_LIMIT = int(os.getenv("RATE_LIMIT_PAYMENT", "30"))

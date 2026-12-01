@@ -30,6 +30,25 @@ data class PasswordResetRequest(
     @SerializedName("new_password") val newPassword: String
 )
 
+data class PasswordResetWithOtpRequest(
+    @SerializedName("phone_number") val phoneNumber: String,
+    @SerializedName("otp_code") val otpCode: String,
+    @SerializedName("new_password") val newPassword: String
+)
+
+data class LocationConfigDto(
+    @SerializedName("mapbox_public_token") val mapboxPublicToken: String = ""
+)
+
+data class DriverAvailabilityDto(
+    @SerializedName("driver_id") val driverId: String = "",
+    @SerializedName("is_online") val isOnline: Boolean = false,
+    @SerializedName("is_busy") val isBusy: Boolean = false,
+    @SerializedName("approval_status") val approvalStatus: String = "PENDING",
+    @SerializedName("active_ride_id") val activeRideId: String? = null,
+    @SerializedName("last_heartbeat") val lastHeartbeat: String? = null
+)
+
 data class TokenRefreshRequest(
     @SerializedName("refresh_token") val refreshToken: String
 )
@@ -157,7 +176,13 @@ data class ActiveRideDto(
     @SerializedName("estimated_fare_cents") val estimatedFareCents: Long = 0L,
     @SerializedName("final_fare_cents") val finalFareCents: Long? = null,
     @SerializedName("payment_method") val paymentMethod: String = "CASH"
-)
+) {
+    fun isActiveStatus(): Boolean = id.isNotBlank() && status.trim().uppercase() in ACTIVE_STATUSES
+
+    companion object {
+        val ACTIVE_STATUSES = setOf("ASSIGNED", "ARRIVED", "IN_PROGRESS", "PAUSED", "STARTED")
+    }
+}
 
 data class AutoAcceptRequest(
     @SerializedName("enabled") val enabled: Boolean,
@@ -719,17 +744,41 @@ data class FareBreakdownInnerDto(
     @SerializedName("components_available") val componentsAvailable: Boolean = false
 )
 
+data class DeductionsAndSupplementsDto(
+    @SerializedName("platform_commission_cents") val platformCommissionCents: Long? = null,
+    @SerializedName("platform_commission_percentage") val platformCommissionPercentage: Double? = null,
+    @SerializedName("commission_classification") val commissionClassification: String? = null,
+    @SerializedName("commission_snapshot_available") val commissionSnapshotAvailable: Boolean = false,
+    @SerializedName("customer_tip_cents") val customerTipCents: Long = 0L,
+    @SerializedName("customer_tip_rupees") val customerTipRupees: Double = 0.0,
+    @SerializedName("toll_reimbursement_cents") val tollReimbursementCents: Long = 0L,
+    @SerializedName("toll_reimbursement_rupees") val tollReimbursementRupees: Double = 0.0
+)
+
 data class RideBreakdownDto(
     @SerializedName("ride_id") val rideId: String = "",
     @SerializedName("status") val status: String = "",
     @SerializedName("fare_breakdown") val fareBreakdown: FareBreakdownInnerDto? = null,
+    @SerializedName("deductions_and_supplements") val deductionsAndSupplements: DeductionsAndSupplementsDto? = null,
     @SerializedName("driver_gross_earnings_rupees") val driverGrossEarningsRupees: Double? = null,
     @SerializedName("commission_cents") val commissionCents: Long? = null,
     @SerializedName("commission_percentage") val commissionPercentage: Double? = null,
     @SerializedName("commission_classification") val commissionClassification: String? = null,
     @SerializedName("commission_snapshot_available") val commissionSnapshotAvailable: Boolean = false,
     @SerializedName("net_driver_earnings_rupees") val netDriverEarningsRupees: Double = 0.0
-)
+) {
+    val effectiveCommissionCents: Long?
+        get() = deductionsAndSupplements?.platformCommissionCents ?: commissionCents
+
+    val effectiveCommissionPercentage: Double?
+        get() = deductionsAndSupplements?.platformCommissionPercentage ?: commissionPercentage
+
+    val effectiveCommissionClassification: String?
+        get() = deductionsAndSupplements?.commissionClassification ?: commissionClassification
+
+    val effectiveCommissionSnapshotAvailable: Boolean
+        get() = (deductionsAndSupplements?.commissionSnapshotAvailable == true) || commissionSnapshotAvailable
+}
 
 data class DriverProfileUpdateRequest(
     @SerializedName("full_name") val fullName: String? = null,
@@ -759,8 +808,7 @@ data class DriverPreferencesRequest(
 )
 
 data class ClaimNoShowRequest(
-    @SerializedName("reason") val reason: String = "PASSENGER_NO_SHOW",
-    @SerializedName("notes") val notes: String? = null
+    @SerializedName("evidence_note") val evidenceNote: String = "Passenger did not arrive within waiting grace period"
 )
 
 data class AddPayoutAccountRequest(
@@ -792,13 +840,22 @@ data class GenerateUpiRequest(
 )
 
 data class EmergencyPingRequest(
+    @SerializedName("alert_id") val alertId: String? = null,
     @SerializedName("latitude") val latitude: Double,
     @SerializedName("longitude") val longitude: Double,
+    @SerializedName("ride_id") val rideId: String? = null,
+    @SerializedName("speed_kmh") val speedKmh: Double? = null,
+    @SerializedName("accuracy_meters") val accuracyMeters: Double? = null,
     @SerializedName("note") val note: String? = null
 )
 
 data class RerouteRideRequest(
-    @SerializedName("reason") val reason: String = "TRAFFIC"
+    @SerializedName("category") val category: String = "ROAD_CLOSURE",
+    @SerializedName("description") val description: String = "Road closure reported on active route"
+)
+
+data class RoadRestrictionClearReportRequest(
+    @SerializedName("notes") val notes: String? = "Reported cleared by driver"
 )
 
 data class RejectOfferRequest(

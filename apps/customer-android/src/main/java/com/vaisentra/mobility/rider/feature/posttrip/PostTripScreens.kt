@@ -14,16 +14,19 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.vaisentra.mobility.rider.components.*
-import com.vaisentra.mobility.rider.data.ActiveRideDto
 import com.vaisentra.mobility.rider.data.RiderRepository
 import com.vaisentra.mobility.rider.theme.*
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.util.Locale
 
 // Screen 36: Ride Completed & Digital Receipt
 @Composable
@@ -31,7 +34,6 @@ fun RideReceiptScreen(onNavigate: (String) -> Unit) {
     val receipt by RiderRepository.rideReceipt.collectAsState()
     val context = LocalContext.current
     val activeRide by RiderRepository.activeRide.collectAsState()
-
     val ridePayState by RiderRepository.ridePaymentState.collectAsState()
 
     LaunchedEffect(activeRide?.id) {
@@ -56,8 +58,9 @@ fun RideReceiptScreen(onNavigate: (String) -> Unit) {
         modifier = Modifier
             .fillMaxSize()
             .background(CanvasBlack)
-            .padding(16.dp)
+            .imePadding()
             .verticalScroll(rememberScrollState())
+            .padding(16.dp)
     ) {
         NeoHeader(title = "Trip Receipt", subtitle = "Itemized Settlement Slip", onBack = { onNavigate("map_home") })
         Spacer(modifier = Modifier.height(16.dp))
@@ -77,16 +80,23 @@ fun RideReceiptScreen(onNavigate: (String) -> Unit) {
         NeoCard(borderColor = cardBorderColor) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(text = "Amount Paid via $method", color = TextMuted, fontSize = 12.sp)
+                Text(
+                    text = "Amount Paid via $method",
+                    color = TextMuted,
+                    fontSize = 12.sp,
+                    modifier = Modifier.weight(1f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
                 NeoBadge(text = badgeText, backgroundColor = SurfaceElevated, textColor = badgeColor)
             }
             Spacer(modifier = Modifier.height(8.dp))
             Text(text = "₹${"%.2f".format(total)}", color = ElectricCyan, fontSize = 36.sp, fontWeight = FontWeight.ExtraBold)
             Spacer(modifier = Modifier.height(14.dp))
-            Divider(color = BorderSubtle)
+            HorizontalDivider(color = BorderSubtle)
             Spacer(modifier = Modifier.height(14.dp))
             val items = mutableListOf(
                 "Base Fare" to "₹${"%.2f".format(baseFare)}",
@@ -102,16 +112,29 @@ fun RideReceiptScreen(onNavigate: (String) -> Unit) {
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(vertical = 3.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text(text = k, color = TextMuted, fontSize = 12.sp)
-                    Text(text = v, color = TextWhite, fontSize = 12.sp)
+                    Text(
+                        text = k,
+                        color = TextMuted,
+                        fontSize = 12.sp,
+                        modifier = Modifier.weight(1f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = v,
+                        color = TextWhite,
+                        fontSize = 12.sp,
+                        maxLines = 1,
+                        softWrap = false
+                    )
                 }
             }
         }
 
         if (method != "WALLET" && total > 0) {
-            val ridePayState by RiderRepository.ridePaymentState.collectAsState()
             Spacer(modifier = Modifier.height(14.dp))
             when (val rState = ridePayState) {
                 is RiderRepository.RidePaymentState.CreatingOrder -> {
@@ -166,7 +189,7 @@ fun RideReceiptScreen(onNavigate: (String) -> Unit) {
         Spacer(modifier = Modifier.height(16.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             NeoButton(
-                text = "Rate Chauffeur",
+                text = "Rate Pilot",
                 onClick = { onNavigate("rate_driver") },
                 modifier = Modifier.weight(1f),
                 backgroundColor = SapphirePrimary,
@@ -188,7 +211,7 @@ fun RideReceiptScreen(onNavigate: (String) -> Unit) {
 fun DriverRatingScreen(onNavigate: (String) -> Unit) {
     val activeRide by RiderRepository.activeRide.collectAsState()
     val driverName = activeRide?.driverName ?: activeRide?.driver?.name ?: "your Pilot"
-    var rating by remember { mutableStateOf(5) }
+    var rating by remember { mutableIntStateOf(5) }
     val compliments = listOf("⚡ Smooth Driving", "🧼 Spotless EV", "🧭 Expert Route", "🙏 Polite Chauffeur")
     val selectedCompliments = remember { mutableStateListOf<String>() }
 
@@ -196,8 +219,9 @@ fun DriverRatingScreen(onNavigate: (String) -> Unit) {
         modifier = Modifier
             .fillMaxSize()
             .background(CanvasBlack)
-            .padding(16.dp)
+            .imePadding()
             .verticalScroll(rememberScrollState())
+            .padding(16.dp)
     ) {
         NeoHeader(title = "Rate Pilot Experience", subtitle = "Quality Assurance & Compliments", onBack = { onNavigate("ride_receipt") })
         Spacer(modifier = Modifier.height(16.dp))
@@ -242,8 +266,8 @@ fun DriverRatingScreen(onNavigate: (String) -> Unit) {
         var ratingError by remember { mutableStateOf<String?>(null) }
 
         if (ratingError != null) {
-            Text(text = "⚠️ $ratingError", color = CrimsonRed, fontSize = 12.sp)
             Spacer(modifier = Modifier.height(8.dp))
+            Text(text = "⚠️ $ratingError", color = CrimsonRed, fontSize = 12.sp)
         }
         Spacer(modifier = Modifier.height(16.dp))
         NeoButton(
@@ -259,7 +283,9 @@ fun DriverRatingScreen(onNavigate: (String) -> Unit) {
                 isSubmittingRating = true
                 ratingError = null
                 scope.launch {
-                    val res = RiderRepository.submitRating(rideId, rating, selectedCompliments.joinToString(", "))
+                    val res = withContext(Dispatchers.IO) {
+                        RiderRepository.submitRating(rideId, rating, selectedCompliments.joinToString(", "))
+                    }
                     isSubmittingRating = false
                     if (res.isSuccess) {
                         DialogController.showToast("Rating submitted to pilot ledger!")
@@ -279,12 +305,14 @@ fun DriverRatingScreen(onNavigate: (String) -> Unit) {
 // Screen 38: Driver Tip & Gratuity
 @Composable
 fun DriverTipScreen(onNavigate: (String) -> Unit) {
-    var tipAmt by remember { mutableStateOf(20) }
+    var tipAmt by remember { mutableIntStateOf(20) }
 
     Column(
         modifier = Modifier
             .fillMaxSize()
             .background(CanvasBlack)
+            .imePadding()
+            .verticalScroll(rememberScrollState())
             .padding(16.dp)
     ) {
         NeoHeader(title = "Chauffeur Gratuity", subtitle = "100% credited to pilot wallet", onBack = { onNavigate("rate_driver") })
@@ -301,10 +329,17 @@ fun DriverTipScreen(onNavigate: (String) -> Unit) {
                             .clip(RoundedCornerShape(12.dp))
                             .background(if (tipAmt == t) SapphirePrimary else SurfaceCard)
                             .clickable { tipAmt = t }
-                            .padding(vertical = 14.dp),
+                            .padding(vertical = 14.dp, horizontal = 4.dp),
                         contentAlignment = Alignment.Center
                     ) {
-                        Text(text = "₹$t", color = TextWhite, fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                        Text(
+                            text = "₹$t",
+                            color = TextWhite,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 15.sp,
+                            maxLines = 1,
+                            softWrap = false
+                        )
                     }
                 }
             }
@@ -333,7 +368,9 @@ fun DriverTipScreen(onNavigate: (String) -> Unit) {
                 isSubmittingTip = true
                 tipError = null
                 tipScope.launch {
-                    val res = RiderRepository.submitTip(rideId, tipAmt)
+                    val res = withContext(Dispatchers.IO) {
+                        RiderRepository.submitTip(rideId, tipAmt)
+                    }
                     isSubmittingTip = false
                     if (res.isSuccess) {
                         DialogController.showToast("₹$tipAmt tip credited to $driverName!")
@@ -368,9 +405,12 @@ fun PastTripsHistoryScreen(onNavigate: (String) -> Unit) {
         NeoHeader(title = "Ride Activity Ledger", subtitle = "Completed trips synced from Supabase", onBack = { onNavigate("map_home") })
         Spacer(modifier = Modifier.height(12.dp))
 
-        LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        LazyColumn(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
             if (liveTrips.isNotEmpty()) {
-                items(liveTrips) { ride ->
+                items(liveTrips, key = { it.id }) { ride ->
                     val fareStr = if (ride.totalFareCents != null) "₹${ride.totalFareCents / 100}.00" else "₹0.00"
                     val routeStr = "${ride.pickupAddress} ➔ ${ride.destinationAddress}"
                     val detailStr = "$fareStr • ${ride.vehicleModel ?: "EV Rickshaw"} • ${ride.status}"
@@ -380,15 +420,15 @@ fun PastTripsHistoryScreen(onNavigate: (String) -> Unit) {
                         modifier = Modifier.clickable { onNavigate("ride_receipt") },
                         cornerRadius = 14.dp
                     ) {
-                        Text(text = timeStr, color = TextDim, fontSize = 11.sp)
+                        Text(text = timeStr, color = TextDim, fontSize = 11.sp, maxLines = 1, softWrap = false)
                         Spacer(modifier = Modifier.height(4.dp))
-                        Text(text = routeStr, color = TextWhite, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                        Text(text = routeStr, color = TextWhite, fontSize = 14.sp, fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis)
                         Spacer(modifier = Modifier.height(4.dp))
-                        Text(text = detailStr, color = ElectricCyan, fontSize = 12.sp)
+                        Text(text = detailStr, color = ElectricCyan, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                 }
             } else {
-                item {
+                item(key = "empty_past_trips") {
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -400,7 +440,7 @@ fun PastTripsHistoryScreen(onNavigate: (String) -> Unit) {
                             Spacer(modifier = Modifier.height(12.dp))
                             Text(text = "No Past Trips Found", color = TextWhite, fontSize = 16.sp, fontWeight = FontWeight.Bold)
                             Spacer(modifier = Modifier.height(6.dp))
-                            Text(text = "No ride records available in database.", color = TextMuted, fontSize = 13.sp)
+                            Text(text = "No ride records available in database.", color = TextMuted, fontSize = 13.sp, textAlign = TextAlign.Center)
                         }
                     }
                 }
@@ -412,10 +452,12 @@ fun PastTripsHistoryScreen(onNavigate: (String) -> Unit) {
 // Screen 40: GST Tax Invoice & Download
 @Composable
 fun GstInvoiceScreen(onNavigate: (String) -> Unit) {
-    var recipientGstin by remember { mutableStateOf("07AAECV9988D1Z2") }
-    var companyName by remember { mutableStateOf("Vaisentra Corp Labs") }
+    val scope = rememberCoroutineScope()
+    val recipientGstin by remember { mutableStateOf("07AAECV9988D1Z2") }
+    val companyName by remember { mutableStateOf("Vaisentra Corp Labs") }
     var invoiceData by remember { mutableStateOf<Map<String, Any>?>(null) }
     var isEmailing by remember { mutableStateOf(false) }
+    var isDownloading by remember { mutableStateOf(false) }
 
     val activeRide by RiderRepository.activeRide.collectAsState()
     val rideId = activeRide?.id ?: "ride-latest"
@@ -424,7 +466,7 @@ fun GstInvoiceScreen(onNavigate: (String) -> Unit) {
         invoiceData = RiderRepository.fetchTaxInvoice(rideId)
     }
 
-    val invNum = invoiceData?.get("invoice_number")?.toString() ?: "#INV-2026-${rideId.take(6).uppercase()}"
+    val invNum = invoiceData?.get("invoice_number")?.toString() ?: "#INV-2026-${rideId.take(6).uppercase(Locale.US)}"
     val platformName = invoiceData?.get("platform_name")?.toString() ?: "Vaisentra Mobility Technologies Pvt Ltd"
     val platformGstin = invoiceData?.get("platform_gstin")?.toString() ?: "07AABCV1234F1Z8"
     val sacCode = invoiceData?.get("sac_code")?.toString() ?: "996412"
@@ -437,23 +479,34 @@ fun GstInvoiceScreen(onNavigate: (String) -> Unit) {
         modifier = Modifier
             .fillMaxSize()
             .background(CanvasBlack)
-            .padding(16.dp)
+            .imePadding()
             .verticalScroll(rememberScrollState())
+            .padding(16.dp)
     ) {
         NeoHeader(title = "Tax Invoice", subtitle = "Govt Compliant IRN Signed Slip", onBack = { onNavigate("ride_receipt") })
         Spacer(modifier = Modifier.height(14.dp))
 
-        // Premium Official Tax Invoice Voucher Card
         NeoCard(borderColor = SapphireGlow) {
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                Column {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
                     Text(text = "TAX INVOICE", color = ElectricCyan, fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                    Text(text = invNum, color = TextWhite, fontSize = 15.sp, fontWeight = FontWeight.ExtraBold)
+                    Text(
+                        text = invNum,
+                        color = TextWhite,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
                 NeoBadge(text = "IRN GENERATED ✓", backgroundColor = EmeraldGlow, textColor = EmeraldGreen)
             }
             Spacer(modifier = Modifier.height(12.dp))
-            Divider(color = BorderSubtle)
+            HorizontalDivider(color = BorderSubtle)
             Spacer(modifier = Modifier.height(12.dp))
 
             Text(text = "SUPPLIER DETAILS", color = TextMuted, fontSize = 10.sp, fontWeight = FontWeight.Bold)
@@ -462,24 +515,32 @@ fun GstInvoiceScreen(onNavigate: (String) -> Unit) {
             Text(text = "Reg. Office: Cyber City, Tower 9, Gurugram NCR", color = TextDim, fontSize = 10.sp)
 
             Spacer(modifier = Modifier.height(12.dp))
-            Divider(color = BorderSubtle)
+            HorizontalDivider(color = BorderSubtle)
             Spacer(modifier = Modifier.height(12.dp))
 
             Text(text = "RECIPIENT (B2B CORPORATE)", color = TextMuted, fontSize = 10.sp, fontWeight = FontWeight.Bold)
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(text = companyName, color = TextWhite, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                Text(
+                    text = companyName,
+                    color = TextWhite,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.weight(1f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
                 NeoBadge(text = "ITC ELIGIBLE", backgroundColor = SurfaceDark, textColor = EmeraldGreen)
             }
             Text(text = "Recipient GSTIN: $recipientGstin", color = ElectricCyan, fontSize = 11.sp)
 
             Spacer(modifier = Modifier.height(14.dp))
-            Divider(color = BorderSubtle)
+            HorizontalDivider(color = BorderSubtle)
             Spacer(modifier = Modifier.height(14.dp))
 
-            // Line items breakdown
             Text(text = "TAX BREAKUP & TARIFF", color = TextMuted, fontSize = 10.sp, fontWeight = FontWeight.Bold)
             Spacer(modifier = Modifier.height(6.dp))
 
@@ -494,20 +555,55 @@ fun GstInvoiceScreen(onNavigate: (String) -> Unit) {
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(vertical = 3.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text(text = desc, color = if (desc.startsWith("Taxable")) TextWhite else TextMuted, fontSize = 11.sp, fontWeight = if (desc.startsWith("Taxable")) FontWeight.Bold else FontWeight.Normal)
-                    Text(text = amt, color = TextWhite, fontSize = 11.sp, fontWeight = if (desc.startsWith("Taxable")) FontWeight.Bold else FontWeight.Normal)
+                    Text(
+                        text = desc,
+                        color = if (desc.startsWith("Taxable")) TextWhite else TextMuted,
+                        fontSize = 11.sp,
+                        fontWeight = if (desc.startsWith("Taxable")) FontWeight.Bold else FontWeight.Normal,
+                        modifier = Modifier.weight(1f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = amt,
+                        color = TextWhite,
+                        fontSize = 11.sp,
+                        fontWeight = if (desc.startsWith("Taxable")) FontWeight.Bold else FontWeight.Normal,
+                        maxLines = 1,
+                        softWrap = false
+                    )
                 }
             }
 
             Spacer(modifier = Modifier.height(10.dp))
-            Divider(color = BorderSubtle)
+            HorizontalDivider(color = BorderSubtle)
             Spacer(modifier = Modifier.height(10.dp))
 
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                Text(text = "Total Invoice Value (INR):", color = TextWhite, fontSize = 14.sp, fontWeight = FontWeight.Bold)
-                Text(text = "₹${"%.2f".format(totalVal)}", color = ElectricCyan, fontSize = 18.sp, fontWeight = FontWeight.ExtraBold)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Total Invoice Value (INR):",
+                    color = TextWhite,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.weight(1f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = "₹${"%.2f".format(totalVal)}",
+                    color = ElectricCyan,
+                    fontSize = 18.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    maxLines = 1,
+                    softWrap = false
+                )
             }
 
             Spacer(modifier = Modifier.height(14.dp))
@@ -533,12 +629,22 @@ fun GstInvoiceScreen(onNavigate: (String) -> Unit) {
         Spacer(modifier = Modifier.height(16.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             NeoButton(
-                text = "Download PDF Slip",
+                text = if (isDownloading) "Fetching..." else "Download PDF",
+                enabled = !isDownloading,
                 onClick = {
-                    kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
-                        RiderRepository.fetchTaxInvoice(rideId)
+                    isDownloading = true
+                    scope.launch {
+                        val fetched = withContext(Dispatchers.IO) {
+                            RiderRepository.fetchTaxInvoice(rideId)
+                        }
+                        isDownloading = false
+                        if (fetched != null) {
+                            invoiceData = fetched
+                            DialogController.showToast("GST Tax Invoice fetched.")
+                        } else {
+                            DialogController.showToast("Invoice unavailable for this trip.")
+                        }
                     }
-                    DialogController.showToast("GST Tax Invoice saved to Downloads!")
                 },
                 modifier = Modifier.weight(1f),
                 icon = "📥",
@@ -549,11 +655,13 @@ fun GstInvoiceScreen(onNavigate: (String) -> Unit) {
                 enabled = !isEmailing,
                 onClick = {
                     isEmailing = true
-                    kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
-                        val res = RiderRepository.sendInvoiceEmail(rideId, "billing@vaisentra.com")
+                    scope.launch {
+                        val res = withContext(Dispatchers.IO) {
+                            RiderRepository.sendInvoiceEmail(rideId, "billing@vaisentra.com")
+                        }
                         isEmailing = false
                         if (res.isSuccess) {
-                            DialogController.showToast("Invoice sent to corporate email successfully!")
+                            DialogController.showToast("Invoice sent to corporate email!")
                         } else {
                             DialogController.showToast("Email send error: ${res.exceptionOrNull()?.message}")
                         }
@@ -566,4 +674,3 @@ fun GstInvoiceScreen(onNavigate: (String) -> Unit) {
         }
     }
 }
-

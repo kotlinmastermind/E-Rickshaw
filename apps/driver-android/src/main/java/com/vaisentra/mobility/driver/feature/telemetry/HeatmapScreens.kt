@@ -30,8 +30,6 @@ fun GpsPingScreen(
     val context = androidx.compose.ui.platform.LocalContext.current
     val liveLoc by DriverRepository.driverLocation.collectAsState()
     var isPinging by remember { mutableStateOf(true) }
-    var currentSpeedKmh by remember { mutableFloatStateOf(0f) }
-    var currentHeadingDeg by remember { mutableIntStateOf(0) }
     var lastSyncStatus by remember { mutableStateOf("Ready to sync") }
 
     Column(
@@ -90,8 +88,8 @@ fun GpsPingScreen(
                     Text("GNSS & SENSOR TELEMETRY", color = CockpitTextMuted, fontSize = 11.sp, fontWeight = FontWeight.Bold)
                     Spacer(Modifier.height(12.dp))
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                        MetricBlock("SPEED", "${currentSpeedKmh.toInt()} km/h", ElectricCyan)
-                        MetricBlock("BEARING", "${currentHeadingDeg}°")
+                        MetricBlock("SPEED", "${liveLoc.speedKmh.toInt()} km/h", ElectricCyan)
+                        MetricBlock("BEARING", "${liveLoc.heading.toInt()}°")
                         MetricBlock("STATUS", if (isPinging) "ACTIVE" else "PAUSED", if (isPinging) EmeraldPrimary else AmberWarning)
                     }
                 }
@@ -189,7 +187,10 @@ fun HeatmapSurgeScreen(
                     }
                 }
             } else {
-                items(clusters) { cluster ->
+                items(
+                    items = clusters,
+                    key = { "${it.latitude}_${it.longitude}_${it.count}" }
+                ) { cluster ->
                     val tint = when {
                         cluster.intensity >= 0.75 -> EmeraldPrimary
                         cluster.intensity >= 0.45 -> ElectricCyan
@@ -289,7 +290,10 @@ fun RoadHazardsScreen(
                     }
                 }
             } else {
-                items(restrictions) { item ->
+                items(
+                    items = restrictions,
+                    key = { it.id.ifBlank { "${it.restrictionType}_${it.latitude}_${it.longitude}" } }
+                ) { item ->
                     val badgeColor = when (item.restrictionType.uppercase()) {
                         "WATERLOGGING", "HAZARD" -> CrimsonAlert
                         "ROAD_CLOSURE", "CONSTRUCTION" -> AmberWarning

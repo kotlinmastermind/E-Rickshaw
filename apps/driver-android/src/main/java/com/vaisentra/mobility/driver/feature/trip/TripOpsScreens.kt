@@ -15,6 +15,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -101,15 +102,18 @@ fun IncomingOfferScreen(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Column {
-                            Text("ESTIMATED GROSS EARNINGS", color = CockpitTextMuted, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("ESTIMATED GROSS EARNINGS", color = CockpitTextMuted, fontSize = 11.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             Text("₹${"%.2f".format(offer.estimatedDriverEarningsRupees)}", color = EmeraldPrimary, fontSize = 32.sp, fontWeight = FontWeight.ExtraBold)
                             Text(
                                 text = offer.estimatedCommissionCents?.let { amount -> "Estimated commission: ₹${"%.2f".format(amount / 100.0)}${offer.estimatedCommissionPercentage?.let { " (${it}%)" } ?: ""}" } ?: "Commission estimate unavailable",
                                 color = CockpitTextSecondary,
-                                fontSize = 11.sp
+                                fontSize = 11.sp,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
+                        Spacer(Modifier.width(8.dp))
                         Column(horizontalAlignment = Alignment.End) {
                             Text("DISTANCE", color = CockpitTextMuted, fontSize = 11.sp, fontWeight = FontWeight.Bold)
                             Text("${"%.1f".format(offer.distanceKm)} km", color = CockpitTextPrimary, fontSize = 16.sp, fontWeight = FontWeight.Bold)
@@ -127,14 +131,14 @@ fun IncomingOfferScreen(
                             Box(Modifier.size(10.dp).clip(CircleShape).background(ElectricCyan))
                         }
                         Spacer(Modifier.width(14.dp))
-                        Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(14.dp)) {
                             Column {
                                 Text("PICKUP (${offer.pickupDistanceMeters}m away)", color = CockpitTextMuted, fontSize = 10.sp, fontWeight = FontWeight.Bold)
-                                Text(offer.pickupAddress, color = CockpitTextPrimary, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                                Text(offer.pickupAddress, color = CockpitTextPrimary, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
                             }
                             Column {
                                 Text("DROP", color = CockpitTextMuted, fontSize = 10.sp, fontWeight = FontWeight.Bold)
-                                Text(offer.destinationAddress, color = CockpitTextPrimary, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                                Text(offer.destinationAddress, color = CockpitTextPrimary, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
                             }
                         }
                     }
@@ -248,10 +252,17 @@ fun PickupNavScreen(
     onArrived: () -> Unit = {},
     onShowToast: (String) -> Unit = {}
 ) {
+    val context = androidx.compose.ui.platform.LocalContext.current
     val rideId by DriverRepository.currentRideId.collectAsState()
     val activeRide by DriverRepository.activeRide.collectAsState()
     val liveLocation by DriverRepository.driverLocation.collectAsState()
     var isUpdating by remember { mutableStateOf(false) }
+
+    val routePoints by DriverVoiceNavigationEngine.routePoints.collectAsState()
+    val currentInstruction by DriverVoiceNavigationEngine.currentInstruction.collectAsState()
+    val currentManeuver by DriverVoiceNavigationEngine.currentManeuver.collectAsState()
+    val distanceToManeuver by DriverVoiceNavigationEngine.distanceToNextManeuverMeters.collectAsState()
+    val isVoiceMuted by DriverVoiceNavigationEngine.isVoiceMuted.collectAsState()
 
     LaunchedEffect(Unit) {
         DriverRepository.fetchActiveRide()
@@ -262,7 +273,36 @@ fun PickupNavScreen(
     val driverLng = if (hasDriverFix) liveLocation.longitude else 0.0
     val targetLat = activeRide?.pickupLatitude
     val targetLng = activeRide?.pickupLongitude
+    val hasPickupFix = targetLat != null && targetLng != null &&
+        com.vaisentra.mobility.driver.data.NativeLocationEvaluator.isValidCoordinate(targetLat, targetLng)
     val currentSpeed = liveLocation.speedKmh.toInt().coerceAtLeast(0)
+    var navStarted by remember(activeRide?.id, targetLat, targetLng) { mutableStateOf(false) }
+
+    LaunchedEffect(activeRide?.id, hasDriverFix, driverLat, driverLng, hasPickupFix, targetLat, targetLng) {
+        if (!navStarted && hasDriverFix && hasPickupFix) {
+            navStarted = true
+            DriverVoiceNavigationEngine.startNavigation(
+                context = context,
+                originLat = driverLat,
+                originLng = driverLng,
+                destLat = targetLat!!,
+                destLng = targetLng!!,
+                destinationTitle = activeRide?.pickupAddress?.ifBlank { "Passenger Pickup" } ?: "Passenger Pickup"
+            )
+        }
+    }
+
+    LaunchedEffect(hasDriverFix, driverLat, driverLng) {
+        if (hasDriverFix) {
+            DriverVoiceNavigationEngine.onLocationUpdate(driverLat, driverLng)
+        }
+    }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            DriverVoiceNavigationEngine.stopNavigation()
+        }
+    }
 
     Column(
         modifier = Modifier
@@ -281,7 +321,7 @@ fun PickupNavScreen(
                 .fillMaxSize()
                 .weight(1f)
         ) {
-            // 1. Live Mapbox Vector Map
+            // 1. Live Mapbox Vector Map with Road Polyline
             DriverMapboxLiveView(
                 modifier = Modifier.fillMaxSize(),
                 driverLat = driverLat,
@@ -290,7 +330,8 @@ fun PickupNavScreen(
                 targetLng = targetLng,
                 targetLabel = activeRide?.pickupAddress?.ifBlank { "Passenger Pickup" } ?: "Passenger Pickup",
                 isNavigating = true,
-                headingDegrees = liveLocation.heading
+                headingDegrees = liveLocation.heading,
+                routePoints = routePoints
             )
 
             // 2. Floating Turn-by-Turn Top Card
@@ -315,20 +356,34 @@ fun PickupNavScreen(
                             .background(ElectricCyan.copy(alpha = 0.2f)),
                         contentAlignment = Alignment.Center
                     ) {
+                        val maneuverIcon = when {
+                            currentManeuver.contains("LEFT") -> Icons.Default.TurnLeft
+                            currentManeuver.contains("RIGHT") -> Icons.Default.TurnRight
+                            currentManeuver.contains("UTURN") -> Icons.Default.TurnLeft
+                            currentManeuver.contains("ARRIVE") -> Icons.Default.Flag
+                            else -> Icons.Default.Navigation
+                        }
                         Icon(
-                            imageVector = Icons.Default.Navigation,
+                            imageVector = maneuverIcon,
                             contentDescription = "Navigate",
                             tint = ElectricCyan,
                             modifier = Modifier.size(22.dp)
                         )
                     }
                     Column(modifier = Modifier.weight(1f)) {
-                        Text("Head to Passenger Pickup", color = CockpitTextPrimary, fontWeight = FontWeight.Bold, fontSize = 13.sp)
                         Text(
-                            activeRide?.pickupAddress?.ifBlank { "Approaching pickup location" } ?: "Approaching pickup location",
-                            color = CockpitTextSecondary,
-                            fontSize = 11.sp,
-                            maxLines = 1
+                            text = if (distanceToManeuver > 0) "In ${distanceToManeuver}m" else "Head to Passenger Pickup",
+                            color = EmeraldPrimary,
+                            fontWeight = FontWeight.ExtraBold,
+                            fontSize = 12.sp
+                        )
+                        Text(
+                            text = if (navStarted) currentInstruction else (activeRide?.pickupAddress?.ifBlank { "Approaching pickup location" } ?: "Approaching pickup location"),
+                            color = CockpitTextPrimary,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 13.sp,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                     Column(horizontalAlignment = Alignment.End) {
@@ -339,6 +394,20 @@ fun PickupNavScreen(
                             fontSize = 18.sp
                         )
                         Text("km/h", color = CockpitTextMuted, fontSize = 9.sp)
+                    }
+                    IconButton(
+                        onClick = { DriverVoiceNavigationEngine.toggleVoiceMute() },
+                        modifier = Modifier
+                            .size(34.dp)
+                            .clip(CircleShape)
+                            .background(CockpitSurfaceHighlight)
+                    ) {
+                        Icon(
+                            imageVector = if (isVoiceMuted) Icons.Default.VolumeOff else Icons.Default.VolumeUp,
+                            contentDescription = "Mute Voice",
+                            tint = if (isVoiceMuted) CrimsonAlert else EmeraldPrimary,
+                            modifier = Modifier.size(18.dp)
+                        )
                     }
                 }
             }
@@ -485,6 +554,7 @@ fun ArrivedPickupScreen(
 fun WaitingTimerScreen(
     onNavigateBack: () -> Unit = {},
     onProceedToOtp: () -> Unit = {},
+    onNoShowClaimed: () -> Unit = onNavigateBack,
     onShowToast: (String) -> Unit = {}
 ) {
     val rideId by DriverRepository.currentRideId.collectAsState()
@@ -578,7 +648,7 @@ fun WaitingTimerScreen(
                             DriverRepository.claimNoShow(rideId) { ok ->
                                 if (ok) {
                                     onShowToast("No-show claimed!")
-                                    onNavigateBack()
+                                    onNoShowClaimed()
                                 } else {
                                     onShowToast("Cannot claim no-show yet.")
                                 }
@@ -1062,7 +1132,10 @@ fun MultiStopScreen(
                 modifier = Modifier.fillMaxSize().padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                items(stops) { stop ->
+                items(
+                    items = stops,
+                    key = { stop -> stop.id.ifBlank { "${stop.sequenceOrder}_${stop.address}" } }
+                ) { stop ->
                     val isCompleted = stop.status in listOf("COMPLETED", "ARRIVED", "DEPARTED")
                     CockpitCard(glow = !isCompleted) {
                         Row(
@@ -1071,14 +1144,16 @@ fun MultiStopScreen(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
-                                Text("Stop ${stop.sequenceOrder}: ${stop.address}", color = CockpitTextPrimary, fontWeight = FontWeight.Bold, fontSize = 14.sp)
-                                Text("Status: ${stop.status}", color = CockpitTextSecondary, fontSize = 12.sp)
+                                Text("Stop ${stop.sequenceOrder}: ${stop.address}", color = CockpitTextPrimary, fontWeight = FontWeight.Bold, fontSize = 14.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                Text("Status: ${stop.status}", color = CockpitTextSecondary, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }
+                            Spacer(Modifier.width(8.dp))
                             if (isCompleted) {
                                 CockpitBadge("COMPLETED", EmeraldPrimary)
                             } else {
                                 CockpitButton(
                                     text = "Arrived",
+                                    fillWidth = false,
                                     onClick = {
                                         scope.launch {
                                             val res = DriverRepository.markRideStopArrived(rideId, stop.id)

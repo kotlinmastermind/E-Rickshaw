@@ -3,14 +3,13 @@ package com.vaisentra.mobility.rider
 import android.app.Application
 import android.util.Log
 import com.vaisentra.mobility.rider.data.NetworkClient
+import com.vaisentra.mobility.rider.fcm.RiderFcmManager
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import okhttp3.OkHttpClient
 import okhttp3.Request
-import java.util.concurrent.TimeUnit
 
 class RiderApplication : Application() {
 
@@ -20,25 +19,25 @@ class RiderApplication : Application() {
         super.onCreate()
         Log.i("RiderGo", "RiderGo Application initialized with Material 3 & FastAPI network client.")
 
-        // Load persisted auth and Mapbox configuration before any startup network work.
+        // Load persisted auth and Mapbox configuration before any startup UI composition.
         NetworkClient.init(this)
 
-        // NetworkClient.baseUrl comes from the active product flavor's BuildConfig.
-        // Preserve it so dev, staging, and production use their configured endpoints.
-        com.vaisentra.mobility.rider.fcm.RiderFcmManager.init(this)
-        com.vaisentra.mobility.rider.fcm.RiderFcmManager.syncTokenIfAuthenticated(this)
+        // Defer FCM initialization, FirebaseApp bootstrap, and keep-alive warmup off the main thread.
+        appScope.launch {
+            RiderFcmManager.init(this@RiderApplication)
+            RiderFcmManager.syncTokenIfAuthenticated(this@RiderApplication)
+        }
 
-        // Warm up the same endpoint selected for Retrofit requests.
         warmupAndKeepAliveBackend(NetworkClient.baseUrl)
     }
 
     private fun warmupAndKeepAliveBackend(targetUrl: String) {
         appScope.launch {
-            val client = OkHttpClient.Builder()
-                .connectTimeout(45, TimeUnit.SECONDS)
-                .readTimeout(45, TimeUnit.SECONDS)
-                .retryOnConnectionFailure(true)
-                .build()
+            val client = NetworkClient.newDirectClient(
+                connectTimeoutSeconds = 45,
+                readTimeoutSeconds = 45,
+                retryOnConnectionFailure = true
+            )
 
             val pingUrl = "${targetUrl.trimEnd('/')}/health/live"
             while (true) {

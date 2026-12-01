@@ -72,6 +72,13 @@ class PasswordResetPayload(BaseModel):
     recovery_token: Optional[str] = None
     new_password: str = Field(..., min_length=12, description="New password must contain at least 12 characters.")
 
+
+class PasswordResetWithOtpPayload(BaseModel):
+    """Payload to reset an account password using a Twilio-verified SMS OTP."""
+    phone_number: str = Field(..., description="Mobile number in E.164 or 10-digit format", json_schema_extra={"example": "+919876543210"})
+    otp_code: str = Field(..., min_length=4, max_length=8, description="OTP passcode received via SMS")
+    new_password: str = Field(..., min_length=12, description="New password must contain at least 12 characters.")
+
 class EmailVerifyPayload(BaseModel):
     code: str = Field(..., min_length=6, max_length=6)
 

@@ -4,14 +4,22 @@ Exposes Features 426-446 for Customer and Chauffeur mobile apps and web clients.
 """
 from typing import Optional, List, Dict, Any
 from datetime import datetime, timezone, timedelta
-from fastapi import APIRouter, Query, HTTPException, status, Depends
+from fastapi import APIRouter, Body, Query, HTTPException, status, Depends
 from pydantic import BaseModel, Field
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.integrations.maps.provider import get_maps_provider
 from backend.api.deps import get_current_user, get_current_driver, get_current_admin
-from backend.domain.models import User, Ride, CustomerProfile, DriverProfile
+from backend.domain.models import User, Ride, CustomerProfile, DriverProfile, EmergencyAlert, RoadRestriction
 from backend.application.services.location_ops_service import LocationOpsService
+from backend.application.services.mapbox_modular_services import MapSearchService
+from backend.application.services.verified_places_service import (
+    delete_verified_place,
+    list_verified_places,
+    seed_baseline_places,
+    upsert_verified_place,
+)
 from backend.infrastructure.database.session import get_db
 
 router = APIRouter(prefix="/location", tags=["Location & Maps"])
@@ -99,13 +107,33 @@ async def maps_provider_health(db: AsyncSession = Depends(get_db)):
 # AUTOCOMPLETE & 428. PLACE COORDINATE VERIFICATION
 # =============================================================================
 @router.get("/autocomplete")
-async def autocomplete(q: str = Query(..., min_length=1, description="Search landmark or address query")):
+async def autocomplete(
+    q: str = Query(..., min_length=1, description="Search landmark or address query"),
+    proximity_lat: Optional[float] = Query(None, ge=-90, le=90),
+    proximity_lng: Optional[float] = Query(None, ge=-180, le=180),
+    session_token: Optional[str] = Query(None, max_length=128),
+    place_type: Optional[str] = Query(None, max_length=32),
+    limit: int = Query(8, ge=1, le=20),
+    db: AsyncSession = Depends(get_db),
+):
+    prox = (proximity_lat, proximity_lng) if (proximity_lat is not None and proximity_lng is not None) else None
+    search_service = MapSearchService()
+    results = await search_service.search_places(
+        q,
+        proximity=prox,
+        session_token=session_token,
+        place_type=place_type,
+        limit=limit,
+        db=db,
+    )
     provider = get_maps_provider()
-    results = await provider.autocomplete_places(q)
+    if not results:
+        results = await provider.autocomplete_places(q, proximity=prox, session_token=session_token)
     health = provider.provider_health()
     return {
         "query": q,
         "results": results,
+        "count": len(results),
         "provider_mode": health.get("provider", "CURATED_DIRECTORY"),
         "provider_status": health.get("status", "OPERATIONAL"),
         "disclosure": "Place suggestions require coordinate verification prior to ride dispatch."
@@ -304,8 +332,6 @@ async def delete_road_restriction(
     admin: User = Depends(get_current_admin),
     db: AsyncSession = Depends(get_db)
 ):
-    from sqlalchemy import select
-    from backend.domain.models import RoadRestriction
     stmt = select(RoadRestriction).where(RoadRestriction.id == restriction_id)
     rec = (await db.execute(stmt)).scalar_one_or_none()
     if not rec:
@@ -313,6 +339,41 @@ async def delete_road_restriction(
     await db.delete(rec)
     await db.commit()
     return {"status": "DELETED", "id": restriction_id}
+
+
+class RoadRestrictionClearReportPayload(BaseModel):
+    notes: Optional[str] = Field(None, max_length=255)
+
+
+@router.post("/road-restrictions/{restriction_id}/report-cleared")
+async def report_road_restriction_cleared(
+    restriction_id: str,
+    payload: Optional[RoadRestrictionClearReportPayload] = Body(default=None),
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Allows authenticated drivers/users to report that a road restriction has cleared."""
+    rec = (
+        await db.execute(select(RoadRestriction).where(RoadRestriction.id == restriction_id))
+    ).scalar_one_or_none()
+    if not rec:
+        raise HTTPException(status_code=404, detail="Road restriction not found.")
+
+    now = datetime.now(timezone.utc)
+    rec.is_active = False
+    rec.ends_at = now
+    if payload and payload.notes and payload.notes.strip():
+        suffix = f" [Cleared report: {payload.notes.strip()}]"
+        rec.description = (rec.description + suffix)[:512]
+    await db.commit()
+    await db.refresh(rec)
+    return {
+        "status": "REPORTED_CLEARED",
+        "id": rec.id,
+        "is_active": rec.is_active,
+        "reported_by": current_user.id,
+        "cleared_at": rec.ends_at.isoformat() if rec.ends_at else now.isoformat(),
+    }
 
 
 # =============================================================================
@@ -571,16 +632,151 @@ class MapSearchPayload(BaseModel):
     query: str = Field(min_length=1, max_length=256)
     proximity_lat: Optional[float] = Field(None, ge=-90, le=90)
     proximity_lng: Optional[float] = Field(None, ge=-180, le=180)
+    session_token: Optional[str] = Field(None, max_length=128)
+    place_type: Optional[str] = Field(None, max_length=32)
+    limit: int = Field(8, ge=1, le=20)
+
+
+class MapSuggestPayload(BaseModel):
+    query: str = Field(min_length=1, max_length=256)
+    session_token: Optional[str] = Field(None, max_length=128)
+    proximity_lat: Optional[float] = Field(None, ge=-90, le=90)
+    proximity_lng: Optional[float] = Field(None, ge=-180, le=180)
+    place_type: Optional[str] = Field(None, max_length=32)
+    limit: int = Field(8, ge=1, le=20)
+
+
+class MapRetrievePayload(BaseModel):
+    mapbox_id: str = Field(min_length=1, max_length=512)
+    session_token: Optional[str] = Field(None, max_length=128)
+
+
+class VerifiedPlaceUpsertPayload(BaseModel):
+    id: Optional[str] = Field(None, max_length=36)
+    name: str = Field(min_length=2, max_length=180)
+    full_address: str = Field(min_length=2, max_length=500)
+    latitude: float = Field(ge=-90, le=90)
+    longitude: float = Field(ge=-180, le=180)
+    place_type: str = Field("LANDMARK", max_length=32)
+    category: Optional[str] = Field(None, max_length=64)
+    pincode: Optional[str] = Field(None, max_length=10)
+    city: Optional[str] = Field(None, max_length=100)
+    district: Optional[str] = Field(None, max_length=100)
+    state: Optional[str] = Field(None, max_length=100)
+    aliases: Optional[List[str]] = None
+    mapbox_id: Optional[str] = Field(None, max_length=128)
+    is_verified: bool = True
+    verified_trip_count: int = Field(0, ge=0)
+    popularity_score: float = Field(1.0, ge=0.0)
 
 
 @router.post("/search")
-async def search_places_mapbox(payload: MapSearchPayload):
-    """Mapbox Places Search & Autocomplete API endpoint with geo proximity bias."""
-    from backend.application.services.mapbox_modular_services import MapSearchService
+async def search_places_mapbox(payload: MapSearchPayload, db: AsyncSession = Depends(get_db)):
+    """Blended Verified Places + Mapbox Search Box / Geocoding v5 search with geo proximity bias."""
     service = MapSearchService()
-    prox = (payload.proximity_lat, payload.proximity_lng) if payload.proximity_lat and payload.proximity_lng else None
-    results = await service.search_places(payload.query, prox)
+    prox = (
+        (payload.proximity_lat, payload.proximity_lng)
+        if payload.proximity_lat is not None and payload.proximity_lng is not None
+        else None
+    )
+    results = await service.search_places(
+        payload.query,
+        proximity=prox,
+        session_token=payload.session_token,
+        place_type=payload.place_type,
+        limit=payload.limit,
+        db=db,
+    )
     return {"results": results, "count": len(results)}
+
+
+@router.post("/search/suggest")
+async def suggest_places_mapbox(payload: MapSuggestPayload, db: AsyncSession = Depends(get_db)):
+    """Mapbox Search Box v1 + Verified Places DB suggestion endpoint with session token."""
+    service = MapSearchService()
+    prox = (
+        (payload.proximity_lat, payload.proximity_lng)
+        if payload.proximity_lat is not None and payload.proximity_lng is not None
+        else None
+    )
+    results = await service.suggest_places(
+        payload.query,
+        session_token=payload.session_token,
+        proximity=prox,
+        place_type=payload.place_type,
+        limit=payload.limit,
+        db=db,
+    )
+    return {
+        "results": results,
+        "count": len(results),
+        "session_token": payload.session_token,
+    }
+
+
+@router.post("/search/retrieve")
+async def retrieve_place_mapbox(payload: MapRetrievePayload, db: AsyncSession = Depends(get_db)):
+    """Resolves full coordinates and metadata for a Search Box suggestion or verified place."""
+    service = MapSearchService()
+    place = await service.retrieve_place(
+        mapbox_id=payload.mapbox_id,
+        session_token=payload.session_token,
+        db=db,
+    )
+    if not place:
+        raise HTTPException(status_code=404, detail="Place not found or could not be retrieved.")
+    return {**place, "place": place}
+
+
+@router.get("/admin/places")
+async def admin_list_verified_places(
+    q: Optional[str] = Query(None, max_length=180),
+    place_type: Optional[str] = Query(None, max_length=32),
+    city: Optional[str] = Query(None, max_length=100),
+    is_verified: Optional[bool] = Query(None),
+    limit: int = Query(50, ge=1, le=200),
+    offset: int = Query(0, ge=0),
+    admin: User = Depends(get_current_admin),
+    db: AsyncSession = Depends(get_db),
+):
+    return await list_verified_places(
+        db,
+        query=q,
+        place_type=place_type,
+        city=city,
+        is_verified=is_verified,
+        limit=limit,
+        offset=offset,
+    )
+
+
+@router.post("/admin/places")
+async def admin_upsert_verified_place(
+    payload: VerifiedPlaceUpsertPayload,
+    admin: User = Depends(get_current_admin),
+    db: AsyncSession = Depends(get_db),
+):
+    place = await upsert_verified_place(db, payload.model_dump())
+    return {"status": "SAVED", "place": place, **place}
+
+
+@router.post("/admin/places/seed")
+async def admin_seed_verified_places(
+    force: bool = Query(False),
+    admin: User = Depends(get_current_admin),
+    db: AsyncSession = Depends(get_db),
+):
+    res = await seed_baseline_places(db, force=force)
+    return {"status": "SEEDED", **res}
+
+
+@router.delete("/admin/places/{place_id}")
+async def admin_delete_verified_place(
+    place_id: str,
+    admin: User = Depends(get_current_admin),
+    db: AsyncSession = Depends(get_db),
+):
+    return await delete_verified_place(db, place_id)
 
 
 class MapRoutePreviewPayload(BaseModel):
@@ -959,7 +1155,7 @@ async def create_geofence_location(
 
 
 class EmergencyPingPayload(BaseModel):
-    alert_id: str
+    alert_id: Optional[str] = None
     latitude: float = Field(ge=-90, le=90)
     longitude: float = Field(ge=-180, le=180)
     ride_id: Optional[str] = None
@@ -976,15 +1172,53 @@ async def record_emergency_ping(
 ):
     """Ingests critical GPS telemetry during an active SOS emergency event."""
     from backend.application.services.mapbox_modular_services import EmergencyLocationService
+
+    resolved_alert_id = (payload.alert_id or "").strip() or None
+    resolved_ride_id = (payload.ride_id or "").strip() or None
+
+    if not resolved_alert_id:
+        stmt = select(EmergencyAlert).where(EmergencyAlert.status.in_(["ACTIVE", "DISPATCHED"]))
+        if resolved_ride_id:
+            stmt = stmt.where(EmergencyAlert.ride_id == resolved_ride_id)
+        else:
+            stmt = stmt.where(EmergencyAlert.triggered_by_user_id == current_user.id)
+        stmt = stmt.order_by(EmergencyAlert.created_at.desc()).limit(1)
+        active_alert = (await db.execute(stmt)).scalar_one_or_none()
+        if not active_alert and resolved_ride_id:
+            active_alert = (
+                await db.execute(
+                    select(EmergencyAlert)
+                    .where(
+                        EmergencyAlert.triggered_by_user_id == current_user.id,
+                        EmergencyAlert.status.in_(["ACTIVE", "DISPATCHED"]),
+                    )
+                    .order_by(EmergencyAlert.created_at.desc())
+                    .limit(1)
+                )
+            ).scalar_one_or_none()
+        if not active_alert:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="No active emergency alert found for this user or ride.",
+            )
+        resolved_alert_id = active_alert.id
+        if not resolved_ride_id:
+            resolved_ride_id = active_alert.ride_id
+
     ev = await EmergencyLocationService.record_emergency_ping(
         db=db,
-        alert_id=payload.alert_id,
+        alert_id=resolved_alert_id,
         user_id=current_user.id,
         latitude=payload.latitude,
         longitude=payload.longitude,
-        ride_id=payload.ride_id,
+        ride_id=resolved_ride_id,
         speed_kmh=payload.speed_kmh,
         accuracy_meters=payload.accuracy_meters,
         battery_level=payload.battery_level
     )
-    return {"status": "EMERGENCY_PING_RECORDED", "event_id": ev.id}
+    return {
+        "status": "EMERGENCY_PING_RECORDED",
+        "event_id": ev.id,
+        "alert_id": resolved_alert_id,
+        "ride_id": resolved_ride_id,
+    }

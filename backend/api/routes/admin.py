@@ -1,6 +1,6 @@
 import uuid
 import json
-from typing import Optional, List, Dict, Any
+from typing import Annotated, Optional, List, Dict, Any
 from datetime import datetime, timezone, timedelta
 from fastapi import APIRouter, Depends, Query, HTTPException, status, Request
 from pydantic import BaseModel, Field, ConfigDict, model_validator
@@ -33,6 +33,7 @@ async def get_admin_actor(
 
 @router.get("/live-feed")
 async def get_live_mobility_feed(
+    limit: Annotated[int, Query(ge=1, le=500)] = 200,
     admin: User = Depends(get_admin_actor),
     db: AsyncSession = Depends(get_db)
 ):
@@ -41,6 +42,7 @@ async def get_live_mobility_feed(
     Missing telemetry, assignments, payment details, and profile attributes remain
     unavailable rather than being replaced with synthetic values.
     """
+    safe_limit = max(1, min(500, limit if isinstance(limit, int) else 200))
     active_statuses = ACTIVE_RIDE_STATUSES
 
     total_users_count = (await db.execute(select(func.count(User.id)))).scalar_one()
@@ -92,38 +94,53 @@ async def get_live_mobility_feed(
         select(DriverProfile, User)
         .join(User, DriverProfile.user_id == User.id)
         .order_by(DriverProfile.created_at.desc())
+        .limit(safe_limit)
     )).all()
-    availability_rows = (await db.execute(select(DriverAvailability))).scalars().all()
+    driver_ids = [profile.id for profile, _ in driver_rows]
+    if driver_ids:
+        availability_rows = (await db.execute(
+            select(DriverAvailability).where(DriverAvailability.driver_id.in_(driver_ids))
+        )).scalars().all()
+    else:
+        availability_rows = []
     availability_by_driver = {item.driver_id: item for item in availability_rows}
 
-    # Fetch only the newest persisted GPS point per driver; do not load location history.
-    latest_location_ids = (
-        select(
-            DriverLocation.id.label("location_id"),
-            func.row_number().over(
-                partition_by=DriverLocation.driver_id,
-                order_by=(DriverLocation.recorded_at.desc(), DriverLocation.id.desc())
-            ).label("row_number")
+    # Fetch only the newest persisted GPS point per bounded driver; do not load full location history.
+    if driver_ids:
+        latest_location_ids = (
+            select(
+                DriverLocation.id.label("location_id"),
+                func.row_number().over(
+                    partition_by=DriverLocation.driver_id,
+                    order_by=(DriverLocation.recorded_at.desc(), DriverLocation.id.desc())
+                ).label("row_number")
+            )
+            .where(DriverLocation.driver_id.in_(driver_ids))
+            .subquery()
         )
-        .subquery()
-    )
-    location_rows = (await db.execute(
-        select(DriverLocation)
-        .join(latest_location_ids, DriverLocation.id == latest_location_ids.c.location_id)
-        .where(latest_location_ids.c.row_number == 1)
-    )).scalars().all()
+        location_rows = (await db.execute(
+            select(DriverLocation)
+            .join(latest_location_ids, DriverLocation.id == latest_location_ids.c.location_id)
+            .where(latest_location_ids.c.row_number == 1)
+        )).scalars().all()
+    else:
+        location_rows = []
     locations_by_driver = {location.driver_id: location for location in location_rows}
 
-    assignment_rows = (await db.execute(
-        select(DriverVehicleAssignment, Vehicle, VehicleCategory)
-        .join(Vehicle, DriverVehicleAssignment.vehicle_id == Vehicle.id)
-        .join(VehicleCategory, Vehicle.category_id == VehicleCategory.id)
-        .where(
-            DriverVehicleAssignment.is_active.is_(True),
-            Vehicle.is_active.is_(True)
-        )
-        .order_by(DriverVehicleAssignment.assigned_at.desc())
-    )).all()
+    if driver_ids:
+        assignment_rows = (await db.execute(
+            select(DriverVehicleAssignment, Vehicle, VehicleCategory)
+            .join(Vehicle, DriverVehicleAssignment.vehicle_id == Vehicle.id)
+            .join(VehicleCategory, Vehicle.category_id == VehicleCategory.id)
+            .where(
+                DriverVehicleAssignment.driver_id.in_(driver_ids),
+                DriverVehicleAssignment.is_active.is_(True),
+                Vehicle.is_active.is_(True)
+            )
+            .order_by(DriverVehicleAssignment.assigned_at.desc())
+        )).all()
+    else:
+        assignment_rows = []
     vehicle_by_driver = {}
     for assignment, vehicle, category in assignment_rows:
         vehicle_by_driver.setdefault(assignment.driver_id, (vehicle, category))
@@ -193,18 +210,24 @@ async def get_live_mobility_feed(
         .outerjoin(CustomerProfile, CustomerProfile.user_id == User.id)
         .where(User.role == "customer")
         .order_by(User.created_at.desc())
+        .limit(safe_limit)
     )).all()
-    customer_stats_rows = (await db.execute(
-        select(
-            Ride.customer_id,
-            func.count(Ride.id).label("completed_ride_count"),
-            func.coalesce(func.sum(Ride.final_fare_cents), 0).label("completed_spend_cents")
-        )
-        .where(
-            Ride.status == "COMPLETED"
-        )
-        .group_by(Ride.customer_id)
-    )).all()
+    customer_profile_ids = [profile.id for _, profile in customer_rows if profile]
+    if customer_profile_ids:
+        customer_stats_rows = (await db.execute(
+            select(
+                Ride.customer_id,
+                func.count(Ride.id).label("completed_ride_count"),
+                func.coalesce(func.sum(Ride.final_fare_cents), 0).label("completed_spend_cents")
+            )
+            .where(
+                Ride.status == "COMPLETED",
+                Ride.customer_id.in_(customer_profile_ids),
+            )
+            .group_by(Ride.customer_id)
+        )).all()
+    else:
+        customer_stats_rows = []
     customer_stats = {
         row.customer_id: {
             "rides": int(row.completed_ride_count or 0),
@@ -236,7 +259,7 @@ async def get_live_mobility_feed(
         select(Ride)
         .where(Ride.status.in_(active_statuses))
         .order_by(Ride.requested_at.desc())
-        .limit(100)
+        .limit(min(safe_limit, 100))
     )).scalars().all()
     active_ride_ids = [ride.id for ride in active_ride_rows]
     dispatch_assignment_rows = []
@@ -1115,14 +1138,24 @@ async def list_surge_rules(
     db: AsyncSession = Depends(get_db)
 ):
     rules = await AdminAdvancedService.list_surge_rules(db)
+    zone_ids = {r.zone_id for r in rules if r.zone_id}
+    zone_names: Dict[str, str] = {}
+    if zone_ids:
+        zone_rows = (await db.execute(
+            select(GeofenceZone.id, GeofenceZone.name).where(GeofenceZone.id.in_(zone_ids))
+        )).all()
+        zone_names = {row.id: row.name for row in zone_rows}
     return [
         {
             "id": r.id,
             "zone_id": r.zone_id,
+            "zone_name": zone_names.get(r.zone_id) if r.zone_id else None,
             "category_id": r.category_id,
             "multiplier": r.multiplier,
             "max_multiplier": r.max_multiplier,
             "reason": r.reason,
+            "starts_at": r.starts_at.isoformat() if r.starts_at else None,
+            "ends_at": r.ends_at.isoformat() if r.ends_at else None,
             "is_active": r.is_active
         }
         for r in rules

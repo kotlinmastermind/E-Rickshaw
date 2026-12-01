@@ -9,6 +9,7 @@ import json
 import logging
 from fastapi import HTTPException, status
 from backend.core.config import settings
+from backend.infrastructure.http.client import get_http_client
 from backend.infrastructure.security.crypto import verify_hmac_signature
 
 logger = logging.getLogger(__name__)
@@ -134,27 +135,27 @@ class RazorpayPaymentProvider(PaymentProvider):
         import httpx
         url = "https://api.razorpay.com/v1/orders"
         try:
-            async with httpx.AsyncClient() as client:
-                resp = await client.post(
-                    url,
-                    json=order_payload,
-                    auth=(self.key_id, self.key_secret),
-                    timeout=10.0
-                )
-                if resp.status_code in [200, 201]:
-                    data = resp.json()
-                    logger.info(f"Razorpay live order created via HTTPX: {data.get('id')}")
-                    return data
-                logger.error(f"Razorpay HTTP order error {resp.status_code}: {resp.text}")
-                if 400 <= resp.status_code < 500:
-                    raise HTTPException(
-                        status_code=status.HTTP_400_BAD_REQUEST if resp.status_code == 400 else resp.status_code,
-                        detail=f"Razorpay order creation rejected by gateway ({resp.status_code}).",
-                    )
+            client = get_http_client()
+            resp = await client.post(
+                url,
+                json=order_payload,
+                auth=(self.key_id, self.key_secret),
+                timeout=10.0
+            )
+            if resp.status_code in [200, 201]:
+                data = resp.json()
+                logger.info(f"Razorpay live order created via HTTPX: {data.get('id')}")
+                return data
+            logger.error(f"Razorpay HTTP order error {resp.status_code}: {resp.text}")
+            if 400 <= resp.status_code < 500:
                 raise HTTPException(
-                    status_code=502,
-                    detail=f"Razorpay gateway upstream error ({resp.status_code}).",
+                    status_code=status.HTTP_400_BAD_REQUEST if resp.status_code == 400 else resp.status_code,
+                    detail=f"Razorpay order creation rejected by gateway ({resp.status_code}).",
                 )
+            raise HTTPException(
+                status_code=502,
+                detail=f"Razorpay gateway upstream error ({resp.status_code}).",
+            )
         except HTTPException:
             raise
         except httpx.TimeoutException as exc:
@@ -277,13 +278,12 @@ class RazorpayPaymentProvider(PaymentProvider):
             except Exception as e:
                 logger.warning(f"Razorpay SDK fetch failed, falling back to HTTPX: {e}")
 
-        import httpx
         url = f"https://api.razorpay.com/v1/payments/{payment_id}"
-        async with httpx.AsyncClient() as client:
-            resp = await client.get(url, auth=(self.key_id, self.key_secret), timeout=10.0)
-            if resp.status_code == 200:
-                return resp.json()
-            raise HTTPException(status_code=resp.status_code, detail=f"Razorpay API error: {resp.text}")
+        client = get_http_client()
+        resp = await client.get(url, auth=(self.key_id, self.key_secret), timeout=10.0)
+        if resp.status_code == 200:
+            return resp.json()
+        raise HTTPException(status_code=resp.status_code, detail=f"Razorpay API error: {resp.text}")
 
     async def create_refund(self, payment_id: str, amount_cents: int, notes: Optional[Dict[str, str]] = None) -> Dict[str, Any]:
         """Execute real gateway refund via Razorpay Refund API."""
@@ -302,14 +302,13 @@ class RazorpayPaymentProvider(PaymentProvider):
                 "notes": notes or {}
             }
 
-        import httpx
         url = f"https://api.razorpay.com/v1/payments/{payment_id}/refund"
         payload = {"amount": amount_cents, "notes": notes or {}}
-        async with httpx.AsyncClient() as client:
-            resp = await client.post(url, json=payload, auth=(self.key_id, self.key_secret), timeout=10.0)
-            if resp.status_code in [200, 201]:
-                return resp.json()
-            raise HTTPException(status_code=resp.status_code, detail=f"Razorpay Refund API error: {resp.text}")
+        client = get_http_client()
+        resp = await client.post(url, json=payload, auth=(self.key_id, self.key_secret), timeout=10.0)
+        if resp.status_code in [200, 201]:
+            return resp.json()
+        raise HTTPException(status_code=resp.status_code, detail=f"Razorpay Refund API error: {resp.text}")
 
     def validate_merchant_account(self, incoming_account_id: Optional[str]) -> tuple[bool, str]:
         """Fail-closed enforcement of configured Production Razorpay merchant account isolation."""
@@ -342,13 +341,12 @@ class RazorpayPaymentProvider(PaymentProvider):
         """Query Razorpay Payments linked to an Order ID for server-side reconciliation."""
         if not self.key_id or not self.key_secret:
             raise HTTPException(status_code=503, detail="Razorpay API credentials not configured.")
-        import httpx
         url = f"https://api.razorpay.com/v1/orders/{order_id}/payments"
-        async with httpx.AsyncClient() as client:
-            resp = await client.get(url, auth=(self.key_id, self.key_secret), timeout=10.0)
-            if resp.status_code == 200:
-                return resp.json()
-            raise HTTPException(status_code=resp.status_code, detail=f"Razorpay Order Payments API error: {resp.text}")
+        client = get_http_client()
+        resp = await client.get(url, auth=(self.key_id, self.key_secret), timeout=10.0)
+        if resp.status_code == 200:
+            return resp.json()
+        raise HTTPException(status_code=resp.status_code, detail=f"Razorpay Order Payments API error: {resp.text}")
 
     async def fetch_orders_by_receipt(self, receipt: str) -> Dict[str, Any]:
         """Recover lost order creation responses by querying Razorpay orders matching our unique receipt."""
@@ -357,15 +355,15 @@ class RazorpayPaymentProvider(PaymentProvider):
         import httpx
         url = "https://api.razorpay.com/v1/orders"
         try:
-            async with httpx.AsyncClient() as client:
-                resp = await client.get(url, params={"receipt": receipt[:40]}, auth=(self.key_id, self.key_secret), timeout=10.0)
-                if resp.status_code == 200:
-                    return resp.json()
-                logger.error("Razorpay receipt lookup failed with HTTP %s.", resp.status_code)
-                raise HTTPException(
-                    status_code=503,
-                    detail="Razorpay order recovery lookup is temporarily unavailable; do not create a replacement order yet.",
-                )
+            client = get_http_client()
+            resp = await client.get(url, params={"receipt": receipt[:40]}, auth=(self.key_id, self.key_secret), timeout=10.0)
+            if resp.status_code == 200:
+                return resp.json()
+            logger.error("Razorpay receipt lookup failed with HTTP %s.", resp.status_code)
+            raise HTTPException(
+                status_code=503,
+                detail="Razorpay order recovery lookup is temporarily unavailable; do not create a replacement order yet.",
+            )
         except HTTPException:
             raise
         except httpx.TimeoutException as exc:
@@ -391,13 +389,12 @@ class RazorpayPaymentProvider(PaymentProvider):
             return {"id": refund_id, "entity": "refund", "status": "processed"}
         if not self.key_id or not self.key_secret:
             raise HTTPException(status_code=503, detail="Razorpay API credentials not configured.")
-        import httpx
         url = f"https://api.razorpay.com/v1/refunds/{refund_id}"
-        async with httpx.AsyncClient() as client:
-            resp = await client.get(url, auth=(self.key_id, self.key_secret), timeout=10.0)
-            if resp.status_code == 200:
-                return resp.json()
-            raise HTTPException(status_code=resp.status_code, detail=f"Razorpay Refund Fetch API error: {resp.text}")
+        client = get_http_client()
+        resp = await client.get(url, auth=(self.key_id, self.key_secret), timeout=10.0)
+        if resp.status_code == 200:
+            return resp.json()
+        raise HTTPException(status_code=resp.status_code, detail=f"Razorpay Refund Fetch API error: {resp.text}")
 
 class CashPaymentProvider:
     """Cash on delivery / chauffeur direct collection handler."""

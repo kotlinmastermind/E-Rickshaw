@@ -15,25 +15,30 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.vaisentra.mobility.rider.components.*
-import com.vaisentra.mobility.rider.data.EmergencyContactDto
 import com.vaisentra.mobility.rider.data.RiderRepository
 import com.vaisentra.mobility.rider.theme.*
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 // Screen 29: Route Deviations & Unplanned Stops
 @Composable
 fun RouteDeviationScreen(onNavigate: (String) -> Unit) {
+    val scope = rememberCoroutineScope()
+
     Column(
         modifier = Modifier
             .fillMaxSize()
             .background(CanvasBlack)
-            .padding(16.dp)
+            .imePadding()
             .verticalScroll(rememberScrollState())
+            .padding(16.dp)
     ) {
         NeoHeader(title = "Safety Telemetry Alert", subtitle = "Route Deviation Watchdog", onBack = { onNavigate("telemetry_hud") })
         Spacer(modifier = Modifier.height(16.dp))
@@ -42,7 +47,7 @@ fun RouteDeviationScreen(onNavigate: (String) -> Unit) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(text = "⚠️", fontSize = 28.sp)
                 Spacer(modifier = Modifier.width(10.dp))
-                Column {
+                Column(modifier = Modifier.weight(1f)) {
                     Text(text = "Unplanned Route Detour (+320m)", color = AmberGold, fontSize = 15.sp, fontWeight = FontWeight.Bold)
                     Text(text = "Vehicle departed primary corridor near Ring Road.", color = TextMuted, fontSize = 12.sp)
                 }
@@ -51,13 +56,15 @@ fun RouteDeviationScreen(onNavigate: (String) -> Unit) {
             Text(text = "Are you safe? Automated Safety Check-in:", color = TextWhite, fontSize = 13.sp, fontWeight = FontWeight.Bold)
             Spacer(modifier = Modifier.height(12.dp))
             NeoButton(
-                text = "Yes, Driver Took Traffic Detour (I am Safe)",
+                text = "Yes, Traffic Detour (I am Safe)",
                 onClick = {
-                    val rideId = RiderRepository.activeRide.value?.id ?: "ride-latest"
+                    val rideId = RiderRepository.activeRide.value?.id
                     val curLat = RiderRepository.activeRide.value?.driverLat ?: RiderRepository.bookingDraft.value.pickupLat
                     val curLng = RiderRepository.activeRide.value?.driverLng ?: RiderRepository.bookingDraft.value.pickupLng
-                    kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
-                        RiderRepository.reportRouteAnomaly(rideId, curLat, curLng)
+                    if (!rideId.isNullOrBlank()) {
+                        scope.launch(Dispatchers.IO) {
+                            RiderRepository.reportRouteAnomaly(rideId, curLat, curLng)
+                        }
                     }
                     DialogController.showToast("Safety acknowledgment logged. Detour cleared.")
                     onNavigate("telemetry_hud")
@@ -77,12 +84,16 @@ fun RouteDeviationScreen(onNavigate: (String) -> Unit) {
 // Screen 30: In-Cabin Audio Safety Recording
 @Composable
 fun AudioSafetyScreen(onNavigate: (String) -> Unit) {
-    var isRecording by remember { mutableStateOf(true) }
+    val scope = rememberCoroutineScope()
+    val isRecordingActive by RiderRepository.isAudioRecordingActive.collectAsState()
+    var isRecording by remember(isRecordingActive) { mutableStateOf(isRecordingActive) }
 
     Column(
         modifier = Modifier
             .fillMaxSize()
             .background(CanvasBlack)
+            .imePadding()
+            .verticalScroll(rememberScrollState())
             .padding(16.dp)
     ) {
         NeoHeader(title = "Cabin Safety Recording", subtitle = "Hardware encrypted on-device audio", onBack = { onNavigate("telemetry_hud") })
@@ -98,7 +109,7 @@ fun AudioSafetyScreen(onNavigate: (String) -> Unit) {
                     contentAlignment = Alignment.Center
                 ) { Text(text = "🎙️", fontSize = 22.sp) }
                 Spacer(modifier = Modifier.width(12.dp))
-                Column {
+                Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = if (isRecording) "Active Audio Shield (Encrypted)" else "Recording Paused",
                         color = if (isRecording) CrimsonRed else TextWhite,
@@ -114,7 +125,7 @@ fun AudioSafetyScreen(onNavigate: (String) -> Unit) {
                 onClick = {
                     val nextState = !isRecording
                     isRecording = nextState
-                    kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
+                    scope.launch(Dispatchers.IO) {
                         RiderRepository.setAudioRecordingConsent(nextState)
                     }
                 },
@@ -127,12 +138,17 @@ fun AudioSafetyScreen(onNavigate: (String) -> Unit) {
 // Screen 31: Live Journey Link Sharing
 @Composable
 fun ShareJourneyScreen(onNavigate: (String) -> Unit) {
-    val shareUrl = "https://vaisentra.mobility/track/live?id=ride-7294x"
+    val scope = rememberCoroutineScope()
+    val activeRide by RiderRepository.activeRide.collectAsState()
+    val rideId = activeRide?.id ?: "ride-live"
+    val shareUrl = "https://vaisentra.mobility/track/live?id=$rideId"
 
     Column(
         modifier = Modifier
             .fillMaxSize()
             .background(CanvasBlack)
+            .imePadding()
+            .verticalScroll(rememberScrollState())
             .padding(16.dp)
     ) {
         NeoHeader(title = "Share Live Journey", subtitle = "Real-time GPS tracker link", onBack = { onNavigate("telemetry_hud") })
@@ -147,9 +163,11 @@ fun ShareJourneyScreen(onNavigate: (String) -> Unit) {
                 NeoButton(
                     text = "WhatsApp",
                     onClick = {
-                        val rideId = RiderRepository.activeRide.value?.id ?: "ride-latest"
-                        kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
-                            RiderRepository.shareRide(rideId, "+91 98111 22334")
+                        val targetRideId = activeRide?.id
+                        if (!targetRideId.isNullOrBlank()) {
+                            scope.launch(Dispatchers.IO) {
+                                RiderRepository.shareRide(targetRideId, "+91 98111 22334")
+                            }
                         }
                         DialogController.showToast("Link shared to WhatsApp contacts!")
                     },
@@ -171,55 +189,98 @@ fun ShareJourneyScreen(onNavigate: (String) -> Unit) {
 
 // Screen 32: Emergency SOS & Police 112
 @Composable
-fun EmergencySosScreen(onNavigate: (String) -> Unit) {
+fun EmergencySosScreen(
+    onBack: (() -> Unit)? = null,
+    onNavigate: (String) -> Unit
+) {
     Column(
         modifier = Modifier
             .fillMaxSize()
             .background(CanvasBlack)
+            .imePadding()
+            .verticalScroll(rememberScrollState())
             .padding(16.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.SpaceBetween
     ) {
-        NeoHeader(title = "Emergency Operations Desk", subtitle = "24/7 Security Concierge", onBack = { onNavigate("telemetry_hud") })
+        NeoHeader(
+            title = "Emergency Operations Desk",
+            subtitle = "24/7 Security Concierge",
+            onBack = { onBack?.invoke() ?: onNavigate("map_home") }
+        )
 
-        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            modifier = Modifier.padding(vertical = 24.dp)
+        ) {
             Box(
                 modifier = Modifier
                     .size(130.dp)
                     .clip(CircleShape)
                     .background(CrimsonGlow)
                     .border(2.dp, CrimsonRed, CircleShape)
-                    .clickable {
-                        val sosLat = RiderRepository.activeRide.value?.driverLat ?: RiderRepository.bookingDraft.value.pickupLat
-                        val sosLng = RiderRepository.activeRide.value?.driverLng ?: RiderRepository.bookingDraft.value.pickupLng
-                        kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
-                            RiderRepository.triggerSos(sosLat, sosLng)
-                        }
-                        DialogController.show(RiderPopupType.SOS_112)
-                    },
+                    .clickable { DialogController.show(RiderPopupType.SOS_112) },
                 contentAlignment = Alignment.Center
             ) { Text(text = "🚨", fontSize = 54.sp) }
             Spacer(modifier = Modifier.height(20.dp))
-            Text(text = "TAP FOR 1-TOUCH SOS", color = CrimsonRed, fontSize = 20.sp, fontWeight = FontWeight.ExtraBold)
+            Text(text = "TAP FOR 1-TOUCH SOS", color = CrimsonRed, fontSize = 20.sp, fontWeight = FontWeight.ExtraBold, textAlign = TextAlign.Center)
             Spacer(modifier = Modifier.height(6.dp))
-            Text(text = "Direct broadcast to Delhi Police 112 & Fleet Command", color = TextMuted, fontSize = 12.sp)
+            Text(text = "Direct broadcast to Delhi Police 112 & Fleet Command", color = TextMuted, fontSize = 12.sp, textAlign = TextAlign.Center)
         }
 
         NeoCard {
             Text(text = "Emergency Quick Dials", color = TextWhite, fontSize = 14.sp, fontWeight = FontWeight.Bold)
             Spacer(modifier = Modifier.height(10.dp))
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                Text(text = "👮 Police Control Room", color = TextWhite, fontSize = 13.sp)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "👮 Police Control Room",
+                    color = TextWhite,
+                    fontSize = 13.sp,
+                    modifier = Modifier.weight(1f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
                 NeoBadge(text = "DIAL 112", backgroundColor = CrimsonGlow, textColor = CrimsonRed)
             }
             Spacer(modifier = Modifier.height(8.dp))
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                Text(text = "👩 Women Safety Helpline", color = TextWhite, fontSize = 13.sp)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "👩 Women Safety Helpline",
+                    color = TextWhite,
+                    fontSize = 13.sp,
+                    modifier = Modifier.weight(1f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
                 NeoBadge(text = "DIAL 1091", backgroundColor = SapphireGlow, textColor = ElectricCyan)
+            }
+            Spacer(modifier = Modifier.height(12.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                NeoButton(
+                    text = "SOS Contacts",
+                    onClick = { onNavigate("emergency_contacts") },
+                    modifier = Modifier.weight(1f),
+                    backgroundColor = SurfaceDark
+                )
+                NeoButton(
+                    text = "Support Desk",
+                    onClick = { onNavigate("support_tickets") },
+                    modifier = Modifier.weight(1f),
+                    backgroundColor = SurfaceDark
+                )
             }
         }
     }
 }
+
 // Screen 33: Emergency Contacts Manager (Synced with Supabase)
 @Composable
 fun EmergencyContactsScreen(onNavigate: (String) -> Unit) {
@@ -240,6 +301,7 @@ fun EmergencyContactsScreen(onNavigate: (String) -> Unit) {
         modifier = Modifier
             .fillMaxSize()
             .background(CanvasBlack)
+            .imePadding()
             .padding(16.dp)
     ) {
         NeoHeader(
@@ -257,9 +319,10 @@ fun EmergencyContactsScreen(onNavigate: (String) -> Unit) {
                 contentAlignment = Alignment.Center
             ) {
                 Text(
-                    text = "No trusted contacts saved in Supabase yet.",
+                    text = "No trusted contacts saved yet.",
                     color = TextMuted,
-                    fontSize = 13.sp
+                    fontSize = 13.sp,
+                    textAlign = TextAlign.Center
                 )
             }
         } else {
@@ -271,21 +334,36 @@ fun EmergencyContactsScreen(onNavigate: (String) -> Unit) {
                     NeoCard(cornerRadius = 14.dp) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Column {
-                                Text(text = c.name, color = TextWhite, fontSize = 14.sp, fontWeight = FontWeight.Bold)
-                                Text(text = "${c.phoneNumber} (${c.relationship})", color = TextMuted, fontSize = 12.sp)
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = c.name,
+                                    color = TextWhite,
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = "${c.phoneNumber} (${c.relationship})",
+                                    color = TextMuted,
+                                    fontSize = 12.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
                             }
                             Text(
                                 text = "Remove",
                                 color = CrimsonRed,
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                softWrap = false,
                                 modifier = Modifier.clickable {
                                     coroutineScope.launch {
-                                        val res = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                                        val res = withContext(Dispatchers.IO) {
                                             RiderRepository.removeEmergencyContact(c.id)
                                         }
                                         res.onSuccess {
@@ -313,7 +391,8 @@ fun EmergencyContactsScreen(onNavigate: (String) -> Unit) {
             NeoTextField(value = newRelation, onValueChange = { newRelation = it }, placeholder = "Family / Friend / Colleague", label = "Relationship")
             Spacer(modifier = Modifier.height(12.dp))
             NeoButton(
-                text = if (isSaving) "Saving..." else "Save Contact to Supabase",
+                text = if (isSaving) "Saving..." else "Save Contact",
+                enabled = !isSaving,
                 onClick = {
                     if (isSaving) return@NeoButton
                     if (newName.isBlank() || newPhone.isBlank()) {
@@ -322,7 +401,7 @@ fun EmergencyContactsScreen(onNavigate: (String) -> Unit) {
                     }
                     coroutineScope.launch {
                         isSaving = true
-                        val res = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                        val res = withContext(Dispatchers.IO) {
                             RiderRepository.addEmergencyContact(newName, newPhone, newRelation)
                         }
                         isSaving = false
@@ -330,7 +409,7 @@ fun EmergencyContactsScreen(onNavigate: (String) -> Unit) {
                         res.onSuccess {
                             newName = ""
                             newPhone = ""
-                            DialogController.showToast("Emergency contact saved in Supabase!")
+                            DialogController.showToast("Emergency contact saved!")
                         }.onFailure { err ->
                             DialogController.showToast("Save failed: ${err.message}")
                         }

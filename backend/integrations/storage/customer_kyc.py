@@ -11,6 +11,7 @@ import httpx
 from fastapi import HTTPException, status
 
 from backend.core.config import settings
+from backend.infrastructure.http.client import get_http_client
 
 
 class CustomerKycStorage:
@@ -32,11 +33,11 @@ class CustomerKycStorage:
             "Content-Type": content_type,
         }
 
-    async def _assert_private_bucket(self, client: httpx.AsyncClient) -> None:
+    async def _assert_private_bucket(self, client: httpx.AsyncClient, timeout: float = 12.0) -> None:
         headers = self._headers()
         url = f"{self.base_url}/storage/v1/bucket/{quote(self.bucket, safe='')}"
         try:
-            response = await client.get(url, headers=headers)
+            response = await client.get(url, headers=headers, timeout=timeout)
         except httpx.RequestError as exc:
             raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="Customer KYC private storage is temporarily unavailable.") from exc
         if response.status_code != 200:
@@ -55,9 +56,9 @@ class CustomerKycStorage:
         headers = self._headers(mime_type)
         headers["x-upsert"] = "false"
         try:
-            async with httpx.AsyncClient(timeout=20.0) as client:
-                await self._assert_private_bucket(client)
-                response = await client.post(url, content=content, headers=headers)
+            client = get_http_client()
+            await self._assert_private_bucket(client, timeout=20.0)
+            response = await client.post(url, content=content, headers=headers, timeout=20.0)
         except HTTPException:
             raise
         except httpx.RequestError as exc:
@@ -75,9 +76,9 @@ class CustomerKycStorage:
         url = f"{self.base_url}/storage/v1/object/sign/{quote(self.bucket, safe='')}/{encoded_path}"
         headers = self._headers()
         try:
-            async with httpx.AsyncClient(timeout=12.0) as client:
-                await self._assert_private_bucket(client)
-                response = await client.post(url, json={"expiresIn": expires_in_seconds}, headers=headers)
+            client = get_http_client()
+            await self._assert_private_bucket(client, timeout=12.0)
+            response = await client.post(url, json={"expiresIn": expires_in_seconds}, headers=headers, timeout=12.0)
         except HTTPException:
             raise
         except httpx.RequestError as exc:
@@ -105,9 +106,9 @@ class CustomerKycStorage:
         url = f"{self.base_url}/storage/v1/object/{quote(self.bucket, safe='')}/{encoded_path}"
         headers = self._headers()
         try:
-            async with httpx.AsyncClient(timeout=12.0) as client:
-                await self._assert_private_bucket(client)
-                response = await client.delete(url, headers=headers)
+            client = get_http_client()
+            await self._assert_private_bucket(client, timeout=12.0)
+            response = await client.delete(url, headers=headers, timeout=12.0)
         except HTTPException:
             raise
         except httpx.RequestError as exc:

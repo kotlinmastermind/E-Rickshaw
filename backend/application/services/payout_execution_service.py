@@ -24,6 +24,7 @@ from backend.domain.models import (
     PaymentWebhookInbox,
     User,
 )
+from backend.infrastructure.http.client import get_http_client
 from backend.infrastructure.security.payout_encryption import decrypt_payout_destination
 from backend.integrations.payments.provider import get_payment_provider
 
@@ -533,13 +534,14 @@ class PayoutExecutionService:
         }
 
         try:
-            async with httpx.AsyncClient(timeout=10.0) as client:
-                resp = await client.post(
-                    "https://api.razorpay.com/v1/payouts",
-                    json=provider_payload,
-                    auth=(settings.RAZORPAY_KEY_ID or "", settings.RAZORPAY_KEY_SECRET or ""),
-                    headers={"X-Payout-Idempotency": idem_key},
-                )
+            client = get_http_client()
+            resp = await client.post(
+                "https://api.razorpay.com/v1/payouts",
+                json=provider_payload,
+                auth=(settings.RAZORPAY_KEY_ID or "", settings.RAZORPAY_KEY_SECRET or ""),
+                headers={"X-Payout-Idempotency": idem_key},
+                timeout=10.0,
+            )
         except httpx.TimeoutException as exc:
             payout.execution_mode = "RAZORPAYX"
             payout.provider_name = "RAZORPAYX"
@@ -646,26 +648,28 @@ class PayoutExecutionService:
         ):
             return payout
 
-        async with httpx.AsyncClient(timeout=10.0) as client:
-            if payout.provider_payout_id:
-                resp = await client.get(
-                    f"https://api.razorpay.com/v1/payouts/{payout.provider_payout_id}",
-                    auth=(settings.RAZORPAY_KEY_ID or "", settings.RAZORPAY_KEY_SECRET or ""),
-                )
-                item = resp.json() if resp.status_code == 200 else None
-            else:
-                x_acct = (getattr(settings, "RAZORPAYX_ACCOUNT_NUMBER", None) or "").strip()
-                current_reference_id = _provider_reference_id(payout)
-                resp = await client.get(
-                    "https://api.razorpay.com/v1/payouts",
-                    params={"account_number": x_acct, "reference_id": current_reference_id},
-                    auth=(settings.RAZORPAY_KEY_ID or "", settings.RAZORPAY_KEY_SECRET or ""),
-                )
-                items = (resp.json() or {}).get("items", []) if resp.status_code == 200 else []
-                item = next(
-                    (candidate for candidate in items if candidate.get("reference_id") == current_reference_id),
-                    None,
-                )
+        client = get_http_client()
+        if payout.provider_payout_id:
+            resp = await client.get(
+                f"https://api.razorpay.com/v1/payouts/{payout.provider_payout_id}",
+                auth=(settings.RAZORPAY_KEY_ID or "", settings.RAZORPAY_KEY_SECRET or ""),
+                timeout=10.0,
+            )
+            item = resp.json() if resp.status_code == 200 else None
+        else:
+            x_acct = (getattr(settings, "RAZORPAYX_ACCOUNT_NUMBER", None) or "").strip()
+            current_reference_id = _provider_reference_id(payout)
+            resp = await client.get(
+                "https://api.razorpay.com/v1/payouts",
+                params={"account_number": x_acct, "reference_id": current_reference_id},
+                auth=(settings.RAZORPAY_KEY_ID or "", settings.RAZORPAY_KEY_SECRET or ""),
+                timeout=10.0,
+            )
+            items = (resp.json() or {}).get("items", []) if resp.status_code == 200 else []
+            item = next(
+                (candidate for candidate in items if candidate.get("reference_id") == current_reference_id),
+                None,
+            )
 
         if not item:
             return payout

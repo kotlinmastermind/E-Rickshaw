@@ -15,6 +15,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.vaisentra.mobility.driver.components.*
@@ -176,7 +177,10 @@ fun StreakMissionsScreen(
                 modifier = Modifier.fillMaxSize().padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                items(milestones) { quest ->
+                items(
+                    items = milestones,
+                    key = { quest -> quest.id.ifBlank { "${quest.programName}_${quest.tierName}" } }
+                ) { quest ->
                     val tint = if (quest.isUnlocked) EmeraldPrimary else AmberWarning
                     CockpitCard {
                         Row(
@@ -195,15 +199,18 @@ fun StreakMissionsScreen(
                                     Icon(Icons.Default.EmojiEvents, contentDescription = null, tint = tint)
                                 }
                                 Spacer(Modifier.width(12.dp))
-                                Column {
-                                    Text(quest.programName, color = CockpitTextPrimary, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(quest.programName, color = CockpitTextPrimary, fontWeight = FontWeight.Bold, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                     Text(
                                         "${quest.currentTrips}/${quest.targetTrips} trips • Reward ₹${"%.0f".format(quest.rewardRupees)}",
                                         color = CockpitTextSecondary,
-                                        fontSize = 11.sp
+                                        fontSize = 11.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
                                     )
                                 }
                             }
+                            Spacer(Modifier.width(8.dp))
                             CockpitBadge(if (quest.isUnlocked) "UNLOCKED" else quest.tierName, tint)
                         }
                     }
@@ -545,9 +552,18 @@ private fun ScoreRow(label: String, value: String, valueColor: Color) {
         modifier = Modifier
             .fillMaxWidth()
             .padding(vertical = 4.dp),
-        horizontalArrangement = Arrangement.SpaceBetween
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
     ) {
-        Text(label, color = CockpitTextSecondary, fontSize = 12.sp)
+        Text(
+            text = label,
+            color = CockpitTextSecondary,
+            fontSize = 12.sp,
+            modifier = Modifier.weight(1f),
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+        Spacer(Modifier.width(8.dp))
         Text(value, color = valueColor, fontSize = 13.sp, fontWeight = FontWeight.Bold)
     }
 }

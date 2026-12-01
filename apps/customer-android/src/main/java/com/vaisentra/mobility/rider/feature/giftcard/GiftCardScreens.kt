@@ -27,6 +27,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.vaisentra.mobility.rider.components.*
@@ -189,6 +190,7 @@ fun GiftCardsHomeScreen(onNavigate: (String) -> Unit) {
         modifier = Modifier
             .fillMaxSize()
             .background(CanvasBlack)
+            .imePadding()
             .padding(16.dp)
             .verticalScroll(rememberScrollState())
     ) {
@@ -258,23 +260,33 @@ fun GiftCardsHomeScreen(onNavigate: (String) -> Unit) {
         NeoCard(backgroundColor = SurfaceDark) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Column {
-                    Text(text = "Redeemed Balance in Wallet", color = TextMuted, fontSize = 12.sp)
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Redeemed Balance in Wallet",
+                        color = TextMuted,
+                        fontSize = 12.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
                     Spacer(modifier = Modifier.height(4.dp))
                     Text(
                         text = wallet?.displayBalanceRupees?.let { "₹${it.toInt()}.00" } ?: "Unavailable",
                         color = ElectricCyan,
                         fontSize = 22.sp,
-                        fontWeight = FontWeight.ExtraBold
+                        fontWeight = FontWeight.ExtraBold,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
                 NeoButton(
                     text = "Check Balance",
                     onClick = { onNavigate("gift_cards_redeem") },
-                    backgroundColor = SurfaceElevated
+                    backgroundColor = SurfaceElevated,
+                    fillMaxWidth = false
                 )
             }
         }
@@ -363,10 +375,13 @@ fun GiftCardsHomeScreen(onNavigate: (String) -> Unit) {
                 ) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
+                        Row(
+                            modifier = Modifier.weight(1f),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
                             Box(
                                 modifier = Modifier
                                     .size(44.dp)
@@ -377,19 +392,23 @@ fun GiftCardsHomeScreen(onNavigate: (String) -> Unit) {
                                 Text(text = "🎁", fontSize = 20.sp)
                             }
                             Spacer(modifier = Modifier.width(12.dp))
-                            Column {
+                            Column(modifier = Modifier.weight(1f)) {
                                 Text(
                                     text = card.maskedCode,
                                     color = TextWhite,
                                     fontSize = 14.sp,
                                     fontWeight = FontWeight.Bold,
-                                    letterSpacing = 1.sp
+                                    letterSpacing = 1.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
                                 )
                                 Spacer(modifier = Modifier.height(2.dp))
                                 Text(
                                     text = if (card.isPurchasedByMe) "Sent to ${card.recipientName ?: "Friend"}" else "From ${card.senderName ?: "Commuter"}",
                                     color = TextMuted,
-                                    fontSize = 12.sp
+                                    fontSize = 12.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
                                 )
                             }
                         }
@@ -399,7 +418,9 @@ fun GiftCardsHomeScreen(onNavigate: (String) -> Unit) {
                                 text = "₹${"%.0f".format(card.remainingValueRupees)}",
                                 color = getThemeAccent(card.cardDesign),
                                 fontSize = 16.sp,
-                                fontWeight = FontWeight.ExtraBold
+                                fontWeight = FontWeight.ExtraBold,
+                                maxLines = 1,
+                                softWrap = false
                             )
                             Spacer(modifier = Modifier.height(2.dp))
                             NeoBadge(
@@ -448,6 +469,7 @@ fun BuyGiftCardScreen(onNavigate: (String) -> Unit) {
         modifier = Modifier
             .fillMaxSize()
             .background(CanvasBlack)
+            .imePadding()
             .padding(16.dp)
             .verticalScroll(rememberScrollState())
     ) {
@@ -749,6 +771,7 @@ fun RedeemGiftCardScreen(onNavigate: (String) -> Unit) {
         modifier = Modifier
             .fillMaxSize()
             .background(CanvasBlack)
+            .imePadding()
             .padding(16.dp)
             .verticalScroll(rememberScrollState())
     ) {
@@ -770,7 +793,11 @@ fun RedeemGiftCardScreen(onNavigate: (String) -> Unit) {
             )
             Spacer(modifier = Modifier.height(14.dp))
 
-            Row(verticalAlignment = Alignment.CenterVertically) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.Bottom,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
                 NeoTextField(
                     value = voucherCode,
                     onValueChange = { voucherCode = it.uppercase() },
@@ -778,10 +805,10 @@ fun RedeemGiftCardScreen(onNavigate: (String) -> Unit) {
                     label = "Gift Card Code",
                     modifier = Modifier.weight(1f)
                 )
-                Spacer(modifier = Modifier.width(8.dp))
                 NeoButton(
                     text = "Paste",
                     backgroundColor = SurfaceElevated,
+                    fillMaxWidth = false,
                     onClick = {
                         val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                         val clip = clipboard.primaryClip?.getItemAt(0)?.text?.toString()
@@ -859,23 +886,25 @@ fun RedeemGiftCardScreen(onNavigate: (String) -> Unit) {
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Column {
-                        Text(text = "Card Status: ${info.status}", color = TextMuted, fontSize = 12.sp)
-                        Text(text = info.maskedCode, color = TextWhite, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(text = "Card Status: ${info.status}", color = TextMuted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(text = info.maskedCode, color = TextWhite, fontSize = 16.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         if (!info.senderName.isNullOrBlank()) {
-                            Text(text = "Gifted by ${info.senderName}", color = TextMuted, fontSize = 11.sp)
+                            Text(text = "Gifted by ${info.senderName}", color = TextMuted, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                     }
                     Column(horizontalAlignment = Alignment.End) {
-                        Text(text = "Available Balance", color = TextMuted, fontSize = 11.sp)
+                        Text(text = "Available Balance", color = TextMuted, fontSize = 11.sp, maxLines = 1, softWrap = false)
                         Text(
                             text = "₹${info.remainingValueRupees.toInt()}.00",
                             color = getThemeAccent(info.cardDesign),
                             fontSize = 22.sp,
-                            fontWeight = FontWeight.ExtraBold
+                            fontWeight = FontWeight.ExtraBold,
+                            maxLines = 1,
+                            softWrap = false
                         )
                     }
                 }
@@ -977,6 +1006,7 @@ fun GiftCardDetailsScreen(
         modifier = Modifier
             .fillMaxSize()
             .background(CanvasBlack)
+            .imePadding()
             .padding(16.dp)
             .verticalScroll(rememberScrollState())
     ) {
@@ -1018,10 +1048,10 @@ fun GiftCardDetailsScreen(
             NeoCard(backgroundColor = SurfaceCard) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Column {
+                    Column(modifier = Modifier.weight(1f)) {
                         Text(text = "VOUCHER CODE", color = TextMuted, fontSize = 10.sp, fontWeight = FontWeight.Bold)
                         Spacer(modifier = Modifier.height(4.dp))
                         Text(
@@ -1029,21 +1059,23 @@ fun GiftCardDetailsScreen(
                             color = TextWhite,
                             fontSize = 15.sp,
                             fontWeight = FontWeight.Bold,
-                            letterSpacing = 1.sp
+                            letterSpacing = 1.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
 
                     if (!card.unmaskedCode.isNullOrBlank()) {
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                             TextButton(onClick = { showUnmaskedCode = !showUnmaskedCode }) {
-                                Text(if (showUnmaskedCode) "Hide" else "Reveal", color = ElectricCyan, fontSize = 12.sp)
+                                Text(if (showUnmaskedCode) "Hide" else "Reveal", color = ElectricCyan, fontSize = 12.sp, maxLines = 1, softWrap = false)
                             }
                             TextButton(onClick = {
                                 val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                                 clipboard.setPrimaryClip(ClipData.newPlainText("Gift Card", card.unmaskedCode))
                                 DialogController.showToast("Code copied!")
                             }) {
-                                Text("Copy", color = ElectricCyan, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                Text("Copy", color = ElectricCyan, fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
                             }
                         }
                     }
@@ -1099,26 +1131,32 @@ fun GiftCardDetailsScreen(
                     ) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Column {
+                            Column(modifier = Modifier.weight(1f)) {
                                 Text(
                                     text = tx.transactionType.replace("_", " "),
                                     color = if (tx.transactionType == "REDEMPTION") EmeraldGreen else ElectricCyan,
                                     fontSize = 13.sp,
-                                    fontWeight = FontWeight.Bold
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
                                 )
                                 Spacer(modifier = Modifier.height(2.dp))
                                 Text(
                                     text = tx.notes ?: "Balance adjustment",
                                     color = TextMuted,
-                                    fontSize = 11.sp
+                                    fontSize = 11.sp,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
                                 )
                                 Text(
                                     text = tx.createdAt.take(16).replace("T", " "),
                                     color = TextMuted.copy(alpha = 0.7f),
-                                    fontSize = 10.sp
+                                    fontSize = 10.sp,
+                                    maxLines = 1,
+                                    softWrap = false
                                 )
                             }
                             Column(horizontalAlignment = Alignment.End) {
@@ -1126,12 +1164,16 @@ fun GiftCardDetailsScreen(
                                     text = "${if (tx.transactionType == "REDEMPTION") '-' else '+'}₹${tx.amountRupees.toInt()}",
                                     color = TextWhite,
                                     fontSize = 14.sp,
-                                    fontWeight = FontWeight.Bold
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    softWrap = false
                                 )
                                 Text(
                                     text = "Bal: ₹${tx.balanceAfterRupees.toInt()}",
                                     color = TextMuted,
-                                    fontSize = 11.sp
+                                    fontSize = 11.sp,
+                                    maxLines = 1,
+                                    softWrap = false
                                 )
                             }
                         }

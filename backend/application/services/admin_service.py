@@ -130,11 +130,18 @@ class AdminService:
         await self.db.commit()
         return {"user_id": user_id, "is_active": is_active}
 
-    async def list_drivers(self, approval_status: Optional[str] = None) -> List[Dict[str, Any]]:
+    async def list_drivers(
+        self,
+        approval_status: Optional[str] = None,
+        limit: int = 200,
+        offset: int = 0,
+    ) -> List[Dict[str, Any]]:
+        safe_limit = max(1, min(500, limit))
+        safe_offset = max(0, offset)
         query = select(DriverProfile)
         if approval_status:
             query = query.where(DriverProfile.approval_status == approval_status)
-        query = query.order_by(desc(DriverProfile.created_at))
+        query = query.order_by(desc(DriverProfile.created_at)).offset(safe_offset).limit(safe_limit)
         res = await self.db.execute(query)
         drivers = res.scalars().all()
 

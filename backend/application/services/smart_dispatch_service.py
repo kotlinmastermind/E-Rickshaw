@@ -75,6 +75,24 @@ class SmartDispatchService:
         6. Creates RideAssignment and dispatches offer with WebSocket notifications.
         7. Automatically falls back to EXPIRED if all candidate drivers/rings are exhausted.
         """
+        async with redis_client.distributed_lock(
+            f"dispatch:ride-exec:{ride_id}",
+            timeout_seconds=15,
+            retry_delay_seconds=0.05,
+            max_retries=40,
+        ):
+            return await self._search_and_dispatch_locked(
+                ride_id=ride_id,
+                max_rings=max_rings,
+                offer_timeout_sec=offer_timeout_sec,
+            )
+
+    async def _search_and_dispatch_locked(
+        self,
+        ride_id: str,
+        max_rings: int = 3,
+        offer_timeout_sec: int = DEFAULT_OFFER_TIMEOUT_SECONDS,
+    ) -> Optional[RideAssignment]:
         # 1. Row-level lock on Ride
         ride_stmt = select(Ride).where(Ride.id == ride_id).with_for_update()
         res = await self.db.execute(ride_stmt)
@@ -236,10 +254,12 @@ class SmartDispatchService:
 
             safety_ttl = offer_timeout_sec + SAFETY_WATCHDOG_OFFSET_SECONDS
             try:
-                await redis_client.set(f"dispatch:offer:{ride.id}:{candidate.driver_id}", "ACTIVE", ex=safety_ttl)
-                if candidate.user_id:
-                    await redis_client.set(f"driver:active_offer:{candidate.user_id}", ride.id, ex=safety_ttl)
-                await redis_client.set(f"driver:active_offer:{candidate.driver_id}", ride.id, ex=safety_ttl)
+                async with redis_client.pipeline() as pipe:
+                    pipe.set(f"dispatch:offer:{ride.id}:{candidate.driver_id}", "ACTIVE", ex=safety_ttl)
+                    if candidate.user_id:
+                        pipe.set(f"driver:active_offer:{candidate.user_id}", ride.id, ex=safety_ttl)
+                    pipe.set(f"driver:active_offer:{candidate.driver_id}", ride.id, ex=safety_ttl)
+                    await pipe.execute()
             except Exception as redis_err:
                 logger.warning(f"Failed to set active_offer Redis keys for ride {ride.id}: {redis_err}")
 
@@ -281,12 +301,24 @@ class SmartDispatchService:
         expires_at = ensure_utc(assignment.expires_at)
         remaining_seconds = max(0, int((expires_at - utc_now()).total_seconds())) if expires_at else timeout_seconds
 
+        vehicle_category_name = "Vehicle category"
+        category_id = getattr(ride, "vehicle_category_id", None)
+        if category_id:
+            cat_name = (
+                await self.db.execute(
+                    select(VehicleCategory.name).where(VehicleCategory.id == category_id)
+                )
+            ).scalar_one_or_none()
+            if cat_name:
+                vehicle_category_name = cat_name
+
         # Keep this event name aligned with ConnectionManager's Pub/Sub allowlist
         # and the driver's durable reconnect reconciliation payload.
         driver_payload = {
             "event": "DISPATCH_OFFER",
             "ride_id": ride.id,
             "assignment_id": assignment.id,
+            "vehicle_category": vehicle_category_name,
             "pickup_address": ride.pickup_address,
             "pickup_latitude": ride.pickup_latitude,
             "pickup_longitude": ride.pickup_longitude,
@@ -532,10 +564,14 @@ class SmartDispatchService:
         # Release atomic dispatch lock
         await batch_optimizer.release_driver_lock(driver.id, ride_id)
 
-        # Clear Redis offer keys
-        await redis_client.delete(f"dispatch:offer:{ride_id}:{driver.id}")
-        await redis_client.delete(f"driver:active_offer:{driver.id}")
-        await redis_client.delete(f"driver:active_offer:{driver_user_id}")
+        # Clear Redis offer keys in a single batch
+        offer_keys = list(dict.fromkeys([
+            f"dispatch:offer:{ride_id}:{driver.id}",
+            f"driver:active_offer:{driver.id}",
+            f"driver:active_offer:{driver_user_id}",
+            f"driver:active_offer:{driver.user_id}",
+        ]))
+        await redis_client.delete_many(*offer_keys)
 
         # Add event log
         event = RideStatusEvent(
@@ -633,14 +669,18 @@ class SmartDispatchService:
         assignment.rejection_reason = reason
         assignment.responded_at = now
 
-        # Place driver on cooldown for this ride
-        await redis_client.set(f"cooldown:{driver.id}:{ride_id}", "1", ex=COOLDOWN_TTL_SECONDS)
-
-        # Release lock and clear offer keys
+        # Release lock, place driver on cooldown, and clear offer keys in batch
         await batch_optimizer.release_driver_lock(driver.id, ride_id)
-        await redis_client.delete(f"dispatch:offer:{ride_id}:{driver.id}")
-        await redis_client.delete(f"driver:active_offer:{driver.id}")
-        await redis_client.delete(f"driver:active_offer:{driver_user_id}")
+        offer_keys = list(dict.fromkeys([
+            f"dispatch:offer:{ride_id}:{driver.id}",
+            f"driver:active_offer:{driver.id}",
+            f"driver:active_offer:{driver_user_id}",
+            f"driver:active_offer:{driver.user_id}",
+        ]))
+        async with redis_client.pipeline() as pipe:
+            pipe.set(f"cooldown:{driver.id}:{ride_id}", "1", ex=COOLDOWN_TTL_SECONDS)
+            pipe.delete(*offer_keys)
+            await pipe.execute()
 
         await self.db.commit()
 
@@ -702,11 +742,14 @@ class SmartDispatchService:
                         assignment.rejection_reason = "RIDE_NO_LONGER_REQUESTED"
                         assignment.responded_at = now
                         await batch_optimizer.release_driver_lock(driver_id, ride_id)
-                        await redis_client.delete(f"dispatch:offer:{ride_id}:{driver_id}")
-                        await redis_client.delete(f"driver:active_offer:{driver_id}")
                         driver_profile = await session.get(DriverProfile, driver_id)
+                        delete_keys = [
+                            f"dispatch:offer:{ride_id}:{driver_id}",
+                            f"driver:active_offer:{driver_id}",
+                        ]
                         if driver_profile:
-                            await redis_client.delete(f"driver:active_offer:{driver_profile.user_id}")
+                            delete_keys.append(f"driver:active_offer:{driver_profile.user_id}")
+                        await redis_client.delete_many(*delete_keys)
                         await session.commit()
                         return
 
@@ -716,13 +759,18 @@ class SmartDispatchService:
                     assignment.responded_at = now
 
                     # Cooldown and release lock
-                    await redis_client.set(f"cooldown:{driver_id}:{ride_id}", "1", ex=COOLDOWN_TTL_SECONDS)
                     await batch_optimizer.release_driver_lock(driver_id, ride_id)
-                    await redis_client.delete(f"dispatch:offer:{ride_id}:{driver_id}")
-                    await redis_client.delete(f"driver:active_offer:{driver_id}")
                     driver_profile = await session.get(DriverProfile, driver_id)
+                    delete_keys = [
+                        f"dispatch:offer:{ride_id}:{driver_id}",
+                        f"driver:active_offer:{driver_id}",
+                    ]
                     if driver_profile:
-                        await redis_client.delete(f"driver:active_offer:{driver_profile.user_id}")
+                        delete_keys.append(f"driver:active_offer:{driver_profile.user_id}")
+                    async with redis_client.pipeline() as pipe:
+                        pipe.set(f"cooldown:{driver_id}:{ride_id}", "1", ex=COOLDOWN_TTL_SECONDS)
+                        pipe.delete(*delete_keys)
+                        await pipe.execute()
 
                     await session.commit()
                     logger.info(f"Offer for ride {ride_id} to driver {driver_id} timed out. Cascading...")

@@ -339,12 +339,12 @@ class DriverVehicleInspectionPhoto(Base):
     inspection_id: Mapped[Optional[str]] = mapped_column(String(36), ForeignKey("driver_vehicle_inspections.id", ondelete="CASCADE"), nullable=True, index=True)
     driver_id: Mapped[Optional[str]] = mapped_column(String(36), nullable=True, index=True)
     vehicle_id: Mapped[Optional[str]] = mapped_column(String(36), nullable=True, index=True)
-    photo_category: Mapped[str] = mapped_column(String(32), default="OTHER", nullable=False)
+    photo_category: Mapped[str] = mapped_column(String(32), default="OTHER", nullable=False, index=True)
     photo_type: Mapped[Optional[str]] = mapped_column(String(32), nullable=True)
     storage_bucket: Mapped[str] = mapped_column(String(64), default="driver-vehicle-inspections", nullable=False)
-    storage_path: Mapped[Optional[str]] = mapped_column(String(512), nullable=True)
-    mime_type: Mapped[Optional[str]] = mapped_column(String(100), default="image/jpeg", nullable=True)
-    file_size_bytes: Mapped[Optional[int]] = mapped_column(Integer, default=0, nullable=True)
+    storage_path: Mapped[str] = mapped_column(String(512), nullable=False)
+    mime_type: Mapped[str] = mapped_column(String(100), default="image/jpeg", nullable=False)
+    file_size_bytes: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     file_hash_sha256: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
     width: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
     height: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
@@ -353,7 +353,7 @@ class DriverVehicleInspectionPhoto(Base):
     upload_status: Mapped[str] = mapped_column(String(32), default="COMPLETED", nullable=False)
     verification_status: Mapped[str] = mapped_column(String(32), default="PENDING", nullable=False)
     metadata_json: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
-    created_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
 
     inspection: Mapped[Optional["DriverVehicleInspection"]] = relationship("DriverVehicleInspection", back_populates="photos", lazy="selectin")
 
@@ -389,6 +389,11 @@ class DriverVehicleInspection(Base):
     rejection_reason: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
     updated_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+
+    __table_args__ = (
+        Index("ix_dvi_driver_date", "driver_id", "inspection_date"),
+        Index("ix_dvi_vehicle_date", "vehicle_id", "inspection_date"),
+    )
 
     photos: Mapped[List["DriverVehicleInspectionPhoto"]] = relationship("DriverVehicleInspectionPhoto", back_populates="inspection", cascade="all, delete-orphan", lazy="selectin")
 

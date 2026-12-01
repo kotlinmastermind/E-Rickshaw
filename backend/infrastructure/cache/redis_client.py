@@ -4,8 +4,9 @@ import time
 import asyncio
 import logging
 import uuid
+from collections import OrderedDict
 from contextlib import asynccontextmanager
-from typing import Optional, Any, Dict, Tuple, Set
+from typing import Optional, Any, Dict, Tuple, Set, List, Sequence
 from urllib.parse import urlparse, urlunparse
 from backend.core.config import settings
 
@@ -63,11 +64,33 @@ class CacheStats:
         }
 
 class InMemoryCacheFallback:
-    """In-memory TTL cache fallback when Redis is unreachable."""
-    def __init__(self):
-        self._store: Dict[str, Tuple[Any, float]] = {}
+    """Bounded in-memory TTL cache fallback when Redis is unreachable."""
+    def __init__(self, max_entries: int = 10000):
+        self._max_entries = max(1, int(max_entries))
+        self._store: OrderedDict[str, Tuple[Any, float]] = OrderedDict()
         self._subscribers: Dict[str, Set[asyncio.Queue]] = {}
         self._lock = asyncio.Lock()
+        self._last_sweep = time.time()
+        self._write_ops = 0
+
+    def _sweep_expired_locked(self, now: float) -> None:
+        expired_keys = [k for k, (_, exp) in self._store.items() if exp <= now]
+        for k in expired_keys:
+            del self._store[k]
+        self._last_sweep = now
+
+    def _prepare_write_locked(self, key: str, now: float) -> None:
+        self._write_ops += 1
+        if (now - self._last_sweep) >= 60.0 or (self._write_ops % 256 == 0) or len(self._store) >= self._max_entries:
+            self._sweep_expired_locked(now)
+        if key not in self._store:
+            while len(self._store) >= self._max_entries:
+                self._store.popitem(last=False)
+
+    def _set_locked(self, key: str, value: Any, expires_at: float, now: float) -> None:
+        self._prepare_write_locked(key, now)
+        self._store[key] = (value, expires_at)
+        self._store.move_to_end(key)
 
     async def register_subscriber(self, channel: str, queue: asyncio.Queue):
         async with self._lock:
@@ -93,24 +116,42 @@ class InMemoryCacheFallback:
         return len(queues)
 
     async def get(self, key: str) -> Optional[str]:
+        now = time.time()
         async with self._lock:
             if key in self._store:
                 val, expires_at = self._store[key]
-                if time.time() < expires_at:
+                if now < expires_at:
                     return val
                 del self._store[key]
         return None
 
-    async def set(self, key: str, value: str, ex: Optional[int] = None, nx: bool = False) -> bool:
-        expires_at = time.time() + (ex if ex else 86400 * 365)
+    async def mget(self, keys: Sequence[str]) -> List[Optional[str]]:
+        if not keys:
+            return []
+        now = time.time()
+        results: List[Optional[str]] = []
         async with self._lock:
-            if nx:
-                if key in self._store:
-                    val, exp = self._store[key]
-                    if time.time() < exp:
-                        return False
+            for key in keys:
+                entry = self._store.get(key)
+                if entry is not None:
+                    val, expires_at = entry
+                    if now < expires_at:
+                        results.append(val)
+                        continue
                     del self._store[key]
-            self._store[key] = (value, expires_at)
+                results.append(None)
+        return results
+
+    async def set(self, key: str, value: str, ex: Optional[int] = None, nx: bool = False) -> bool:
+        now = time.time()
+        expires_at = now + (ex if ex else 86400 * 365)
+        async with self._lock:
+            if nx and key in self._store:
+                _, exp = self._store[key]
+                if now < exp:
+                    return False
+                del self._store[key]
+            self._set_locked(key, value, expires_at, now)
         return True
 
     async def delete(self, key: str) -> bool:
@@ -120,54 +161,85 @@ class InMemoryCacheFallback:
                 return True
         return False
 
-    async def incr(self, key: str) -> int:
+    async def delete_many(self, *keys: str) -> int:
+        if not keys:
+            return 0
+        deleted = 0
         async with self._lock:
-            val, exp = self._store.get(key, ("0", time.time() + 60))
-            try:
-                new_val = int(val) + 1
-            except ValueError:
+            for key in keys:
+                if key in self._store:
+                    del self._store[key]
+                    deleted += 1
+        return deleted
+
+    async def incr(self, key: str, ex: Optional[int] = None) -> int:
+        now = time.time()
+        async with self._lock:
+            entry = self._store.get(key)
+            if entry is not None:
+                val, exp = entry
+                if now >= exp:
+                    del self._store[key]
+                    entry = None
+            if entry is None:
                 new_val = 1
-            self._store[key] = (str(new_val), exp)
+                exp = now + (ex if ex and ex > 0 else 60)
+            else:
+                val, exp = entry
+                try:
+                    new_val = int(val) + 1
+                except ValueError:
+                    new_val = 1
+            self._set_locked(key, str(new_val), exp, now)
             return new_val
 
     async def expire(self, key: str, seconds: int) -> bool:
+        now = time.time()
         async with self._lock:
             if key in self._store:
-                val, _ = self._store[key]
-                self._store[key] = (val, time.time() + seconds)
-                return True
+                val, exp = self._store[key]
+                if now < exp:
+                    self._store[key] = (val, now + seconds)
+                    self._store.move_to_end(key)
+                    return True
+                del self._store[key]
         return False
 
     async def ttl(self, key: str) -> int:
+        now = time.time()
         async with self._lock:
             if key in self._store:
-                val, expires_at = self._store[key]
-                remaining = int(expires_at - time.time())
+                _, expires_at = self._store[key]
+                remaining = int(expires_at - now)
                 if remaining > 0:
                     return remaining
                 del self._store[key]
         return -2
 
     async def sadd(self, key: str, *members: str) -> int:
+        now = time.time()
         async with self._lock:
-            if key not in self._store:
-                self._store[key] = (set(), time.time() + 86400 * 365)
-            curr_set, exp = self._store[key]
-            if not isinstance(curr_set, set):
-                curr_set = set()
+            entry = self._store.get(key)
+            if entry is None or now >= entry[1]:
+                curr_set: Set[str] = set()
+                exp = now + 86400 * 365
+            else:
+                curr_set, exp = entry
+                if not isinstance(curr_set, set):
+                    curr_set = set()
             added = 0
             for m in members:
                 m_str = str(m)
                 if m_str not in curr_set:
                     curr_set.add(m_str)
                     added += 1
-            self._store[key] = (curr_set, exp)
+            self._set_locked(key, curr_set, exp, now)
             return added
 
     async def srem(self, key: str, *members: str) -> int:
         async with self._lock:
             if key in self._store:
-                curr_set, exp = self._store[key]
+                curr_set, _ = self._store[key]
                 if isinstance(curr_set, set):
                     removed = 0
                     for m in members:
@@ -179,12 +251,13 @@ class InMemoryCacheFallback:
             return 0
 
     async def smembers(self, key: str) -> Set[str]:
+        now = time.time()
         async with self._lock:
             if key in self._store:
                 curr_set, exp = self._store[key]
-                if time.time() < exp and isinstance(curr_set, set):
+                if now < exp and isinstance(curr_set, set):
                     return set(curr_set)
-                elif time.time() >= exp:
+                elif now >= exp:
                     del self._store[key]
             return set()
 
@@ -192,17 +265,23 @@ class InMemoryCacheFallback:
         members = await self.smembers(key)
         return len(members)
 
-    async def exists(self, key: str) -> bool:
-        return (await self.get(key)) is not None
+    async def exists(self, *keys: str) -> bool:
+        if not keys:
+            return False
+        for k in keys:
+            if (await self.get(k)) is not None:
+                return True
+        return False
 
     async def acquire_lock(self, key: str, token: str, timeout: int) -> bool:
+        now = time.time()
         async with self._lock:
-            now = time.time()
             if key in self._store:
-                val, expires_at = self._store[key]
+                _, expires_at = self._store[key]
                 if now < expires_at:
                     return False
-            self._store[key] = (token, now + timeout)
+                del self._store[key]
+            self._set_locked(key, token, now + timeout, now)
             return True
 
     async def release_lock(self, key: str, token: str) -> bool:
@@ -217,6 +296,72 @@ class InMemoryCacheFallback:
     async def clear(self):
         async with self._lock:
             self._store.clear()
+
+
+class _FallbackPipeline:
+    """Pipeline-compatible batch executor backed by InMemoryCacheFallback."""
+    def __init__(self, fallback: InMemoryCacheFallback):
+        self._fallback = fallback
+        self._commands: List[Tuple[str, Tuple[Any, ...], Dict[str, Any]]] = []
+
+    def _enqueue(self, method: str, *args: Any, **kwargs: Any) -> "_FallbackPipeline":
+        self._commands.append((method, args, kwargs))
+        return self
+
+    def get(self, key: str) -> "_FallbackPipeline":
+        return self._enqueue("get", key)
+
+    def mget(self, keys: Sequence[str], *args: Any) -> "_FallbackPipeline":
+        flat_keys = list(keys) if isinstance(keys, (list, tuple, set)) else [keys, *args]
+        return self._enqueue("mget", flat_keys)
+
+    def set(self, key: str, value: str, ex: Optional[int] = None, nx: bool = False) -> "_FallbackPipeline":
+        return self._enqueue("set", key, value, ex=ex, nx=nx)
+
+    def delete(self, *keys: str) -> "_FallbackPipeline":
+        return self._enqueue("delete_many", *keys)
+
+    def incr(self, key: str) -> "_FallbackPipeline":
+        return self._enqueue("incr", key)
+
+    def expire(self, key: str, seconds: int) -> "_FallbackPipeline":
+        return self._enqueue("expire", key, seconds)
+
+    def ttl(self, key: str) -> "_FallbackPipeline":
+        return self._enqueue("ttl", key)
+
+    def exists(self, *keys: str) -> "_FallbackPipeline":
+        return self._enqueue("exists", *keys)
+
+    def sadd(self, key: str, *members: str) -> "_FallbackPipeline":
+        return self._enqueue("sadd", key, *members)
+
+    def srem(self, key: str, *members: str) -> "_FallbackPipeline":
+        return self._enqueue("srem", key, *members)
+
+    def smembers(self, key: str) -> "_FallbackPipeline":
+        return self._enqueue("smembers", key)
+
+    def scard(self, key: str) -> "_FallbackPipeline":
+        return self._enqueue("scard", key)
+
+    async def execute(self) -> List[Any]:
+        commands = self._commands
+        self._commands = []
+        results: List[Any] = []
+        for method, args, kwargs in commands:
+            fn = getattr(self._fallback, method)
+            results.append(await fn(*args, **kwargs))
+        return results
+
+    async def reset(self) -> None:
+        self._commands.clear()
+
+    async def __aenter__(self) -> "_FallbackPipeline":
+        return self
+
+    async def __aexit__(self, exc_type, exc_val, exc_tb) -> None:
+        await self.reset()
 
 _PUBSUB_SENTINEL = object()
 
@@ -310,7 +455,9 @@ class RedisManager:
                     encoding="utf-8",
                     decode_responses=True,
                     socket_connect_timeout=5.0,
-                    socket_timeout=5.0
+                    socket_timeout=5.0,
+                    max_connections=50,
+                    health_check_interval=30,
                 )
             await self._redis.ping()
             self.is_connected = True
@@ -360,6 +507,45 @@ class RedisManager:
                 return raw
         return None
 
+    async def mget(self, keys: Sequence[str]) -> List[Optional[str]]:
+        if not keys:
+            return []
+        client = await self._get_redis()
+        try:
+            if client:
+                vals = await client.mget(*keys)
+                for val in vals:
+                    if val is not None:
+                        self.stats.record_hit()
+                    else:
+                        self.stats.record_miss()
+                return list(vals)
+        except Exception as e:
+            self.stats.record_error()
+            self.is_connected = False
+            logger.warning(f"Redis mget failed: {e}. Falling back to memory.")
+
+        vals = await self._fallback.mget(keys)
+        for val in vals:
+            if val is not None:
+                self.stats.record_hit()
+            else:
+                self.stats.record_miss()
+        return vals
+
+    async def mget_json(self, keys: Sequence[str]) -> List[Optional[Any]]:
+        raw_values = await self.mget(keys)
+        parsed: List[Optional[Any]] = []
+        for raw in raw_values:
+            if raw is None:
+                parsed.append(None)
+                continue
+            try:
+                parsed.append(json.loads(raw))
+            except Exception:
+                parsed.append(raw)
+        return parsed
+
     async def set(self, key: str, value: str, ex: Optional[int] = None, nx: bool = False) -> bool:
         self.stats.record_set()
         client = await self._get_redis()
@@ -392,8 +578,13 @@ class RedisManager:
             if os.getenv("TESTING") == "1" or (getattr(settings, "ENVIRONMENT", "development") or "").lower() == "development":
                 return await self._fallback.set(key, value, ex=ex, nx=True)
             raise ConnectionError("Redis is required for distributed security-sensitive reservations.")
-        self.stats.record_set()
-        return bool(await client.set(key, value, ex=ex, nx=True))
+        try:
+            self.stats.record_set()
+            return bool(await client.set(key, value, ex=ex, nx=True))
+        except Exception:
+            self.stats.record_error()
+            self.is_connected = False
+            raise
 
     async def delete_strict(self, key: str) -> bool:
         """Delete a reservation only from its authoritative Redis store."""
@@ -402,8 +593,13 @@ class RedisManager:
             if os.getenv("TESTING") == "1" or (getattr(settings, "ENVIRONMENT", "development") or "").lower() == "development":
                 return await self._fallback.delete(key)
             raise ConnectionError("Redis is required to release a distributed security-sensitive reservation.")
-        await client.delete(key)
-        return True
+        try:
+            await client.delete(key)
+            return True
+        except Exception:
+            self.stats.record_error()
+            self.is_connected = False
+            raise
 
     async def set_json(self, key: str, value: Any, ex: Optional[int] = None) -> bool:
         return await self.set(key, json.dumps(value), ex=ex)
@@ -445,22 +641,40 @@ class RedisManager:
             self.is_connected = False
         return await self._fallback.delete(key)
 
-    async def incr(self, key: str, ex: Optional[int] = None) -> int:
+    async def delete_many(self, *keys: str) -> int:
+        if not keys:
+            return 0
         client = await self._get_redis()
         try:
             if client:
-                val = await client.incr(key)
-                if ex and val == 1:
-                    await client.expire(key, ex)
-                return val
-        except Exception as e:
+                return int(await client.delete(*keys))
+        except Exception:
+            self.stats.record_error()
+            self.is_connected = False
+        return await self._fallback.delete_many(*keys)
+
+    INCR_EXPIRE_LUA = """
+    local current = redis.call("INCR", KEYS[1])
+    if tonumber(current) == 1 and tonumber(ARGV[1]) > 0 then
+        redis.call("EXPIRE", KEYS[1], tonumber(ARGV[1]))
+    end
+    return current
+    """
+
+    async def incr(self, key: str, ex: Optional[int] = None, expire_seconds: Optional[int] = None) -> int:
+        ttl = ex if ex is not None else expire_seconds
+        client = await self._get_redis()
+        try:
+            if client:
+                if ttl is not None and int(ttl) > 0:
+                    val = await client.eval(self.INCR_EXPIRE_LUA, 1, key, int(ttl))
+                    return int(val)
+                return int(await client.incr(key))
+        except Exception:
             self.stats.record_error()
             self.is_connected = False
 
-        val = await self._fallback.incr(key)
-        if ex and val == 1:
-            await self._fallback.expire(key, ex)
-        return val
+        return await self._fallback.incr(key, ex=ttl)
 
     async def expire(self, key: str, seconds: int) -> bool:
         client = await self._get_redis()
@@ -480,14 +694,33 @@ class RedisManager:
             self.is_connected = False
         return await self._fallback.ttl(key)
 
-    async def exists(self, key: str) -> bool:
+    async def exists(self, *keys: str) -> bool:
+        if not keys:
+            return False
         client = await self._get_redis()
         try:
             if client:
-                return bool(await client.exists(key))
+                return bool(await client.exists(*keys))
         except Exception:
+            self.stats.record_error()
             self.is_connected = False
-        return await self._fallback.exists(key)
+        return await self._fallback.exists(*keys)
+
+    @asynccontextmanager
+    async def pipeline(self, transaction: bool = False):
+        """Yield a Redis pipeline when connected, or a compatible in-memory fallback pipeline."""
+        client = await self._get_redis()
+        if client:
+            try:
+                async with client.pipeline(transaction=transaction) as pipe:
+                    yield pipe
+                return
+            except Exception:
+                self.stats.record_error()
+                self.is_connected = False
+                raise
+        async with _FallbackPipeline(self._fallback) as pipe:
+            yield pipe
 
     async def sadd(self, key: str, *members: str) -> int:
         client = await self._get_redis()

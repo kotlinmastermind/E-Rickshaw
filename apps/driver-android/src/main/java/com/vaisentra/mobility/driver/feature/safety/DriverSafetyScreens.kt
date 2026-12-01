@@ -14,6 +14,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -193,14 +194,17 @@ fun AudioShieldScreen(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Column {
-                        Text("Active Trip Audio Sentinel", color = CockpitTextPrimary, fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Active Trip Audio Sentinel", color = CockpitTextPrimary, fontWeight = FontWeight.Bold, fontSize = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         Text(
                             if (isShieldActive) "Recording active: AES-256 encrypted" else "Shield is idle",
                             color = if (isShieldActive) EmeraldPrimary else CockpitTextSecondary,
-                            fontSize = 12.sp
+                            fontSize = 12.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
+                    Spacer(Modifier.width(8.dp))
                     Switch(
                         checked = isShieldActive,
                         enabled = !isUpdating,
@@ -420,7 +424,10 @@ fun DriverIncidentScreen(
                     }
                 }
             } else {
-                items(liveIncidents) { inc ->
+                items(
+                    items = liveIncidents,
+                    key = { inc -> inc.id.ifBlank { inc.ticketNumber.ifBlank { "${inc.category}_${inc.createdAt}" } } }
+                ) { inc ->
                     val isResolved = inc.status.uppercase() == "RESOLVED"
                     val isInvestigating = inc.status.uppercase() == "INVESTIGATING"
                     val badgeColor = when {
@@ -439,7 +446,10 @@ fun DriverIncidentScreen(
                                 text = inc.ticketNumber.ifBlank { "INC-REPORT" },
                                 color = CockpitTextPrimary,
                                 fontWeight = FontWeight.Bold,
-                                fontSize = 14.sp
+                                fontSize = 14.sp,
+                                modifier = Modifier.weight(1f),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                             CockpitBadge(
                                 text = inc.status,
@@ -553,7 +563,10 @@ fun EmergencyContactsScreen(
                     }
                 }
             } else {
-                items(contacts) { contact ->
+                items(
+                    items = contacts,
+                    key = { contact -> contact.id.ifBlank { "${contact.name}_${contact.phoneNumber}" } }
+                ) { contact ->
                     CockpitCard {
                         Row(
                             modifier = Modifier.fillMaxWidth(),

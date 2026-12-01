@@ -11,21 +11,31 @@ Implements:
 - TripHistoryService: Queries ride routes and location history.
 - EmergencyLocationService: Records high-priority SOS telemetry to emergency_location_events.
 """
-import math
+import hashlib
 import json
 import logging
-from datetime import datetime, timezone, timedelta
-from typing import List, Dict, Any, Optional, Tuple
+import math
+from datetime import datetime, timedelta, timezone
+from typing import Any, Dict, List, Optional, Tuple
 
-from sqlalchemy import select, desc, func
+from sqlalchemy import desc, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from backend.integrations.maps.mapbox_service import MapboxService
-from backend.domain.models import (
-    DriverLocation, DriverProfile, DriverAvailability, GeofenceZone,
-    Ride, RideStop, RideLocationHistory, RideRoute, GeofenceEvent,
-    RouteDeviationEvent, MapApiUsageLog, LocationSharingSession, EmergencyLocationEvent
+from backend.application.services.road_eta_service import road_eta_service
+from backend.application.services.verified_places_service import (
+    VERIFIED_PLACES_CACHE_VERSION_KEY,
+    normalize_place_text,
+    search_verified_places,
+    serialize_verified_place,
 )
+from backend.domain.models import (
+    DriverAvailability, DriverLocation, DriverProfile, EmergencyLocationEvent,
+    GeofenceEvent, GeofenceZone, LocationSharingSession, MapApiUsageLog,
+    Ride, RideLocationHistory, RideRoute, RideStop, RouteDeviationEvent,
+    VerifiedPlace,
+)
+from backend.infrastructure.cache.redis_client import redis_client
+from backend.integrations.maps.mapbox_service import MapboxService
 
 logger = logging.getLogger("backend.services.mapbox")
 
@@ -54,12 +64,293 @@ def point_in_polygon(lat: float, lng: float, polygon: List[Tuple[float, float]])
     return inside
 
 
+CONSISTENT_PLACE_FIELDS = (
+    "id",
+    "mapbox_id",
+    "name",
+    "full_address",
+    "latitude",
+    "longitude",
+    "category",
+    "place_type",
+    "pincode",
+    "city",
+    "district",
+    "state",
+    "provider",
+    "is_verified",
+    "requires_retrieve",
+    "distance_km",
+)
+
+
+def _normalize_place_item(
+    raw: Dict[str, Any],
+    proximity: Optional[Tuple[float, float]] = None,
+) -> Dict[str, Any]:
+    lat = raw.get("latitude")
+    lng = raw.get("longitude")
+    dist_km = raw.get("distance_km")
+    if (
+        dist_km is None
+        and lat is not None
+        and lng is not None
+        and proximity is not None
+        and proximity[0] is not None
+        and proximity[1] is not None
+    ):
+        dist_km = round(haversine_km(float(proximity[0]), float(proximity[1]), float(lat), float(lng)), 2)
+
+    item_id = raw.get("id") or raw.get("mapbox_id") or raw.get("place_id") or ""
+    mapbox_id = raw.get("mapbox_id") or item_id
+    return {
+        "id": str(item_id),
+        "mapbox_id": str(mapbox_id),
+        "name": raw.get("name") or "",
+        "full_address": raw.get("full_address") or raw.get("address") or raw.get("name") or "",
+        "latitude": round(float(lat), 6) if lat is not None else None,
+        "longitude": round(float(lng), 6) if lng is not None else None,
+        "category": raw.get("category"),
+        "place_type": raw.get("place_type") or "LANDMARK",
+        "pincode": raw.get("pincode"),
+        "city": raw.get("city"),
+        "district": raw.get("district"),
+        "state": raw.get("state"),
+        "provider": raw.get("provider") or raw.get("provider_mode") or "UNKNOWN",
+        "is_verified": bool(raw.get("is_verified", False)),
+        "requires_retrieve": bool(raw.get("requires_retrieve", lat is None or lng is None)),
+        "distance_km": dist_km,
+    }
+
+
+def _deduplicate_places(items: List[Dict[str, Any]], limit: int) -> List[Dict[str, Any]]:
+    seen_ids: set[str] = set()
+    seen_spatial: set[Tuple[str, Any, Any]] = set()
+    seen_name_area: set[Tuple[str, str]] = set()
+    deduped: List[Dict[str, Any]] = []
+
+    for item in items:
+        mid = (item.get("mapbox_id") or item.get("id") or "").strip()
+        if mid and mid in seen_ids:
+            continue
+
+        norm_name = normalize_place_text(item.get("name"))
+        norm_city = normalize_place_text(item.get("city"))
+        norm_pin = str(item.get("pincode") or "").strip()
+        lat = item.get("latitude")
+        lng = item.get("longitude")
+
+        area_keys: List[Tuple[str, str]] = []
+        if norm_name:
+            if norm_city:
+                area_keys.append((norm_name, f"city:{norm_city}"))
+            if norm_pin:
+                area_keys.append((norm_name, f"pin:{norm_pin}"))
+
+        if lat is not None and lng is not None:
+            spatial_key: Optional[Tuple[str, Any, Any]] = (norm_name, round(float(lat), 3), round(float(lng), 3))
+            if norm_name and spatial_key in seen_spatial:
+                continue
+        else:
+            spatial_key = None
+            if norm_name and any(ak in seen_name_area for ak in area_keys):
+                continue
+
+        if mid:
+            seen_ids.add(mid)
+        if norm_name and spatial_key is not None:
+            seen_spatial.add(spatial_key)
+        for ak in area_keys:
+            seen_name_area.add(ak)
+        deduped.append(item)
+        if len(deduped) >= limit:
+            break
+
+    return deduped
+
+
 class MapSearchService:
     def __init__(self, mapbox: Optional[MapboxService] = None):
         self.mapbox = mapbox or MapboxService()
 
-    async def search_places(self, query: str, proximity: Optional[Tuple[float, float]] = None) -> List[Dict[str, Any]]:
-        return await self.mapbox.geocode_forward(query, proximity)
+    async def _get_cache_version(self) -> str:
+        try:
+            ver = await redis_client.get(VERIFIED_PLACES_CACHE_VERSION_KEY)
+            return ver or "0"
+        except Exception:
+            return "0"
+
+    async def _blended_search(
+        self,
+        query: str,
+        proximity: Optional[Tuple[float, float]] = None,
+        session_token: Optional[str] = None,
+        place_type: Optional[str] = None,
+        limit: int = 8,
+        db: Optional[AsyncSession] = None,
+        mode: str = "search",
+    ) -> List[Dict[str, Any]]:
+        q = (query or "").strip()
+        if not q:
+            return []
+
+        has_prox = proximity is not None and proximity[0] is not None and proximity[1] is not None
+        prox = (float(proximity[0]), float(proximity[1])) if has_prox else None
+        prox_key = f"{round(prox[0], 3)}_{round(prox[1], 3)}" if prox is not None else "none"
+        ver = await self._get_cache_version()
+        q_hash = hashlib.sha256(
+            f"{mode}|{q.lower()}|{prox_key}|{(place_type or '').upper()}|{limit}|{bool(session_token)}|{db is not None}|{ver}".encode("utf-8")
+        ).hexdigest()[:24]
+        cache_key = f"places:blended:{mode}:{q_hash}"
+
+        cached = await redis_client.get_json(cache_key)
+        if isinstance(cached, list):
+            return cached
+
+        collected: List[Dict[str, Any]] = []
+
+        # (a) Verified Places DB (highest priority)
+        if db is not None:
+            try:
+                verified_rows = await search_verified_places(
+                    db,
+                    q,
+                    proximity=prox,
+                    place_type=place_type,
+                    limit=limit,
+                )
+                for row in verified_rows:
+                    collected.append(_normalize_place_item(row, prox))
+            except Exception as exc:
+                logger.warning(f"Verified places search error: {exc}")
+
+        # (b) Mapbox Search Box API v1 `/suggest` (when session_token & Mapbox token available)
+        if len(collected) < limit and session_token and self.mapbox.has_valid_token():
+            try:
+                sb_items = await self.mapbox.search_box_suggest(
+                    q,
+                    session_token=session_token,
+                    proximity=prox,
+                    country="IN",
+                    limit=limit,
+                    db=db,
+                )
+                for item in sb_items:
+                    collected.append(_normalize_place_item(item, prox))
+            except Exception as exc:
+                logger.warning(f"Mapbox Search Box suggest failed: {exc}")
+
+        # (c) Mapbox Geocoding v5 (India-wide) -> (d) Photon / Nominatim fallback
+        if len(collected) < limit:
+            try:
+                gc_items = await self.mapbox.geocode_forward(
+                    q,
+                    proximity=prox,
+                    country="IN",
+                    language="en",
+                    limit=limit,
+                    db=db,
+                )
+                for item in gc_items:
+                    collected.append(_normalize_place_item(item, prox))
+            except Exception as exc:
+                logger.warning(f"Forward geocoding failed: {exc}")
+
+        # Extra (d) Photon/Nominatim safety net if still empty
+        if not collected:
+            try:
+                open_items = await self.mapbox.fallback_open_geocode(q, proximity=prox, limit=limit)
+                for item in open_items:
+                    collected.append(_normalize_place_item(item, prox))
+            except Exception as exc:
+                logger.warning(f"Open geocode fallback failed: {exc}")
+
+        if place_type and place_type.strip():
+            target_type = place_type.strip().upper()
+            filtered = [c for c in collected if (c.get("place_type") or "").upper() == target_type]
+            if filtered:
+                collected = filtered
+
+        results = _deduplicate_places(collected, limit=limit)
+        if results:
+            await redis_client.set_json(cache_key, results, ex=120)
+        return results
+
+    async def suggest_places(
+        self,
+        query: str,
+        session_token: Optional[str] = None,
+        proximity: Optional[Tuple[float, float]] = None,
+        place_type: Optional[str] = None,
+        limit: int = 8,
+        db: Optional[AsyncSession] = None,
+    ) -> List[Dict[str, Any]]:
+        return await self._blended_search(
+            query=query,
+            proximity=proximity,
+            session_token=session_token,
+            place_type=place_type,
+            limit=limit,
+            db=db,
+            mode="suggest",
+        )
+
+    async def retrieve_place(
+        self,
+        mapbox_id: str,
+        session_token: Optional[str] = None,
+        db: Optional[AsyncSession] = None,
+    ) -> Optional[Dict[str, Any]]:
+        mid = (mapbox_id or "").strip()
+        if not mid:
+            return None
+
+        # 1. Check Verified Places DB first
+        if db is not None:
+            try:
+                row = (
+                    await db.execute(
+                        select(VerifiedPlace).where(
+                            or_(VerifiedPlace.id == mid, VerifiedPlace.mapbox_id == mid)
+                        )
+                    )
+                ).scalar_one_or_none()
+                if row:
+                    return _normalize_place_item(serialize_verified_place(row))
+            except Exception as exc:
+                logger.warning(f"VerifiedPlace lookup error during retrieve: {exc}")
+
+        # 2. Check cached Search Box retrieve result
+        cached = await redis_client.get_json(f"places:sb:retrieve:{mid}")
+        if isinstance(cached, dict):
+            return _normalize_place_item(cached)
+
+        # 3. Call Mapbox Search Box API v1 `/retrieve`
+        if session_token:
+            retrieved = await self.mapbox.search_box_retrieve(mid, session_token=session_token, db=db)
+            if retrieved:
+                return _normalize_place_item(retrieved)
+
+        return None
+
+    async def search_places(
+        self,
+        query: str,
+        proximity: Optional[Tuple[float, float]] = None,
+        session_token: Optional[str] = None,
+        place_type: Optional[str] = None,
+        limit: int = 8,
+        db: Optional[AsyncSession] = None,
+    ) -> List[Dict[str, Any]]:
+        return await self._blended_search(
+            query=query,
+            proximity=proximity,
+            session_token=session_token,
+            place_type=place_type,
+            limit=limit,
+            db=db,
+            mode="search",
+        )
 
     async def reverse_geocode(self, latitude: float, longitude: float) -> str:
         return await self.mapbox.geocode_reverse(latitude, longitude)
@@ -208,16 +499,37 @@ class LiveRideTrackingService:
         driver_lat = latest_loc.latitude if latest_loc else ride.pickup_latitude
         driver_lng = latest_loc.longitude if latest_loc else ride.pickup_longitude
 
-        # Compute remaining distance to target (pickup or dropoff depending on ride status)
+        # Compute remaining distance & ETA to target (pickup or dropoff depending on ride status)
         target_lat = ride.destination_latitude if ride.status == "IN_PROGRESS" else ride.pickup_latitude
         target_lng = ride.destination_longitude if ride.status == "IN_PROGRESS" else ride.pickup_longitude
 
-        remaining_dist_km = haversine_km(driver_lat, driver_lng, target_lat, target_lng)
-        eta_minutes = max(1, int(round((remaining_dist_km / 22.0) * 60.0)))
+        try:
+            eta_info = await road_eta_service.compute_pickup_eta(
+                driver_lat=driver_lat,
+                driver_lng=driver_lng,
+                pickup_lat=target_lat,
+                pickup_lng=target_lng,
+            )
+            remaining_dist_km = float(
+                eta_info.get("distance_km", haversine_km(driver_lat, driver_lng, target_lat, target_lng))
+            )
+            eta_minutes = max(1, int(round(float(eta_info.get("duration_minutes", 1.0)))))
+            eta_provider = eta_info.get("provider", "ROAD_ETA_SERVICE")
+        except Exception:
+            remaining_dist_km = haversine_km(driver_lat, driver_lng, target_lat, target_lng)
+            eta_minutes = max(1, int(round((remaining_dist_km / 22.0) * 60.0)))
+            eta_provider = "HAVERSINE_FALLBACK"
 
         is_stale = False
-        if latest_loc:
-            age_sec = (datetime.now(timezone.utc) - latest_loc.recorded_at).total_seconds()
+        last_updated_dt = datetime.now(timezone.utc)
+        if latest_loc and latest_loc.recorded_at is not None:
+            rec_at = latest_loc.recorded_at
+            if rec_at.tzinfo is None:
+                rec_at = rec_at.replace(tzinfo=timezone.utc)
+            else:
+                rec_at = rec_at.astimezone(timezone.utc)
+            last_updated_dt = rec_at
+            age_sec = (datetime.now(timezone.utc) - rec_at).total_seconds()
             is_stale = age_sec > 45.0
 
         return {
@@ -231,10 +543,11 @@ class LiveRideTrackingService:
             "accuracy_meters": latest_loc.accuracy if latest_loc else 10.0,
             "remaining_distance_km": round(remaining_dist_km, 2),
             "eta_minutes": eta_minutes,
+            "eta_provider": eta_provider,
             "is_stale": is_stale,
             "polyline": saved_route.polyline if saved_route else "",
             "waypoints": json.loads(saved_route.waypoints_json) if saved_route else [],
-            "last_updated": latest_loc.recorded_at.isoformat() if latest_loc else datetime.now(timezone.utc).isoformat()
+            "last_updated": last_updated_dt.isoformat()
         }
 
 

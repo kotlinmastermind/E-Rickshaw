@@ -1,16 +1,23 @@
 from typing import Optional
 from sqlalchemy import update
 from sqlalchemy import select
-from backend.domain.models import User, CustomerProfile
-from fastapi import APIRouter, Body, Depends, Request, HTTPException, status
+from backend.domain.models import User, CustomerProfile, Session
+from fastapi import APIRouter, Body, Depends, Header, Request, HTTPException, status
 from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 from backend.infrastructure.database.session import get_db
+from backend.infrastructure.cache.redis_client import redis_client
 from backend.application.services.auth_service import AuthService
 from backend.application.services.user_governance_service import UserGovernanceService
 from backend.api.deps import get_current_user
-from backend.domain.models import User
-from backend.infrastructure.security.rate_limiter import auth_rate_limiter, otp_rate_limiter
+from backend.infrastructure.security.rate_limiter import (
+    auth_rate_limiter,
+    otp_rate_limiter,
+    enforce_phone_rate_limit,
+    extract_client_ip,
+    OTP_PHONE_REQUEST_LIMIT,
+    OTP_PHONE_VERIFY_LIMIT,
+)
 from backend.api.schemas.auth import (
     OtpRequestPayload,
     OtpVerifyPayload,
@@ -23,6 +30,7 @@ from backend.api.schemas.auth import (
     MfaChallengeVerifyPayload,
     RecoveryRequestPayload,
     PasswordResetPayload,
+    PasswordResetWithOtpPayload,
     EmailVerifyPayload,
     CustomerSignupPayload,
     DriverSignupPayload,
@@ -32,15 +40,15 @@ from backend.api.schemas.auth import (
 )
 from backend.infrastructure.security.crypto import (
     decode_jwt_token,
-    verify_password,
-    hash_password,
+    verify_password_async,
+    hash_password_async,
     validate_password_strength,
 )
 router = APIRouter(prefix="/auth", tags=["Authentication"])
 
 class ChangePasswordPayload(BaseModel):
-    current_password: Optional[str] = None
-    new_password: str = Field(..., min_length=8)
+    current_password: str = Field(..., min_length=1)
+    new_password: str = Field(..., min_length=12)
 
 
 
@@ -125,16 +133,32 @@ async def update_user_avatar(
 
 @router.post("/otp/request", dependencies=[Depends(otp_rate_limiter)])
 @router.post("/otp/send", dependencies=[Depends(otp_rate_limiter)])
-async def request_otp(payload: OtpRequestPayload, db: AsyncSession = Depends(get_db)):
+async def request_otp(
+    payload: OtpRequestPayload,
+    db: AsyncSession = Depends(get_db),
+    idempotency_key: Optional[str] = Header(default=None, alias="Idempotency-Key"),
+):
     """Dispatches a 6-digit OTP verification passcode to the user's mobile via Twilio Verify Service."""
+    await enforce_phone_rate_limit(
+        payload.phone_number,
+        scope="otp_request_phone",
+        max_requests=OTP_PHONE_REQUEST_LIMIT,
+        window_seconds=300,
+    )
     service = AuthService(db)
-    return await service.request_otp(payload.phone_number)
+    return await service.request_otp(payload.phone_number, idempotency_key=idempotency_key)
 
 @router.post("/otp/verify", dependencies=[Depends(auth_rate_limiter)])
 async def verify_otp(payload: OtpVerifyPayload, request: Request, db: AsyncSession = Depends(get_db)):
     """Verifies the 6-digit OTP via Twilio Verify Service and establishes authenticated JWT session."""
+    await enforce_phone_rate_limit(
+        payload.phone_number,
+        scope="otp_verify_phone",
+        max_requests=OTP_PHONE_VERIFY_LIMIT,
+        window_seconds=60,
+    )
     service = AuthService(db)
-    ip = request.client.host if request.client else None
+    ip = extract_client_ip(request)
     ua = request.headers.get("user-agent")
     return await service.verify_otp(
         phone_number=payload.phone_number,
@@ -282,23 +306,43 @@ async def recovery_reset_password(payload: PasswordResetPayload, db: AsyncSessio
     )
 
 
-# --- YAHAN PASTE KAREIN ---
+@router.post("/password/reset-with-otp", dependencies=[Depends(auth_rate_limiter)])
+async def reset_password_with_otp(
+    payload: PasswordResetWithOtpPayload,
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+):
+    await enforce_phone_rate_limit(
+        payload.phone_number,
+        scope="otp_verify_phone",
+        max_requests=OTP_PHONE_VERIFY_LIMIT,
+        window_seconds=60,
+    )
+    service = AuthService(db)
+    ip = extract_client_ip(request)
+    ua = request.headers.get("user-agent")
+    return await service.reset_password_with_otp(
+        phone_number=payload.phone_number,
+        otp_code=payload.otp_code,
+        new_password=payload.new_password,
+        ip_address=ip,
+        user_agent=ua,
+    )
+
+
 @router.post("/change-password", dependencies=[Depends(auth_rate_limiter)])
 @router.put("/change-password", dependencies=[Depends(auth_rate_limiter)])
 async def change_password_authenticated(
     payload: ChangePasswordPayload,
+    request: Request,
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db)
 ):
-    # Agar user ne pehle se password set kar rakha hai aur current_password bheja hai toh verify karein
-    if payload.current_password and current_user.password_hash:
-        # OTP-only users ke default hash ko chhod kar baaki sabka purana password verify hoga
-        if not current_user.password_hash.startswith("OtpUserPass_"):
-            if not verify_password(payload.current_password, current_user.password_hash):
-                raise HTTPException(
-                    status_code=status.HTTP_401_UNAUTHORIZED,
-                    detail="Current password is incorrect."
-                )
+    if not current_user.password_hash or not await verify_password_async(payload.current_password, current_user.password_hash):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Current password is incorrect."
+        )
 
     try:
         validate_password_strength(payload.new_password)
@@ -308,8 +352,39 @@ async def change_password_authenticated(
             detail=str(err)
         )
 
-    current_user.password_hash = hash_password(payload.new_password)
+    current_user.password_hash = await hash_password_async(payload.new_password)
+
+    current_session_id = None
+    auth_header = request.headers.get("authorization", "")
+    if auth_header.startswith("Bearer "):
+        try:
+            decoded = decode_jwt_token(auth_header.split(" ", 1)[1])
+            current_session_id = decoded.get("session_id")
+        except Exception:
+            current_session_id = None
+
+    other_sessions_stmt = select(Session.id).where(
+        Session.user_id == current_user.id,
+        Session.is_revoked == False,
+    )
+    if current_session_id:
+        other_sessions_stmt = other_sessions_stmt.where(Session.id != current_session_id)
+    other_session_ids = list((await db.execute(other_sessions_stmt)).scalars().all())
+    if other_session_ids:
+        await db.execute(
+            update(Session)
+            .where(Session.id.in_(other_session_ids))
+            .values(is_revoked=True)
+        )
+
     await db.commit()
+
+    for sid in other_session_ids:
+        try:
+            await redis_client.set(f"revoked_session:{sid}", "true", ex=86400 * 7)
+        except Exception:
+            pass
+
     return {"message": "Password updated successfully."}
 
 @router.post("/token/refresh", dependencies=[Depends(auth_rate_limiter)])

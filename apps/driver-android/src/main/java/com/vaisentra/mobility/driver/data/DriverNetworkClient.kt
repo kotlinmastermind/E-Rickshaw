@@ -2,21 +2,31 @@ package com.vaisentra.mobility.driver.data
 
 import android.content.Context
 import android.content.SharedPreferences
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyProperties
 import android.util.Base64
 import android.util.Log
 import androidx.core.content.edit
 import com.vaisentra.mobility.driver.BuildConfig
+import okhttp3.Cache
+import okhttp3.ConnectionPool
 import okhttp3.Interceptor
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
-import okhttp3.Response
 import okhttp3.logging.HttpLoggingInterceptor
 import org.json.JSONObject
 import retrofit2.Retrofit
 import retrofit2.converter.gson.GsonConverterFactory
+import java.io.File
+import java.security.KeyStore
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import javax.crypto.Cipher
+import javax.crypto.KeyGenerator
+import javax.crypto.SecretKey
+import javax.crypto.spec.GCMParameterSpec
 
 object DriverNetworkClient {
 
@@ -26,21 +36,34 @@ object DriverNetworkClient {
     private const val KEY_REFRESH_TOKEN = "driver_refresh_token"
     private const val KEY_PROFILE_PHOTO = "driver_profile_photo_uri"
     private const val KEY_CUSTOM_BASE_URL = "driver_custom_base_url"
+    private const val KEYSTORE_PROVIDER = "AndroidKeyStore"
+    private const val KEY_ALIAS = "drivergo_token_aes_key"
+    private const val ENCRYPTED_PREFIX = "v1:"
+    private const val GCM_IV_LENGTH = 12
+    private const val GCM_TAG_BITS = 128
 
-    const val DEFAULT_RENDER_URL = "https://api.vaisentratechnologies.in/"
+    val DEFAULT_RENDER_URL: String = BuildConfig.API_BASE_URL
     const val LOCAL_EMULATOR_URL = "http://10.0.2.2:8000/"
 
+    private val initialized = AtomicBoolean(false)
+    @Volatile
+    private var appContext: Context? = null
     private var sharedPrefs: SharedPreferences? = null
     var onAuthExpired: (() -> Unit)? = null
 
     fun init(context: Context) {
-        sharedPrefs = context.applicationContext.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
-        val savedBaseUrl = sharedPrefs?.getString(KEY_CUSTOM_BASE_URL, null)
-        if (!savedBaseUrl.isNullOrBlank()) {
-            baseUrl = savedBaseUrl
+        if (!initialized.compareAndSet(false, true)) return
+        val appCtx = context.applicationContext
+        appContext = appCtx
+        sharedPrefs = appCtx.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+        if (BuildConfig.DEBUG) {
+            val savedBaseUrl = sharedPrefs?.getString(KEY_CUSTOM_BASE_URL, null)
+            if (!savedBaseUrl.isNullOrBlank()) {
+                baseUrl = savedBaseUrl
+            }
         }
-        authToken = sharedPrefs?.getString(KEY_TOKEN, null)
-        refreshToken = sharedPrefs?.getString(KEY_REFRESH_TOKEN, null)
+        authToken = readProtectedPref(KEY_TOKEN)
+        refreshToken = readProtectedPref(KEY_REFRESH_TOKEN)
 
         // Validate access token expiry on startup
         if (authToken != null && isTokenExpired(authToken)) {
@@ -56,12 +79,14 @@ object DriverNetworkClient {
     }
 
     @Volatile
-    var baseUrl: String = DEFAULT_RENDER_URL
+    var baseUrl: String = BuildConfig.API_BASE_URL
         set(value) {
             val normalized = if (value.endsWith("/")) value else "$value/"
             if (field != normalized) {
                 field = normalized
-                sharedPrefs?.edit { putString(KEY_CUSTOM_BASE_URL, normalized) }
+                if (BuildConfig.DEBUG) {
+                    sharedPrefs?.edit { putString(KEY_CUSTOM_BASE_URL, normalized) }
+                }
                 synchronized(this) {
                     cachedBaseUrl = null
                     cachedApiService = null
@@ -70,6 +95,10 @@ object DriverNetworkClient {
         }
 
     fun switchServer(url: String) {
+        if (!BuildConfig.DEBUG) {
+            Log.w(TAG, "Ignoring switchServer in non-debug build.")
+            return
+        }
         baseUrl = url
         Log.i(TAG, "Switched backend server to: $baseUrl")
     }
@@ -93,10 +122,10 @@ object DriverNetworkClient {
             "Access token cannot be empty"
         }
         authToken = token
-        sharedPrefs?.edit { putString(KEY_TOKEN, token) }
+        writeProtectedPref(KEY_TOKEN, token)
         if (!refresh.isNullOrBlank()) {
             refreshToken = refresh
-            sharedPrefs?.edit { putString(KEY_REFRESH_TOKEN, refresh) }
+            writeProtectedPref(KEY_REFRESH_TOKEN, refresh)
         }
     }
 
@@ -107,6 +136,77 @@ object DriverNetworkClient {
             remove(KEY_TOKEN)
             remove(KEY_REFRESH_TOKEN)
         }
+    }
+
+    private fun getOrCreateAesKey(): SecretKey? {
+        return try {
+            val keyStore = KeyStore.getInstance(KEYSTORE_PROVIDER).apply { load(null) }
+            val existing = keyStore.getKey(KEY_ALIAS, null) as? SecretKey
+            if (existing != null) return existing
+            val keyGenerator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, KEYSTORE_PROVIDER)
+            val spec = KeyGenParameterSpec.Builder(
+                KEY_ALIAS,
+                KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT
+            )
+                .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+                .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+                .setKeySize(256)
+                .build()
+            keyGenerator.init(spec)
+            keyGenerator.generateKey()
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    internal fun encryptTokenValue(plain: String): String {
+        val key = getOrCreateAesKey() ?: return plain
+        return try {
+            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+            cipher.init(Cipher.ENCRYPT_MODE, key)
+            val iv = cipher.iv
+            val cipherBytes = cipher.doFinal(plain.toByteArray(Charsets.UTF_8))
+            val combined = ByteArray(iv.size + cipherBytes.size)
+            System.arraycopy(iv, 0, combined, 0, iv.size)
+            System.arraycopy(cipherBytes, 0, combined, iv.size, cipherBytes.size)
+            ENCRYPTED_PREFIX + Base64.encodeToString(combined, Base64.NO_WRAP)
+        } catch (_: Throwable) {
+            plain
+        }
+    }
+
+    internal fun decryptTokenValue(stored: String?): String? {
+        if (stored.isNullOrBlank()) return null
+        if (!stored.startsWith(ENCRYPTED_PREFIX)) {
+            return stored
+        }
+        val key = getOrCreateAesKey() ?: return null
+        return try {
+            val raw = Base64.decode(stored.removePrefix(ENCRYPTED_PREFIX), Base64.NO_WRAP)
+            if (raw.size <= GCM_IV_LENGTH) return null
+            val iv = raw.copyOfRange(0, GCM_IV_LENGTH)
+            val cipherBytes = raw.copyOfRange(GCM_IV_LENGTH, raw.size)
+            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+            cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(GCM_TAG_BITS, iv))
+            String(cipher.doFinal(cipherBytes), Charsets.UTF_8)
+        } catch (e: Throwable) {
+            Log.w(TAG, "Failed to decrypt stored token: ${e.message}")
+            null
+        }
+    }
+
+    private fun writeProtectedPref(key: String, value: String) {
+        val encoded = encryptTokenValue(value)
+        sharedPrefs?.edit { putString(key, encoded) }
+    }
+
+    private fun readProtectedPref(key: String): String? {
+        val raw = sharedPrefs?.getString(key, null) ?: return null
+        val decrypted = decryptTokenValue(raw)
+        if (decrypted != null && !raw.startsWith(ENCRYPTED_PREFIX)) {
+            writeProtectedPref(key, decrypted)
+        }
+        return decrypted
     }
 
     fun saveProfilePhotoUri(uriString: String) {
@@ -126,17 +226,45 @@ object DriverNetworkClient {
         return try {
             val parts = token.split(".")
             if (parts.size < 2) return true
-            val decodedBytes = Base64.decode(parts[1], Base64.URL_SAFE or Base64.NO_PADDING or Base64.NO_WRAP)
-            val json = JSONObject(String(decodedBytes))
-            val expSeconds = json.optLong("exp", 0L)
+            val payloadStr = decodeBase64UrlToUtf8(parts[1]) ?: return true
+            val element = com.google.gson.JsonParser.parseString(payloadStr)
+            if (!element.isJsonObject) return true
+            val expEl = element.asJsonObject.get("exp")
+            val expSeconds = if (expEl != null && !expEl.isJsonNull && expEl.isJsonPrimitive) expEl.asLong else 0L
             if (expSeconds == 0L) return false
             // Expired if current time exceeds expiry minus 30 second safety margin
             val nowSeconds = System.currentTimeMillis() / 1000
             nowSeconds >= (expSeconds - 30)
         } catch (e: Exception) {
-            Log.w(TAG, "Error checking token expiration: ${e.message}")
+            try { Log.w(TAG, "Error checking token expiration: ${e.message}") } catch (_: Throwable) {}
             false
         }
+    }
+
+    private fun decodeBase64UrlToUtf8(input: String): String? {
+        val clean = input.trimEnd('=')
+        if (clean.isEmpty()) return null
+        val out = ArrayList<Byte>((clean.length * 3) / 4)
+        var buffer = 0
+        var bitsCollected = 0
+        for (ch in clean) {
+            val val6 = when (ch) {
+                in 'A'..'Z' -> ch - 'A'
+                in 'a'..'z' -> 26 + (ch - 'a')
+                in '0'..'9' -> 52 + (ch - '0')
+                '-', '+' -> 62
+                '_', '/' -> 63
+                else -> -1
+            }
+            if (val6 < 0) return null
+            buffer = (buffer shl 6) or val6
+            bitsCollected += 6
+            if (bitsCollected >= 8) {
+                bitsCollected -= 8
+                out.add(((buffer shr bitsCollected) and 0xFF).toByte())
+            }
+        }
+        return String(out.toByteArray(), Charsets.UTF_8)
     }
 
     fun isAuthenticated(): Boolean {
@@ -166,41 +294,49 @@ object DriverNetworkClient {
         chain.proceed(requestBuilder.build())
     }
 
+    internal fun shouldTriggerRefreshOn401(encodedPath: String): Boolean {
+        val path = encodedPath.lowercase()
+        return !path.contains("/auth/login") &&
+            !path.contains("/auth/otp") &&
+            !path.contains("/auth/token/refresh") &&
+            !path.contains("/auth/change-password") &&
+            !path.contains("/auth/password/") &&
+            !path.contains("/auth/signup") &&
+            !path.contains("/auth/recovery")
+    }
+
     private val auth401Interceptor = Interceptor { chain ->
         val request = chain.request()
         val response = chain.proceed(request)
 
-        if (response.code == 401) {
-            val path = request.url.encodedPath
-            if (!path.contains("/auth/login") && !path.contains("/auth/otp") && !path.contains("/auth/token/refresh")) {
-                Log.w(TAG, "401 Unauthorized encountered on $path. Checking refresh token...")
-                val requestToken = request.header("Authorization")?.removePrefix("Bearer ")?.trim()
-                val rotated = synchronized(this) {
-                    val latestToken = authToken
-                    if (!latestToken.isNullOrBlank() && latestToken != requestToken && !isTokenExpired(latestToken)) {
-                        true
+        if (response.code == 401 && shouldTriggerRefreshOn401(request.url.encodedPath)) {
+            Log.w(TAG, "401 Unauthorized encountered on ${request.url.encodedPath}. Checking refresh token...")
+            val requestToken = request.header("Authorization")?.removePrefix("Bearer ")?.trim()
+            val rotated = synchronized(this) {
+                val latestToken = authToken
+                if (!latestToken.isNullOrBlank() && latestToken != requestToken && !isTokenExpired(latestToken)) {
+                    true
+                } else {
+                    val currentRefresh = refreshToken
+                    if (!currentRefresh.isNullOrBlank() && !isTokenExpired(currentRefresh)) {
+                        attemptTokenRefresh(currentRefresh)
                     } else {
-                        val currentRefresh = refreshToken
-                        if (!currentRefresh.isNullOrBlank() && !isTokenExpired(currentRefresh)) {
-                            attemptTokenRefresh(currentRefresh)
-                        } else {
-                            false
-                        }
+                        false
                     }
                 }
-                if (rotated) {
-                    response.close()
-                    val newRequest = request.newBuilder()
-                        .header("Authorization", "Bearer $authToken")
-                        .build()
-                    return@Interceptor chain.proceed(newRequest)
-                }
-                // Refresh failed or no refresh token: clear invalid session
-                Log.w(TAG, "Session expired or invalid credentials; clearing token.")
-                clearAuthToken()
-                android.os.Handler(android.os.Looper.getMainLooper()).post {
-                    onAuthExpired?.invoke()
-                }
+            }
+            if (rotated) {
+                response.close()
+                val newRequest = request.newBuilder()
+                    .header("Authorization", "Bearer $authToken")
+                    .build()
+                return@Interceptor chain.proceed(newRequest)
+            }
+            // Refresh failed or no refresh token: clear invalid session
+            Log.w(TAG, "Session expired or invalid credentials; clearing token.")
+            clearAuthToken()
+            android.os.Handler(android.os.Looper.getMainLooper()).post {
+                onAuthExpired?.invoke()
             }
         }
         response
@@ -220,14 +356,8 @@ object DriverNetworkClient {
                 .header("Content-Type", "application/json")
                 .build()
 
-            val rawClient = OkHttpClient.Builder()
-                .connectTimeout(30, TimeUnit.SECONDS)
-                .readTimeout(30, TimeUnit.SECONDS)
-                .retryOnConnectionFailure(true)
-                .build()
-
             var rotated = false
-            rawClient.newCall(refreshRequest).execute().use { res ->
+            refreshClient.newCall(refreshRequest).execute().use { res ->
                 if (res.isSuccessful) {
                     val bodyStr = res.body?.string() ?: ""
                     val json = JSONObject(bodyStr)
@@ -256,15 +386,48 @@ object DriverNetworkClient {
         level = HttpLoggingInterceptor.Level.NONE
     }
 
-    private val okHttpClient: OkHttpClient by lazy {
+    private val baseOkHttpClient: OkHttpClient by lazy {
         OkHttpClient.Builder()
+            .connectionPool(ConnectionPool(5, 5, TimeUnit.MINUTES))
+            .apply {
+                appContext?.let { ctx ->
+                    cache(Cache(File(ctx.cacheDir, "http_cache"), 10L * 1024L * 1024L))
+                }
+            }
             .connectTimeout(30, TimeUnit.SECONDS)
             .readTimeout(60, TimeUnit.SECONDS)
             .writeTimeout(30, TimeUnit.SECONDS)
             .retryOnConnectionFailure(true)
+            .build()
+    }
+
+    private val refreshClient: OkHttpClient by lazy {
+        baseOkHttpClient.newBuilder()
+            .connectTimeout(30, TimeUnit.SECONDS)
+            .readTimeout(30, TimeUnit.SECONDS)
+            .retryOnConnectionFailure(false)
+            .build()
+    }
+
+    private val okHttpClient: OkHttpClient by lazy {
+        baseOkHttpClient.newBuilder()
             .addInterceptor(authInterceptor)
             .addInterceptor(auth401Interceptor)
             .addInterceptor(loggingInterceptor)
+            .build()
+    }
+
+    fun newWebSocketClient(pingIntervalSeconds: Long = 25L): OkHttpClient {
+        return baseOkHttpClient.newBuilder()
+            .readTimeout(0, TimeUnit.MILLISECONDS)
+            .pingInterval(pingIntervalSeconds, TimeUnit.SECONDS)
+            .build()
+    }
+
+    fun newRawHttpClient(timeoutSeconds: Long = 15L): OkHttpClient {
+        return baseOkHttpClient.newBuilder()
+            .connectTimeout(timeoutSeconds, TimeUnit.SECONDS)
+            .readTimeout(timeoutSeconds, TimeUnit.SECONDS)
             .build()
     }
 

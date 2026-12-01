@@ -4,24 +4,64 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
+import android.os.SystemClock
 import android.util.Base64
 import android.util.Log
+import com.mapbox.common.MapboxOptions
 import com.vaisentra.mobility.driver.components.DriverDialogController
 import com.vaisentra.mobility.driver.components.DriverPopupType
 import java.io.ByteArrayOutputStream
 import java.math.BigDecimal
 import java.math.RoundingMode
+import java.util.concurrent.ConcurrentHashMap
 import okhttp3.MediaType.Companion.toMediaTypeOrNull
 import okhttp3.MultipartBody
 import okhttp3.RequestBody.Companion.toRequestBody
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+
+/**
+ * Normalizes Indian & international phone numbers to E.164 without silently truncating
+ * leading country/trunk prefixes (`+91` or `0`).
+ */
+fun normalizeIndianPhone(raw: String?): String? {
+    if (raw.isNullOrBlank()) return null
+    val clean = raw.trim().replace(Regex("[^\\d+]"), "")
+    if (clean.isBlank()) return null
+    val digits = clean.filter { it.isDigit() }
+    if (digits.length < 10) return null
+
+    if (clean.startsWith("+91")) {
+        val rest = clean.removePrefix("+91").filter { it.isDigit() }
+        val local = if (rest.length == 11 && rest.startsWith("0")) rest.substring(1) else rest
+        return if (local.length == 10) "+91$local" else null
+    }
+    if (clean.startsWith("+")) {
+        return if (digits.length in 10..15) "+$digits" else null
+    }
+    if (digits.length == 10) {
+        return "+91$digits"
+    }
+    if (digits.length == 11 && digits.startsWith("0")) {
+        return "+91${digits.substring(1)}"
+    }
+    if (digits.length == 12 && digits.startsWith("91")) {
+        return "+$digits"
+    }
+    if (digits.length == 13 && digits.startsWith("910")) {
+        return "+91${digits.substring(3)}"
+    }
+    return null
+}
 
 /**
  * Convert a rupee amount to integer paise without silently truncating fractional paise.
@@ -49,20 +89,39 @@ object DriverRepository {
     fun parseApiErrorMessage(raw: String?, defaultMessage: String = "An error occurred"): String {
         if (raw.isNullOrBlank()) return defaultMessage
         return try {
-            val json = org.json.JSONObject(raw)
+            val element = com.google.gson.JsonParser.parseString(raw)
+            if (!element.isJsonObject) {
+                return if (raw.length < 120 && !raw.trim().startsWith("{")) raw else defaultMessage
+            }
+            val json = element.asJsonObject
+            fun com.google.gson.JsonElement?.asNonBlankString(): String? {
+                if (this == null || isJsonNull || !isJsonPrimitive) return null
+                return asString.takeIf { it.isNotBlank() }
+            }
             if (json.has("error")) {
-                val errorObj = json.optJSONObject("error")
-                if (errorObj != null && errorObj.has("message")) {
-                    errorObj.getString("message")
-                } else if (errorObj != null && errorObj.has("detail")) {
-                    errorObj.getString("detail")
+                val errEl = json.get("error")
+                if (errEl != null && errEl.isJsonObject) {
+                    val errorObj = errEl.asJsonObject
+                    errorObj.get("message").asNonBlankString()
+                        ?: errorObj.get("detail").asNonBlankString()
+                        ?: defaultMessage
                 } else {
-                    json.optString("error", defaultMessage)
+                    errEl.asNonBlankString() ?: defaultMessage
                 }
             } else if (json.has("detail")) {
-                json.getString("detail")
+                val detailEl = json.get("detail")
+                if (detailEl != null && detailEl.isJsonArray && detailEl.asJsonArray.size() > 0) {
+                    val first = detailEl.asJsonArray[0]
+                    if (first != null && first.isJsonObject) {
+                        first.asJsonObject.get("msg").asNonBlankString() ?: defaultMessage
+                    } else {
+                        first.asNonBlankString() ?: defaultMessage
+                    }
+                } else {
+                    detailEl.asNonBlankString() ?: defaultMessage
+                }
             } else if (json.has("message")) {
-                json.getString("message")
+                json.get("message").asNonBlankString() ?: defaultMessage
             } else {
                 defaultMessage
             }
@@ -74,9 +133,71 @@ object DriverRepository {
     private val _isBackendOnline = MutableStateFlow(true)
     val isBackendOnline: StateFlow<Boolean> = _isBackendOnline.asStateFlow()
 
+    private val _authExpiredEvents = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
+    val authExpiredEvents: SharedFlow<Unit> = _authExpiredEvents.asSharedFlow()
+
+    private val _mapboxAccessToken = MutableStateFlow("")
+    val mapboxAccessToken: StateFlow<String> = _mapboxAccessToken.asStateFlow()
+
+    internal var elapsedRealtimeProvider: () -> Long = { SystemClock.elapsedRealtime() }
+    private val otpCooldownDeadlinesMs = ConcurrentHashMap<String, Long>()
+
+    fun setMapboxToken(token: String) {
+        val clean = token.trim()
+        if (clean.isNotBlank()) {
+            _mapboxAccessToken.value = clean
+            try {
+                MapboxOptions.accessToken = clean
+            } catch (_: Throwable) {
+                // Safe no-op in JVM unit test environments without Mapbox native libs.
+            }
+        }
+    }
+
+    suspend fun fetchMapConfig(): Result<String> {
+        return try {
+            val res = DriverNetworkClient.apiService.getLocationConfig()
+            val token = res.body()?.mapboxPublicToken?.trim().orEmpty()
+            if (res.isSuccessful && token.isNotBlank()) {
+                setMapboxToken(token)
+                Result.success(token)
+            } else {
+                Result.failure(IllegalStateException("Map config unavailable: HTTP ${res.code()}"))
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "fetchMapConfig exception: ${e.message}")
+            Result.failure(e)
+        }
+    }
+
+    fun getOtpCooldownRemainingSeconds(phone: String): Int {
+        val key = normalizeIndianPhone(phone) ?: return 0
+        val deadline = otpCooldownDeadlinesMs[key] ?: return 0
+        val remainingMs = deadline - elapsedRealtimeProvider()
+        if (remainingMs <= 0L) {
+            otpCooldownDeadlinesMs.remove(key)
+            return 0
+        }
+        return ((remainingMs + 999L) / 1000L).toInt()
+    }
+
+    fun setOtpCooldownSeconds(phone: String, seconds: Int) {
+        val key = normalizeIndianPhone(phone) ?: return
+        if (seconds > 0) {
+            otpCooldownDeadlinesMs[key] = elapsedRealtimeProvider() + (seconds * 1000L)
+        } else {
+            otpCooldownDeadlinesMs.remove(key)
+        }
+    }
+
+    internal fun clearOtpCooldownsForTests() {
+        otpCooldownDeadlinesMs.clear()
+    }
+
     init {
         DriverNetworkClient.onAuthExpired = {
             logout()
+            _authExpiredEvents.tryEmit(Unit)
         }
     }
 
@@ -368,18 +489,28 @@ object DriverRepository {
 
     suspend fun requestOtp(phone: String): Result<Boolean> {
         return try {
-            val digits = phone.filter { it.isDigit() }
-            val normalizedPhone = if (phone.startsWith("+")) phone else if (digits.length == 10) "+91$digits" else "+$digits"
+            val normalizedPhone = normalizeIndianPhone(phone)
+                ?: return Result.failure(IllegalArgumentException("Please enter a valid 10-digit mobile number"))
             val res = DriverNetworkClient.apiService.sendOtp(
                 OtpSendRequest(phoneNumber = normalizedPhone, role = "driver")
             )
             if (res.isSuccessful) {
+                val cooldownSec = (res.body()?.get("resend_cooldown_seconds") as? Number)?.toInt() ?: 60
+                setOtpCooldownSeconds(normalizedPhone, cooldownSec)
                 Result.success(true)
             } else {
+                val rawErr = res.errorBody()?.string()
                 val errMsg = parseApiErrorMessage(
-                    res.errorBody()?.string(),
+                    rawErr,
                     "Unable to send verification code (HTTP ${res.code()}). Please try again."
                 )
+                if (res.code() == 429) {
+                    val headerRetry = res.headers()["Retry-After"]?.toIntOrNull()
+                    val parsedWait = Regex("wait\\s+(\\d+)\\s+second", RegexOption.IGNORE_CASE)
+                        .find(errMsg)?.groupValues?.getOrNull(1)?.toIntOrNull()
+                    val cooldownSec = headerRetry ?: parsedWait ?: 60
+                    setOtpCooldownSeconds(normalizedPhone, cooldownSec)
+                }
                 Log.w(TAG, "requestOtp failed: HTTP ${res.code()}")
                 Result.failure(IllegalStateException(errMsg))
             }
@@ -389,10 +520,26 @@ object DriverRepository {
         }
     }
 
+    private fun launchPostLoginSync() {
+        com.vaisentra.mobility.driver.fcm.DriverFcmManager.syncTokenIfAuthenticated(force = true)
+        scope.launch {
+            launch { fetchMapConfig() }
+            launch { fetchDriverProfile() }
+            launch { fetchDriverAvailability() }
+            launch { fetchDriverVehicles() }
+            launch { fetchEarningsSummary() }
+            launch { fetchDriverDocuments() }
+            launch { fetchPerformanceScorecard() }
+            launch { fetchDailyTargets() }
+            launch { fetchActiveRide() }
+            launch { fetchUnreadNotificationsCount() }
+        }
+    }
+
     suspend fun verifyOtp(phone: String, otp: String): Result<DriverTokenResponse> {
         return try {
-            val digits = phone.filter { it.isDigit() }
-            val normalizedPhone = if (phone.startsWith("+")) phone else if (digits.length == 10) "+91$digits" else "+$digits"
+            val normalizedPhone = normalizeIndianPhone(phone)
+                ?: return Result.failure(IllegalArgumentException("Please enter a valid 10-digit mobile number"))
             val res = DriverNetworkClient.apiService.verifyOtp(
                 OtpVerifyRequest(
                     phoneNumber = normalizedPhone,
@@ -401,7 +548,10 @@ object DriverRepository {
                 )
             )
             if (!res.isSuccessful) {
-                val errMsg = res.errorBody()?.string() ?: "OTP verification failed (HTTP ${res.code()})"
+                val errMsg = parseApiErrorMessage(
+                    res.errorBody()?.string(),
+                    "OTP verification failed (HTTP ${res.code()})"
+                )
                 Log.w(TAG, "verifyOtp failed: $errMsg")
                 return Result.failure(IllegalStateException(errMsg))
             }
@@ -412,17 +562,7 @@ object DriverRepository {
             }
 
             DriverNetworkClient.setAuthToken(token, body.refreshToken)
-            com.vaisentra.mobility.driver.fcm.DriverFcmManager.syncTokenIfAuthenticated(force = true)
-            scope.launch {
-                fetchDriverProfile()
-                fetchDriverVehicles()
-                fetchEarningsSummary()
-                fetchDriverDocuments()
-                fetchPerformanceScorecard()
-                fetchDailyTargets()
-                fetchActiveRide()
-                fetchUnreadNotificationsCount()
-            }
+            launchPostLoginSync()
             Result.success(body)
         } catch (e: Exception) {
             Log.e(TAG, "verifyOtp exception: ${e.message}", e)
@@ -432,20 +572,34 @@ object DriverRepository {
 
     suspend fun resetPasswordWithOtp(phone: String, otp: String, newPassword: String): Result<Boolean> {
         return try {
-            val verifyRes = verifyOtp(phone, otp)
-            if (verifyRes.isFailure) {
-                return Result.failure(verifyRes.exceptionOrNull() ?: IllegalStateException("OTP verification failed"))
+            val normalizedPhone = normalizeIndianPhone(phone)
+                ?: return Result.failure(IllegalArgumentException("Please enter a valid 10-digit mobile number"))
+            if (newPassword.length < 12) {
+                return Result.failure(IllegalArgumentException("Password must be at least 12 characters"))
             }
-            val changeRes = DriverNetworkClient.apiService.changePassword(
-                ChangePasswordRequest(currentPassword = null, newPassword = newPassword)
+            val res = DriverNetworkClient.apiService.resetPasswordWithOtp(
+                PasswordResetWithOtpRequest(
+                    phoneNumber = normalizedPhone,
+                    otpCode = otp.trim(),
+                    newPassword = newPassword
+                )
             )
-            if (changeRes.isSuccessful) {
-                Result.success(true)
-            } else {
-                val errMsg = changeRes.errorBody()?.string() ?: "Password update failed (HTTP ${changeRes.code()})"
-                Log.w(TAG, "resetPasswordWithOtp changePassword failed: $errMsg")
-                Result.failure(IllegalStateException(errMsg))
+            if (!res.isSuccessful) {
+                val errMsg = parseApiErrorMessage(
+                    res.errorBody()?.string(),
+                    "Unable to reset password (HTTP ${res.code()})"
+                )
+                Log.w(TAG, "resetPasswordWithOtp failed: $errMsg")
+                return Result.failure(IllegalStateException(errMsg))
             }
+            val body = res.body()
+            val token = body?.accessToken?.trim().orEmpty()
+            if (token.isBlank()) {
+                return Result.failure(IllegalStateException("Password reset failed: missing session token"))
+            }
+            DriverNetworkClient.setAuthToken(token, body?.refreshToken)
+            launchPostLoginSync()
+            Result.success(true)
         } catch (e: Exception) {
             Log.e(TAG, "resetPasswordWithOtp exception: ${e.message}", e)
             Result.failure(e)
@@ -460,8 +614,8 @@ object DriverRepository {
         vehicleType: String
     ): Result<Boolean> {
         return try {
-            val digits = phone.filter { it.isDigit() }
-            val normPhone = if (phone.startsWith("+")) phone else if (digits.length == 10) "+91$digits" else "+$digits"
+            val normPhone = normalizeIndianPhone(phone)
+                ?: return Result.failure(IllegalArgumentException("Please enter a valid 10-digit mobile number"))
             val res = DriverNetworkClient.apiService.registerDriver(
                 DriverSignupRequest(
                     phoneNumber = normPhone,
@@ -475,20 +629,13 @@ object DriverRepository {
             val token = body?.accessToken
             if (res.isSuccessful && !token.isNullOrBlank()) {
                 DriverNetworkClient.setAuthToken(token, body.refreshToken)
-            com.vaisentra.mobility.driver.fcm.DriverFcmManager.syncTokenIfAuthenticated(force = true)
-                scope.launch {
-                    launch { fetchDriverProfile() }
-                    launch { fetchDriverVehicles() }
-                    launch { fetchEarningsSummary() }
-                    launch { fetchDriverDocuments() }
-                    launch { fetchPerformanceScorecard() }
-                    launch { fetchDailyTargets() }
-                    launch { fetchActiveRide() }
-                    launch { fetchUnreadNotificationsCount() }
-                }
+                launchPostLoginSync()
                 Result.success(true)
             } else {
-                val errMsg = res.errorBody()?.string() ?: "Registration failed: HTTP ${res.code()}"
+                val errMsg = parseApiErrorMessage(
+                    res.errorBody()?.string(),
+                    "Registration failed: HTTP ${res.code()}"
+                )
                 Log.w(TAG, "registerDriver failed: $errMsg")
                 Result.failure(IllegalStateException(errMsg))
             }
@@ -515,8 +662,8 @@ object DriverRepository {
     }
 
     suspend fun driverLogin(phone: String, pinOrOtp: String, loginType: String = "PASSWORD"): Result<Boolean> {
-        val digits = phone.filter { it.isDigit() }
-        val normalizedPhone = if (phone.startsWith("+")) phone else if (digits.length == 10) "+91$digits" else "+$digits"
+        val normalizedPhone = normalizeIndianPhone(phone)
+            ?: return Result.failure(IllegalArgumentException("Please enter a valid 10-digit mobile number"))
         if (loginType.equals("OTP", ignoreCase = true)) {
             val verifyRes = verifyOtp(normalizedPhone, pinOrOtp)
             return if (verifyRes.isSuccess) {
@@ -537,20 +684,13 @@ object DriverRepository {
             val token = body?.accessToken
             if (res.isSuccessful && !token.isNullOrBlank()) {
                 DriverNetworkClient.setAuthToken(token, body.refreshToken)
-            com.vaisentra.mobility.driver.fcm.DriverFcmManager.syncTokenIfAuthenticated(force = true)
-                scope.launch {
-                    launch { fetchDriverProfile() }
-                    launch { fetchDriverVehicles() }
-                    launch { fetchEarningsSummary() }
-                    launch { fetchDriverDocuments() }
-                    launch { fetchPerformanceScorecard() }
-                    launch { fetchDailyTargets() }
-                    launch { fetchActiveRide() }
-                    launch { fetchUnreadNotificationsCount() }
-                }
+                launchPostLoginSync()
                 Result.success(true)
             } else {
-                val errMsg = res.errorBody()?.string() ?: "Login failed (HTTP ${res.code()})"
+                val errMsg = parseApiErrorMessage(
+                    res.errorBody()?.string(),
+                    "Login failed (HTTP ${res.code()})"
+                )
                 Log.w(TAG, "driverLogin failed: $errMsg")
                 Result.failure(IllegalStateException(errMsg))
             }
@@ -565,10 +705,36 @@ object DriverRepository {
         _currentRideId.value = ""
         _activeRide.value = null
         _activeOffer.value = null
+        _rideBreakdown.value = null
         _unreadNotificationCount.value = 0
+        DriverLocationManager.onDriverOnlineStatusChanged(false)
         DriverLocationManager.stopTracking()
         DriverWebSocketClient.disconnectAll()
         com.vaisentra.mobility.driver.fcm.DriverFcmManager.deactivateAndLogoutAsync()
+    }
+
+    suspend fun fetchDriverAvailability(): Result<DriverAvailabilityDto> {
+        return try {
+            val res = DriverNetworkClient.apiService.getAvailability()
+            val body = res.body()
+            if (res.isSuccessful && body != null) {
+                _isOnline.value = body.isOnline
+                if (body.isOnline) {
+                    DriverWebSocketClient.connectDispatchChannel()
+                    DriverLocationManager.onDriverOnlineStatusChanged(true)
+                } else {
+                    DriverLocationManager.onDriverOnlineStatusChanged(false)
+                    if (body.activeRideId.isNullOrBlank()) {
+                        DriverWebSocketClient.disconnectAll()
+                    }
+                }
+                Result.success(body)
+            } else {
+                Result.failure(IllegalStateException("getAvailability failed: HTTP ${res.code()}"))
+            }
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
     }
 
     suspend fun fetchActiveRide(): Result<ActiveRideDto?> {
@@ -576,12 +742,11 @@ object DriverRepository {
             val res = DriverNetworkClient.apiService.getActiveRide()
             if (res.isSuccessful) {
                 val ride = res.body()?.activeRide
-                val status = ride?.status?.uppercase() ?: ""
-                val isActive = ride != null && ride.id.isNotBlank() && status in listOf("ASSIGNED", "ARRIVED", "IN_PROGRESS", "PAUSED", "STARTED")
+                val isActive = ride?.isActiveStatus() == true
                 _activeRide.value = if (isActive) ride else null
                 if (isActive) {
                     _currentRideId.value = ride!!.id
-                    DriverWebSocketClient.connectRideTracking(ride!!.id)
+                    DriverWebSocketClient.connectRideTracking(ride.id)
                 } else {
                     _currentRideId.value = ""
                     DriverWebSocketClient.disconnectRideTracking()
@@ -606,6 +771,13 @@ object DriverRepository {
         _currentRideId.value = ""
     }
 
+    fun clearSettlementState() {
+        _activeOffer.value = null
+        _activeRide.value = null
+        _currentRideId.value = ""
+        _rideBreakdown.value = null
+    }
+
     fun updateActiveRideStatus(rideId: String, status: String) {
         val normalizedStatus = status.trim().uppercase()
         if (rideId.isBlank() || normalizedStatus.isBlank()) return
@@ -620,7 +792,7 @@ object DriverRepository {
             DriverWebSocketClient.disconnectRideTracking()
             return
         }
-        if (normalizedStatus in setOf("ASSIGNED", "ARRIVED", "IN_PROGRESS", "PAUSED")) {
+        if (normalizedStatus in ActiveRideDto.ACTIVE_STATUSES) {
             _activeRide.value = currentRide.copy(status = normalizedStatus)
             _currentRideId.value = rideId
         }
@@ -967,6 +1139,7 @@ object DriverRepository {
                 val res = DriverNetworkClient.apiService.toggleAvailability(DutyStatusUpdateRequest(isOnline = online))
                 if (res.isSuccessful) {
                     _isOnline.value = online
+                    DriverLocationManager.onDriverOnlineStatusChanged(online)
                     if (online) {
                         DriverWebSocketClient.connectDispatchChannel()
                         fetchEarningsSummary()
@@ -975,15 +1148,15 @@ object DriverRepository {
                     } else {
                         DriverWebSocketClient.disconnectAll()
                     }
-                    onResult(true, null)
+                    withContext(Dispatchers.Main) { onResult(true, null) }
                 } else {
-                    val err = res.errorBody()?.string() ?: "HTTP ${res.code()}"
+                    val err = parseApiErrorMessage(res.errorBody()?.string(), "HTTP ${res.code()}")
                     Log.w(TAG, "toggleAvailability returned error: $err")
-                    onResult(false, err)
+                    withContext(Dispatchers.Main) { onResult(false, err) }
                 }
             } catch (e: Exception) {
                 Log.e(TAG, "Failed to update duty status online: ${e.message}")
-                onResult(false, e.message)
+                withContext(Dispatchers.Main) { onResult(false, e.message) }
             }
         }
     }
@@ -1025,14 +1198,14 @@ object DriverRepository {
                     _activeOffer.value = null
                     DriverWebSocketClient.connectRideTracking(rideId)
                     fetchActiveRide()
-                    onComplete(true)
+                    withContext(Dispatchers.Main) { onComplete(true) }
                 } else {
                     Log.w(TAG, "acceptRide failed with HTTP ${res.code()}: ${res.errorBody()?.string()}")
-                    onComplete(false)
+                    withContext(Dispatchers.Main) { onComplete(false) }
                 }
             } catch (e: Exception) {
                 Log.e(TAG, "Exception calling acceptRide: ${e.message}")
-                onComplete(false)
+                withContext(Dispatchers.Main) { onComplete(false) }
             }
         }
     }
@@ -1057,10 +1230,10 @@ object DriverRepository {
                 if (!res.isSuccessful) {
                     Log.w(TAG, "rejectOffer failed with HTTP ${res.code()}")
                 }
-                onComplete(res.isSuccessful)
+                withContext(Dispatchers.Main) { onComplete(res.isSuccessful) }
             } catch (e: Exception) {
                 Log.e(TAG, "Exception calling rejectOffer: ${e.message}")
-                onComplete(false)
+                withContext(Dispatchers.Main) { onComplete(false) }
             }
         }
     }
@@ -1074,13 +1247,15 @@ object DriverRepository {
             try {
                 val payload = CoordinatePayloadRequest(latitude = lat, longitude = lng)
                 val res = DriverNetworkClient.apiService.markArrived(rideId, payload)
-                if (!res.isSuccessful) {
+                if (res.isSuccessful) {
+                    fetchActiveRide()
+                } else {
                     Log.w(TAG, "markArrived failed with HTTP ${res.code()}: ${res.errorBody()?.string()}")
                 }
-                onComplete(res.isSuccessful)
+                withContext(Dispatchers.Main) { onComplete(res.isSuccessful) }
             } catch (e: Exception) {
                 Log.e(TAG, "Exception calling markArrived: ${e.message}")
-                onComplete(false)
+                withContext(Dispatchers.Main) { onComplete(false) }
             }
         }
     }
@@ -1095,15 +1270,15 @@ object DriverRepository {
                 val res = DriverNetworkClient.apiService.startTripWithOtp(rideId, StartTripOtpRequest(otpCode = otp))
                 if (res.isSuccessful) {
                     fetchActiveRide()
-                    onSuccess()
+                    withContext(Dispatchers.Main) { onSuccess() }
                 } else {
                     val err = res.errorBody()?.string() ?: "Invalid OTP"
                     Log.w(TAG, "startTripWithOtp failed: HTTP ${res.code()} - $err")
-                    onFailure()
+                    withContext(Dispatchers.Main) { onFailure() }
                 }
             } catch (e: Exception) {
                 Log.e(TAG, "Exception calling startTripWithOtp: ${e.message}")
-                onFailure()
+                withContext(Dispatchers.Main) { onFailure() }
             }
         }
     }
@@ -1130,35 +1305,46 @@ object DriverRepository {
                     _activeRide.value = null
                     fetchEarningsSummary()
                     fetchDailyTargets()
-                    onComplete(true)
+                    withContext(Dispatchers.Main) { onComplete(true) }
                 } else {
                     Log.w(TAG, "finishTrip failed with HTTP ${res.code()}: ${res.errorBody()?.string()}")
-                    onComplete(false)
+                    withContext(Dispatchers.Main) { onComplete(false) }
                 }
             } catch (e: Exception) {
                 Log.e(TAG, "Exception calling finishTrip: ${e.message}")
-                onComplete(false)
+                withContext(Dispatchers.Main) { onComplete(false) }
             }
         }
     }
 
-    fun claimNoShow(rideId: String, onComplete: (Boolean) -> Unit = {}) {
+    fun claimNoShow(
+        rideId: String,
+        evidenceNote: String = "Passenger did not arrive within waiting grace period",
+        onComplete: (Boolean) -> Unit = {}
+    ) {
         if (rideId.isBlank()) {
             onComplete(false)
             return
         }
+        val cleanNote = evidenceNote.trim().let {
+            if (it.length >= 10) it else "Passenger did not arrive within waiting grace period"
+        }
         scope.launch {
             try {
-                val res = DriverNetworkClient.apiService.claimNoShow(rideId)
+                val res = DriverNetworkClient.apiService.claimNoShow(
+                    rideId,
+                    ClaimNoShowRequest(evidenceNote = cleanNote)
+                )
                 if (res.isSuccessful) {
                     DriverWebSocketClient.disconnectRideTracking()
-                    _currentRideId.value = ""
-                    _activeRide.value = null
+                    clearSettlementState()
+                } else {
+                    Log.w(TAG, "claimNoShow failed with HTTP ${res.code()}: ${res.errorBody()?.string()}")
                 }
-                onComplete(res.isSuccessful)
+                withContext(Dispatchers.Main) { onComplete(res.isSuccessful) }
             } catch (e: Exception) {
                 Log.e(TAG, "claimNoShow error: ${e.message}")
-                onComplete(false)
+                withContext(Dispatchers.Main) { onComplete(false) }
             }
         }
     }
@@ -1172,16 +1358,15 @@ object DriverRepository {
             try {
                 val res = DriverNetworkClient.apiService.collectCash(CashCollectRequest(rideId = rideId))
                 if (res.isSuccessful) {
-                    _currentRideId.value = ""
-                    _activeRide.value = null
+                    clearSettlementState()
                     fetchEarningsSummary()
                 } else {
                     Log.w(TAG, "collectCash failed with HTTP ${res.code()}: ${res.errorBody()?.string()}")
                 }
-                onComplete(res.isSuccessful)
+                withContext(Dispatchers.Main) { onComplete(res.isSuccessful) }
             } catch (e: Exception) {
                 Log.e(TAG, "Exception calling collectCash: ${e.message}")
-                onComplete(false)
+                withContext(Dispatchers.Main) { onComplete(false) }
             }
         }
     }
@@ -1191,11 +1376,11 @@ object DriverRepository {
     }
 
     fun handleRideCancelledByPassenger() {
-        _activeOffer.value = null
-        _currentRideId.value = ""
-        _activeRide.value = null
+        clearSettlementState()
         DriverWebSocketClient.disconnectRideTracking()
-        DriverDialogController.show(DriverPopupType.RIDER_CANCELLED)
+        scope.launch(Dispatchers.Main) {
+            DriverDialogController.show(DriverPopupType.RIDER_CANCELLED)
+        }
     }
 
     fun requestInstantWithdrawal(
@@ -1222,15 +1407,15 @@ object DriverRepository {
                 if (res.isSuccessful) {
                     fetchEarningsSummary()
                     fetchPayoutHistory()
-                    onResult(true)
+                    withContext(Dispatchers.Main) { onResult(true) }
                 } else {
                     val err = res.errorBody()?.string() ?: "HTTP ${res.code()}"
                     Log.w(TAG, "requestInstantPayout failed: $err")
-                    onResult(false)
+                    withContext(Dispatchers.Main) { onResult(false) }
                 }
             } catch (e: Exception) {
                 Log.e(TAG, "requestInstantWithdrawal error: ${e.message}")
-                onResult(false)
+                withContext(Dispatchers.Main) { onResult(false) }
             }
         }
     }
@@ -1319,12 +1504,19 @@ object DriverRepository {
 
     suspend fun clearRoadRestriction(restrictionId: String): Result<Boolean> {
         return try {
-            val res = DriverNetworkClient.apiService.clearRoadRestriction(restrictionId)
+            val res = DriverNetworkClient.apiService.clearRoadRestriction(
+                restrictionId = restrictionId,
+                body = RoadRestrictionClearReportRequest(notes = "Reported cleared by driver")
+            )
             if (res.isSuccessful) {
                 fetchRoadRestrictions()
                 Result.success(true)
             } else {
-                Result.failure(IllegalStateException("clearRoadRestriction failed: HTTP ${res.code()}"))
+                Result.failure(
+                    IllegalStateException(
+                        parseApiErrorMessage(res.errorBody()?.string(), "clearRoadRestriction failed: HTTP ${res.code()}")
+                    )
+                )
             }
         } catch (e: Exception) {
             Result.failure(e)
@@ -1333,10 +1525,20 @@ object DriverRepository {
 
     suspend fun rerouteActiveRide(rideId: String, reason: String): Result<Boolean> {
         if (rideId.isBlank()) return Result.failure(IllegalStateException("No active ride"))
+        val desc = reason.trim().let {
+            if (it.length >= 5) it else "Road closure detour reported: $it"
+        }
         return try {
-            val res = DriverNetworkClient.apiService.rerouteRide(rideId, RerouteRideRequest(reason = reason))
+            val res = DriverNetworkClient.apiService.rerouteRide(
+                rideId,
+                RerouteRideRequest(category = "ROAD_CLOSURE", description = desc)
+            )
             if (res.isSuccessful) Result.success(true)
-            else Result.failure(IllegalStateException("rerouteRide failed: HTTP ${res.code()}"))
+            else Result.failure(
+                IllegalStateException(
+                    parseApiErrorMessage(res.errorBody()?.string(), "rerouteRide failed: HTTP ${res.code()}")
+                )
+            )
         } catch (e: Exception) {
             Result.failure(e)
         }
@@ -1350,10 +1552,10 @@ object DriverRepository {
         scope.launch {
             try {
                 val res = DriverNetworkClient.apiService.startWaiting(rideId)
-                onDone(res.isSuccessful)
+                withContext(Dispatchers.Main) { onDone(res.isSuccessful) }
             } catch (e: Exception) {
                 Log.e(TAG, "startWaiting error: ${e.message}")
-                onDone(false)
+                withContext(Dispatchers.Main) { onDone(false) }
             }
         }
     }
@@ -1366,10 +1568,10 @@ object DriverRepository {
         scope.launch {
             try {
                 val res = DriverNetworkClient.apiService.stopWaiting(rideId)
-                onDone(res.isSuccessful)
+                withContext(Dispatchers.Main) { onDone(res.isSuccessful) }
             } catch (e: Exception) {
                 Log.e(TAG, "stopWaiting error: ${e.message}")
-                onDone(false)
+                withContext(Dispatchers.Main) { onDone(false) }
             }
         }
     }
@@ -1687,12 +1889,14 @@ object DriverRepository {
                     EmergencyAlertRequest(rideId = rideId, notes = notes)
                 )
                 if (res.isSuccessful) {
-                    val msg = res.body()?.get("message") as? String ?: "Emergency SOS alert recorded!"
+                    val body = res.body()
+                    val msg = body?.get("message") as? String ?: "Emergency SOS alert recorded!"
                     return Result.success(msg)
                 }
             }
             val liveLoc = _driverLocation.value
             val ride = _activeRide.value
+            val resolvedRideId = rideId.ifBlank { ride?.id?.ifBlank { null } ?: "" }.ifBlank { null }
             val pingCoords = when {
                 NativeLocationEvaluator.isValidCoordinate(liveLoc.latitude, liveLoc.longitude) ->
                     liveLoc.latitude to liveLoc.longitude
@@ -1705,10 +1909,22 @@ object DriverRepository {
                 return Result.failure(IllegalStateException("Live GPS location unavailable; cannot dispatch coordinate SOS ping"))
             }
             val pingRes = DriverNetworkClient.apiService.sendEmergencyPing(
-                EmergencyPingRequest(latitude = pingCoords.first, longitude = pingCoords.second, note = notes)
+                EmergencyPingRequest(
+                    alertId = null,
+                    latitude = pingCoords.first,
+                    longitude = pingCoords.second,
+                    rideId = resolvedRideId,
+                    speedKmh = liveLoc.speedKmh.takeIf { it.isFinite() && it >= 0.0 },
+                    accuracyMeters = liveLoc.accuracyMeters.toDouble().takeIf { it.isFinite() && it > 0.0 },
+                    note = notes
+                )
             )
             if (pingRes.isSuccessful) Result.success("Emergency SOS ping dispatched!")
-            else Result.failure(IllegalStateException("SOS failed: HTTP ${pingRes.code()}"))
+            else Result.failure(
+                IllegalStateException(
+                    parseApiErrorMessage(pingRes.errorBody()?.string(), "SOS failed: HTTP ${pingRes.code()}")
+                )
+            )
         } catch (e: Exception) {
             Result.failure(e)
         }
