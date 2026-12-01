@@ -141,7 +141,7 @@ class DriverUiAndOtpFlowTest {
     }
 
     @Test
-    fun driverOtpFlow_locksVerificationScreenAndPersistsPendingPhone() {
+    fun driverOtpFlow_locksVerificationScreenAndRestoresPersistedPhoneAfterProcessCacheReload() {
         DriverNetworkClient.clearAuthToken()
         composeRule.setContent {
             DriverGoTheme {
@@ -164,6 +164,8 @@ class DriverUiAndOtpFlowTest {
                 composeRule.onAllNodesWithText("Verification Code").fetchSemanticsNodes().isNotEmpty()
         }
         assertEquals(1, otpSendCalls.get())
+        DriverRepository.pendingAuthPhone = ""
+        DriverNetworkClient.reloadPendingOtpStateForTesting()
         assertEquals("+919876543210", DriverRepository.pendingOtpPhone)
         assertEquals(DriverScreen.PILOT_OTP, resolveStartRoute())
         assertTrue(
