@@ -13,6 +13,7 @@ collect_android_diagnostics() {
   adb shell pm list packages > "$DIAG_DIR/device-packages.txt" 2>&1 || true
   adb shell ls -la /data/anr > "$DIAG_DIR/device-anr-list.txt" 2>&1 || true
   adb logcat -d -b all -t 5000 > "$DIAG_DIR/logcat.txt" 2>&1 || true
+  echo "::endgroup::"
   echo "Device state:"
   cat "$DIAG_DIR/adb-state.txt" || true
   echo "Storage:"
@@ -21,7 +22,6 @@ collect_android_diagnostics() {
   cat "$DIAG_DIR/customer-apk-install.txt" 2>/dev/null || true
   echo "Driver APK installation output:"
   cat "$DIAG_DIR/driver-apk-install.txt" 2>/dev/null || true
-  echo "::endgroup::"
 }
 
 CUSTOMER_APK="apps/customer-android/build/outputs/apk/dev/debug/customer-android-dev-debug.apk"
@@ -48,18 +48,29 @@ adb shell getprop sys.boot_completed | grep -q '^1$' || {
 }
 
 echo "Waiting for Package Manager service readiness..."
+PM_READY=0
 for _ in $(seq 1 30); do
   if adb shell pm path android >/dev/null 2>&1; then
+    PM_READY=1
     break
   fi
   sleep 2
 done
+if [ "$PM_READY" -ne 1 ]; then
+  echo "::error::Package Manager service did not become ready in time."
+  collect_android_diagnostics
+  exit 1
+fi
+
+echo "Emulator /data storage before APK installation:"
+adb shell df -h /data || true
 
 echo "Installing Customer target APK directly to expose Package Manager errors..."
 set +e
 adb install -r -t "$CUSTOMER_APK" > "$DIAG_DIR/customer-apk-install.txt" 2>&1
 CUSTOMER_INSTALL_RC=$?
 set -e
+cat "$DIAG_DIR/customer-apk-install.txt" || true
 if [ "$CUSTOMER_INSTALL_RC" -ne 0 ]; then
   echo "::error::Direct Customer APK installation failed (adb exit $CUSTOMER_INSTALL_RC). See android-instrumentation-diagnostics artifact."
   collect_android_diagnostics
@@ -72,6 +83,7 @@ set +e
 adb install -r -t "$DRIVER_APK" > "$DIAG_DIR/driver-apk-install.txt" 2>&1
 DRIVER_INSTALL_RC=$?
 set -e
+cat "$DIAG_DIR/driver-apk-install.txt" || true
 if [ "$DRIVER_INSTALL_RC" -ne 0 ]; then
   echo "::error::Direct Driver APK installation failed (adb exit $DRIVER_INSTALL_RC). See android-instrumentation-diagnostics artifact."
   collect_android_diagnostics
