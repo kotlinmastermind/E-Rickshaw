@@ -36,6 +36,8 @@ object DriverNetworkClient {
     private const val KEY_REFRESH_TOKEN = "driver_refresh_token"
     private const val KEY_PROFILE_PHOTO = "driver_profile_photo_uri"
     private const val KEY_CUSTOM_BASE_URL = "driver_custom_base_url"
+    private const val KEY_PENDING_OTP_PHONE = "driver_pending_otp_phone"
+    private const val KEY_PENDING_OTP_COOLDOWN_UNTIL_MS = "driver_pending_otp_cooldown_until_ms"
     private const val KEYSTORE_PROVIDER = "AndroidKeyStore"
     private const val KEY_ALIAS = "drivergo_token_aes_key"
     private const val ENCRYPTED_PREFIX = "v1:"
@@ -49,6 +51,8 @@ object DriverNetworkClient {
     @Volatile
     private var appContext: Context? = null
     private var sharedPrefs: SharedPreferences? = null
+    @Volatile private var pendingOtpPhone: String? = null
+    @Volatile private var pendingOtpCooldownUntilMs: Long = 0L
     var onAuthExpired: (() -> Unit)? = null
 
     fun init(context: Context) {
@@ -64,6 +68,11 @@ object DriverNetworkClient {
         }
         authToken = readProtectedPref(KEY_TOKEN)
         refreshToken = readProtectedPref(KEY_REFRESH_TOKEN)
+        pendingOtpPhone = readProtectedPref(KEY_PENDING_OTP_PHONE) ?: pendingOtpPhone
+        pendingOtpCooldownUntilMs = sharedPrefs?.getLong(
+            KEY_PENDING_OTP_COOLDOWN_UNTIL_MS,
+            pendingOtpCooldownUntilMs
+        ) ?: pendingOtpCooldownUntilMs
 
         // Validate access token expiry on startup
         if (authToken != null && isTokenExpired(authToken)) {
@@ -127,6 +136,57 @@ object DriverNetworkClient {
             refreshToken = refresh
             writeProtectedPref(KEY_REFRESH_TOKEN, refresh)
         }
+    }
+
+    /**
+     * Stores only the pending phone/stage marker, never the OTP digits. The value is
+     * protected with the existing Android Keystore-backed preference encryption.
+     */
+    fun savePendingOtpPhone(phone: String?) {
+        val cleanPhone = phone?.trim()?.takeIf { it.isNotBlank() }
+        if (cleanPhone != pendingOtpPhone) {
+            pendingOtpCooldownUntilMs = 0L
+            sharedPrefs?.edit { remove(KEY_PENDING_OTP_COOLDOWN_UNTIL_MS) }
+        }
+        pendingOtpPhone = cleanPhone
+        if (cleanPhone == null) {
+            sharedPrefs?.edit {
+                remove(KEY_PENDING_OTP_PHONE)
+                remove(KEY_PENDING_OTP_COOLDOWN_UNTIL_MS)
+            }
+        } else {
+            writeProtectedPref(KEY_PENDING_OTP_PHONE, cleanPhone)
+        }
+    }
+
+    fun getPendingOtpPhone(): String? {
+        pendingOtpPhone?.takeIf { it.isNotBlank() }?.let { return it }
+        return readProtectedPref(KEY_PENDING_OTP_PHONE)?.also { pendingOtpPhone = it }
+    }
+
+    fun savePendingOtpCooldownSeconds(phone: String, seconds: Int) {
+        if (!phone.equals(getPendingOtpPhone(), ignoreCase = true)) return
+        val deadline = if (seconds > 0) {
+            System.currentTimeMillis() + seconds.coerceAtMost(86_400) * 1000L
+        } else {
+            0L
+        }
+        pendingOtpCooldownUntilMs = deadline
+        sharedPrefs?.edit {
+            if (deadline > 0L) putLong(KEY_PENDING_OTP_COOLDOWN_UNTIL_MS, deadline)
+            else remove(KEY_PENDING_OTP_COOLDOWN_UNTIL_MS)
+        }
+    }
+
+    fun getPendingOtpCooldownRemainingSeconds(phone: String): Int {
+        if (!phone.equals(getPendingOtpPhone(), ignoreCase = true)) return 0
+        val remainingMs = pendingOtpCooldownUntilMs - System.currentTimeMillis()
+        if (remainingMs <= 0L) {
+            pendingOtpCooldownUntilMs = 0L
+            sharedPrefs?.edit { remove(KEY_PENDING_OTP_COOLDOWN_UNTIL_MS) }
+            return 0
+        }
+        return ((remainingMs + 999L) / 1000L).toInt()
     }
 
     fun clearAuthToken() {
