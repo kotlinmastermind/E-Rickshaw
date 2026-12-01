@@ -326,10 +326,30 @@ fun DriverNavigation() {
         // Intentionally consumed.
     }
 
-    // Hardware Back keeps the former fare-screen header behavior without UI controls.
-    BackHandler(enabled = currentRoute == DriverScreen.TRIP_COMPLETED_FARE.name) {
+    // Screens whose former header action returned directly to the duty dashboard.
+    val dutyDashboardBackRoutes = setOf(
+        DriverScreen.PILOT_PROFILE.name,
+        DriverScreen.DOCUMENT_VAULT.name,
+        DriverScreen.VEHICLE_INSPECTION.name,
+        DriverScreen.VEHICLE_RC_STATUS.name,
+        DriverScreen.SHIFT_START.name,
+        DriverScreen.SHIFT_END.name,
+        DriverScreen.DRIVER_PREFERENCES.name,
+        DriverScreen.INCOMING_OFFER.name,
+        DriverScreen.TRIP_COMPLETED_FARE.name,
+        DriverScreen.SHIFT_SUMMARY.name,
+        DriverScreen.PILOT_EARNINGS.name
+    )
+    BackHandler(enabled = currentRoute in dutyDashboardBackRoutes) {
         router.returnToDutyDashboard()
     }
+
+    // Document expiry details historically returned to the profile screen.
+    BackHandler(enabled = currentRoute == DriverScreen.DOC_EXPIRY_WATCHDOG.name) {
+        router.navigateTo(DriverScreen.PILOT_PROFILE)
+    }
+
+    // Cash and UPI settlement previously used the normal navigation-stack pop.
     BackHandler(
         enabled = currentRoute == DriverScreen.CASH_COLLECTION.name ||
             currentRoute == DriverScreen.UPI_SETTLEMENT.name
