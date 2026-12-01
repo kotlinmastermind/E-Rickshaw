@@ -251,10 +251,7 @@ jobs:
           emulator-boot-timeout: 1200
           disable-animations: true
           script: |
-            ./gradlew \
-              :apps:customer-android:connectedDevDebugAndroidTest \
-              :apps:driver-android:connectedDevDebugAndroidTest \
-              --no-daemon
+            ./gradlew :apps:customer-android:connectedDevDebugAndroidTest :apps:driver-android:connectedDevDebugAndroidTest --no-daemon
 
       - name: Verify Android ProGuard and FCM release config
         run: |
