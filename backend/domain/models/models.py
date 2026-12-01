@@ -356,6 +356,7 @@ class FareRule(Base):
             "city_code",
             unique=True,
             postgresql_where=text("is_active = TRUE"),
+            sqlite_where=text("is_active = 1"),
         ),
     )
 
