@@ -1,5 +1,7 @@
 package com.vaisentra.mobility.rider
 
+import android.content.res.Configuration
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -8,6 +10,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.width
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.junit4.createComposeRule
@@ -171,21 +174,26 @@ class CustomerBookingAndOtpUiTest {
     @Test
     fun compactCustomerProfile_keepsContactRowsHorizontalAndWithinBounds() {
         composeRule.setContent {
-            RiderGoTheme {
-                Box(modifier = Modifier.width(320.dp).height(720.dp)) {
-                    AccountSettingsHubScreen(onNavigate = {})
+            val compactConfiguration = Configuration(LocalConfiguration.current).apply {
+                screenWidthDp = 320
+                screenHeightDp = 720
+            }
+            CompositionLocalProvider(LocalConfiguration provides compactConfiguration) {
+                RiderGoTheme {
+                    Box(modifier = Modifier.width(320.dp).height(720.dp)) {
+                        AccountSettingsHubScreen(onNavigate = {})
+                    }
                 }
             }
         }
         composeRule.waitUntil(5000) {
             composeRule.onAllNodesWithText("Email Address").fetchSemanticsNodes().isNotEmpty()
         }
-        val rootBounds = composeRule.onRoot().getUnclippedBoundsInRoot()
         val labelBounds = composeRule.onNodeWithText("Email Address").getUnclippedBoundsInRoot()
         val valueBounds = composeRule.onNodeWithText("Not Linked").getUnclippedBoundsInRoot()
         assertTrue(valueBounds.left > labelBounds.left)
         assertTrue(labelBounds.top < valueBounds.bottom && valueBounds.top < labelBounds.bottom)
-        assertTrue(valueBounds.right <= rootBounds.right + 1.dp)
+        assertTrue(valueBounds.right <= 321.dp)
     }
 
     @Test

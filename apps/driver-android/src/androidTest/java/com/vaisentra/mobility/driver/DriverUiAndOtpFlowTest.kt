@@ -1,10 +1,13 @@
 package com.vaisentra.mobility.driver
 
+import android.content.res.Configuration
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.width
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -175,21 +178,26 @@ class DriverUiAndOtpFlowTest {
     @Test
     fun compactDriverProfile_keepsLongDetailRowsHorizontal() {
         composeRule.setContent {
-            DriverGoTheme {
-                Box(modifier = Modifier.width(320.dp).height(720.dp)) {
-                    PilotProfileScreen(onNavigate = {})
+            val compactConfiguration = Configuration(LocalConfiguration.current).apply {
+                screenWidthDp = 320
+                screenHeightDp = 720
+            }
+            CompositionLocalProvider(LocalConfiguration provides compactConfiguration) {
+                DriverGoTheme {
+                    Box(modifier = Modifier.width(320.dp).height(720.dp)) {
+                        PilotProfileScreen(onNavigate = {})
+                    }
                 }
             }
         }
         composeRule.waitUntil(5000) {
             composeRule.onAllNodesWithText("Commercial Driving License").fetchSemanticsNodes().isNotEmpty()
         }
-        val rootBounds = composeRule.onRoot().getUnclippedBoundsInRoot()
         val labelBounds = composeRule.onNodeWithText("Commercial Driving License").getUnclippedBoundsInRoot()
         val valueBounds = composeRule.onNodeWithText("Pending verification").getUnclippedBoundsInRoot()
         assertTrue(valueBounds.left > labelBounds.left)
         assertTrue(labelBounds.top < valueBounds.bottom && valueBounds.top < labelBounds.bottom)
-        assertTrue(valueBounds.right <= rootBounds.right + 1.dp)
+        assertTrue(valueBounds.right <= 321.dp)
     }
 
 
