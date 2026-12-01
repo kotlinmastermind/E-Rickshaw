@@ -65,6 +65,9 @@ fun PilotLoginScreen(onNavigate: (String) -> Unit) {
             if (isRequesting) return@DriverGoLoginScreen
 
             DriverRepository.pendingAuthPhone = fullPhone
+            // Persist the OTP stage before the request starts so process death cannot
+            // send the user back to phone entry while an SMS may already be in flight.
+            DriverRepository.pendingOtpPhone = fullPhone
             val activeCooldown = DriverRepository.getOtpCooldownRemainingSeconds(fullPhone)
             if (activeCooldown > 0) {
                 DriverDialogController.showToast("Verification code already sent. Wait ${activeCooldown}s to resend.")
@@ -646,9 +649,6 @@ fun PilotOtpScreen(onNavigate: (String) -> Unit) {
                     DriverDialogController.showToast(errorMsg)
                 }
             }
-        },
-        onChangeNumberClick = {
-            onNavigate("auth_login")
         },
         onResendClick = {
             if (secondsRemaining == 0 && targetPhone.isNotBlank()) {
