@@ -235,6 +235,22 @@ jobs:
             :apps:driver-android:lintDevDebug \
             --no-daemon
 
+      - name: Run Customer and Driver Compose UI instrumentation tests
+        uses: reactivecircus/android-emulator-runner@v2
+        env:
+          MAPBOX_DOWNLOADS_TOKEN: ${{ secrets.MAPBOX_DOWNLOADS_TOKEN }}
+          MAPBOX_PUBLIC_TOKEN: ${{ secrets.MAPBOX_PUBLIC_TOKEN }}
+        with:
+          api-level: 34
+          target: google_apis
+          arch: x86_64
+          disable-animations: true
+          script: |
+            ./gradlew \
+              :apps:customer-android:connectedDevDebugAndroidTest \
+              :apps:driver-android:connectedDevDebugAndroidTest \
+              --no-daemon
+
       - name: Verify Android ProGuard and FCM release config
         run: |
           test -f apps/customer-android/proguard-rules.pro
