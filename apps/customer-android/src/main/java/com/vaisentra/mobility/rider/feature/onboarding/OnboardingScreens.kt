@@ -224,8 +224,7 @@ fun PhoneAuthScreen(
 @Composable
 fun OtpVerifyScreen(
     phone: String,
-    onNavigate: (String) -> Unit,
-    onBack: (() -> Unit)? = null
+    onNavigate: (String) -> Unit
 ) {
     val effectivePhone = remember(phone) {
         phone.ifBlank { RiderRepository.pendingOtpPhone }
@@ -253,10 +252,10 @@ fun OtpVerifyScreen(
             .imePadding()
             .padding(24.dp)
     ) {
+        // OTP is a locked authentication stage; there is intentionally no Back control.
         NeoHeader(
             title = "Verification Code",
-            subtitle = "Enter 6-digit security code",
-            onBack = { onBack?.invoke() ?: onNavigate("auth_phone") }
+            subtitle = "Enter 6-digit security code"
         )
         Spacer(modifier = Modifier.height(30.dp))
 
