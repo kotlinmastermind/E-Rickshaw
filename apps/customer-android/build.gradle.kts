@@ -5,10 +5,18 @@ val localProps = Properties().apply {
     if (f.exists()) f.inputStream().use { load(it) }
 }
 val mapboxPublicToken: String = (
-    localProps.getProperty("MAPBOX_PUBLIC_TOKEN")
-        ?: System.getenv("MAPBOX_PUBLIC_TOKEN")
+    localProps.getProperty("MAPBOX_PUBLIC_TOKEN")?.trim()?.takeIf { it.isNotEmpty() }
+        ?: System.getenv("MAPBOX_PUBLIC_TOKEN")?.trim()?.takeIf { it.isNotEmpty() }
         ?: ""
-).trim()
+)
+if (mapboxPublicToken.startsWith("sk.", ignoreCase = true)) {
+    throw GradleException(
+        "SECURITY ERROR: Mapbox secret tokens (sk.) must never be embedded into the Android APK. Configure a public pk. token."
+    )
+}
+val escapedMapboxPublicToken: String = mapboxPublicToken
+    .replace("\\", "\\\\")
+    .replace("\"", "\\\"")
 
 plugins {
     alias(libs.plugins.android.application)
@@ -27,6 +35,7 @@ android {
         versionCode = 1
         versionName = "1.0.0"
         resValue("string", "mapbox_access_token", mapboxPublicToken)
+        buildConfigField("String", "MAPBOX_PUBLIC_TOKEN", "\"$escapedMapboxPublicToken\"")
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {

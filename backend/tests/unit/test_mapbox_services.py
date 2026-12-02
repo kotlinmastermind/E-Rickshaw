@@ -785,3 +785,26 @@ async def test_map_search_cache_isolated_between_search_box_sessions(monkeypatch
     assert mock_mapbox.search_box_suggest.await_args_list[0].kwargs["session_token"] == "session-token-a"
     assert mock_mapbox.search_box_suggest.await_args_list[1].kwargs["session_token"] == "session-token-b"
     assert len(cache) == 2
+
+
+@pytest.mark.asyncio
+async def test_location_config_never_exposes_sk_secret_and_reports_valid_pk(monkeypatch):
+    from backend.core.config import settings
+
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as client:
+        monkeypatch.setattr(settings, "MAPBOX_PUBLIC_TOKEN", "  pk.eyJ1IjoidmFpc2VudHJhIiwiYSI6InRlc3RwdWJsaWMifQ==  ")
+        ok_res = await client.get("/api/v1/location/config")
+        assert ok_res.status_code == 200
+        body_ok = ok_res.json()
+        assert body_ok["mapbox_public_token"].startswith("pk.")
+        assert body_ok["token_valid_prefix"] is True
+        assert body_ok["has_secret_token_misconfiguration"] is False
+
+        monkeypatch.setattr(settings, "MAPBOX_PUBLIC_TOKEN", "sk.eyJ1IjoidmFpc2VudHJhIiwiYSI6InNlY3JldGxlYWtwcmV2ZW50In0=")
+        sk_res = await client.get("/api/v1/location/config")
+        assert sk_res.status_code == 200
+        body_sk = sk_res.json()
+        assert body_sk["mapbox_public_token"] == ""
+        assert body_sk["token_valid_prefix"] is False
+        assert body_sk["has_secret_token_misconfiguration"] is True

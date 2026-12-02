@@ -310,6 +310,20 @@ fun RiderAppNavigation() {
                 composable("map_home") {
                     MapHomeScreen { navigateTo(it) }
                 }
+                composable("pickup_picker") {
+                    PickupSelectionScreen(
+                        initialMode = "SEARCH",
+                        onBack = { navigateBack() },
+                        onNavigate = { navigateTo(it) }
+                    )
+                }
+                composable("pickup_map_picker") {
+                    PickupSelectionScreen(
+                        initialMode = "MAP",
+                        onBack = { navigateBack() },
+                        onNavigate = { navigateTo(it) }
+                    )
+                }
                 composable("destination_search") {
                     DestinationSearchScreen { navigateTo(it) }
                 }

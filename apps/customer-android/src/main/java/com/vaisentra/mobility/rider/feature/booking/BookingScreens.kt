@@ -55,6 +55,8 @@ import com.vaisentra.mobility.rider.data.MapRoutePreviewRequest
 import com.vaisentra.mobility.rider.data.MapSearchResult
 import com.vaisentra.mobility.rider.data.NativeLocationEvaluator
 import com.vaisentra.mobility.rider.data.NetworkClient
+import com.vaisentra.mobility.rider.data.PickupSource
+import com.vaisentra.mobility.rider.data.RiderLocationSample
 import com.vaisentra.mobility.rider.data.RiderRepository
 import com.vaisentra.mobility.rider.data.RoutePointDto
 import com.vaisentra.mobility.rider.theme.*
@@ -269,6 +271,127 @@ private fun paymentMethodDisplayLabel(code: String): String = when (code.trim().
     else -> "💳 $code"
 }
 
+private fun Location.toRiderLocationSample(fallbackProvider: String): RiderLocationSample {
+    val mockFix = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) isMock else {
+        @Suppress("DEPRECATION")
+        isFromMockProvider
+    }
+    return RiderLocationSample(
+        latitude = latitude,
+        longitude = longitude,
+        provider = provider ?: fallbackProvider,
+        accuracyMeters = if (hasAccuracy()) accuracy else 25f,
+        timestampMs = if (time > 0L) time else System.currentTimeMillis(),
+        isMock = mockFix
+    )
+}
+
+private enum class GpsFixRequestOutcome {
+    PERMISSION_MISSING,
+    PROVIDER_UNAVAILABLE,
+    REQUESTED
+}
+
+private fun requestSingleDeviceGpsSample(
+    context: Context,
+    activeCancelSignal: MutableState<CancellationSignal?>,
+    onPermissionMissing: () -> Unit,
+    onProvidersUnavailable: () -> Unit,
+    onSampleResolved: (RiderLocationSample) -> Unit
+): GpsFixRequestOutcome {
+    val hasFine = ContextCompat.checkSelfPermission(
+        context, Manifest.permission.ACCESS_FINE_LOCATION
+    ) == PackageManager.PERMISSION_GRANTED
+    val hasCoarse = ContextCompat.checkSelfPermission(
+        context, Manifest.permission.ACCESS_COARSE_LOCATION
+    ) == PackageManager.PERMISSION_GRANTED
+
+    if (!hasFine && !hasCoarse) {
+        onPermissionMissing()
+        return GpsFixRequestOutcome.PERMISSION_MISSING
+    }
+
+    val lm = context.getSystemService(Context.LOCATION_SERVICE) as? LocationManager
+    if (lm == null) {
+        onProvidersUnavailable()
+        return GpsFixRequestOutcome.PROVIDER_UNAVAILABLE
+    }
+
+    val enabledProviders = listOf(
+        LocationManager.GPS_PROVIDER,
+        LocationManager.NETWORK_PROVIDER,
+        LocationManager.PASSIVE_PROVIDER
+    ).filter { p ->
+        try {
+            lm.allProviders.contains(p) && lm.isProviderEnabled(p)
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    if (enabledProviders.isEmpty()) {
+        onProvidersUnavailable()
+        return GpsFixRequestOutcome.PROVIDER_UNAVAILABLE
+    }
+
+    var lastAccepted = RiderRepository.liveDeviceLocation.value
+    try {
+        val cachedCandidates = enabledProviders.mapNotNull { prov ->
+            try {
+                lm.getLastKnownLocation(prov)?.toRiderLocationSample(prov)
+            } catch (_: SecurityException) {
+                null
+            }
+        }
+        val bestLast = NativeLocationEvaluator.selectBestLastKnown(cachedCandidates)
+        if (bestLast != null) {
+            lastAccepted = bestLast
+            onSampleResolved(bestLast)
+        }
+
+        val provider = when {
+            enabledProviders.contains(LocationManager.GPS_PROVIDER) -> LocationManager.GPS_PROVIDER
+            enabledProviders.contains(LocationManager.NETWORK_PROVIDER) -> LocationManager.NETWORK_PROVIDER
+            else -> enabledProviders.first()
+        }
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            activeCancelSignal.value?.cancel()
+            val signal = CancellationSignal()
+            activeCancelSignal.value = signal
+            lm.getCurrentLocation(
+                provider,
+                signal,
+                ContextCompat.getMainExecutor(context)
+            ) { freshLoc ->
+                if (freshLoc != null) {
+                    val candidate = freshLoc.toRiderLocationSample(provider)
+                    val selected = NativeLocationEvaluator.selectBestLocation(lastAccepted, candidate) ?: candidate
+                    onSampleResolved(selected)
+                }
+            }
+        } else {
+            @Suppress("DEPRECATION")
+            lm.requestSingleUpdate(provider, { freshLoc ->
+                val candidate = freshLoc.toRiderLocationSample(provider)
+                val selected = NativeLocationEvaluator.selectBestLocation(lastAccepted, candidate) ?: candidate
+                onSampleResolved(selected)
+            }, android.os.Looper.getMainLooper())
+        }
+    } catch (_: Exception) {
+        onProvidersUnavailable()
+        return GpsFixRequestOutcome.PROVIDER_UNAVAILABLE
+    }
+    return GpsFixRequestOutcome.REQUESTED
+}
+
+private fun pickupSourceBadgeLabel(source: PickupSource): String = when (source) {
+    PickupSource.CURRENT_LOCATION -> "GPS"
+    PickupSource.MAP_PIN -> "MAP PIN"
+    PickupSource.SEARCH_RESULT -> "SEARCHED"
+    PickupSource.UNSET -> "NOT SET"
+}
+
 // =============================================================================
 // SCREEN 7: RAPIDO MAP HOME WITH MAPBOX GL BACKDROP
 // =============================================================================
@@ -283,14 +406,12 @@ fun MapHomeScreen(onNavigate: (String) -> Unit) {
     val nearbyVehicles by RiderRepository.nearbyVehicles.collectAsState()
     val pickupServiceability by RiderRepository.pickupServiceability.collectAsState()
     val bookingDraft by RiderRepository.bookingDraft.collectAsState()
+    val liveDeviceLocation by RiderRepository.liveDeviceLocation.collectAsState()
+    val pickupStatusMessage by RiderRepository.pickupStatusMessage.collectAsState()
     val wallet by RiderRepository.wallet.collectAsState()
 
-    var currentLat by remember { mutableDoubleStateOf(bookingDraft.pickupLat) }
-    var currentLng by remember { mutableDoubleStateOf(bookingDraft.pickupLng) }
-    var lastAcceptedSample by remember { mutableStateOf<com.vaisentra.mobility.rider.data.RiderLocationSample?>(null) }
     val activeCancelSignal = remember { mutableStateOf<CancellationSignal?>(null) }
-
-    var fetchDeviceGpsAndSyncRef by remember { mutableStateOf<((Boolean) -> Unit)?>(null) }
+    var pendingForceCurrentPickup by remember { mutableStateOf(false) }
 
     val notifPermissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -298,10 +419,53 @@ fun MapHomeScreen(onNavigate: (String) -> Unit) {
         com.vaisentra.mobility.rider.fcm.RiderFcmManager.syncTokenIfAuthenticated(context)
     }
 
+    val fetchDeviceGpsAndSync: (Boolean, Boolean) -> Unit = remember(context) {
+        { forceUseAsPickup: Boolean, showToast: Boolean ->
+            val outcome = requestSingleDeviceGpsSample(
+                context = context,
+                activeCancelSignal = activeCancelSignal,
+                onPermissionMissing = {
+                    RiderRepository.onLocationPermissionDenied()
+                    if (showToast) {
+                        DialogController.showToast("Location permission denied. Search pickup or choose on map.")
+                    }
+                },
+                onProvidersUnavailable = {
+                    RiderRepository.onGpsUnavailable()
+                    if (showToast) {
+                        DialogController.showToast("Please turn ON device GPS, or search/pick pickup on map.")
+                    }
+                },
+                onSampleResolved = { sample ->
+                    scope.launch {
+                        RiderRepository.syncLiveLocationAndVehicles(
+                            lat = sample.latitude,
+                            lng = sample.longitude,
+                            forceUseAsPickup = forceUseAsPickup
+                        )
+                        if (showToast) {
+                            DialogController.showToast("Using current GPS location for pickup.")
+                        }
+                    }
+                }
+            )
+            if (showToast && outcome == GpsFixRequestOutcome.REQUESTED) {
+                DialogController.showToast("Fetching live GPS location...")
+            }
+        }
+    }
+
     val permissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
-    ) {
-        fetchDeviceGpsAndSyncRef?.invoke(false)
+    ) { grants ->
+        val granted = grants[Manifest.permission.ACCESS_FINE_LOCATION] == true ||
+            grants[Manifest.permission.ACCESS_COARSE_LOCATION] == true
+        if (granted) {
+            fetchDeviceGpsAndSync(pendingForceCurrentPickup, pendingForceCurrentPickup)
+        } else {
+            RiderRepository.onLocationPermissionDenied()
+        }
+        pendingForceCurrentPickup = false
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
             ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
         ) {
@@ -311,22 +475,7 @@ fun MapHomeScreen(onNavigate: (String) -> Unit) {
         }
     }
 
-    fun Location.toRiderSample(fallbackProvider: String): com.vaisentra.mobility.rider.data.RiderLocationSample {
-        val mockFix = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) isMock else {
-            @Suppress("DEPRECATION")
-            isFromMockProvider
-        }
-        return com.vaisentra.mobility.rider.data.RiderLocationSample(
-            latitude = latitude,
-            longitude = longitude,
-            provider = provider ?: fallbackProvider,
-            accuracyMeters = if (hasAccuracy()) accuracy else 25f,
-            timestampMs = if (time > 0L) time else System.currentTimeMillis(),
-            isMock = mockFix
-        )
-    }
-
-    fun fetchDeviceGpsAndSync(showToast: Boolean = false) {
+    fun requestCurrentLocationWithPermission(forceUseAsPickup: Boolean, showToast: Boolean) {
         val hasFine = ContextCompat.checkSelfPermission(
             context, Manifest.permission.ACCESS_FINE_LOCATION
         ) == PackageManager.PERMISSION_GRANTED
@@ -334,10 +483,11 @@ fun MapHomeScreen(onNavigate: (String) -> Unit) {
             context, Manifest.permission.ACCESS_COARSE_LOCATION
         ) == PackageManager.PERMISSION_GRANTED
 
-        if (!hasFine && !hasCoarse) {
-            if (!NativeLocationEvaluator.isValidCoordinate(currentLat, currentLng)) {
-                RiderRepository.updatePickupLocation(0.0, 0.0, "Allow Location permission for GPS pickup")
-            }
+        if (hasFine || hasCoarse) {
+            fetchDeviceGpsAndSync(forceUseAsPickup, showToast)
+        } else {
+            pendingForceCurrentPickup = forceUseAsPickup
+            RiderRepository.onLocationPermissionDenied()
             try {
                 permissionLauncher.launch(
                     arrayOf(
@@ -346,116 +496,6 @@ fun MapHomeScreen(onNavigate: (String) -> Unit) {
                     )
                 )
             } catch (_: Exception) {
-            }
-            return
-        }
-
-        val lm = context.getSystemService(Context.LOCATION_SERVICE) as? LocationManager
-        if (lm == null) {
-            if (!NativeLocationEvaluator.isValidCoordinate(currentLat, currentLng)) {
-                RiderRepository.updatePickupLocation(0.0, 0.0, "Location service unavailable")
-            }
-            if (showToast) DialogController.showToast("Location service unavailable")
-            return
-        }
-
-        val enabledProviders = listOf(
-            LocationManager.GPS_PROVIDER,
-            LocationManager.NETWORK_PROVIDER,
-            LocationManager.PASSIVE_PROVIDER
-        ).filter { p ->
-            try {
-                lm.allProviders.contains(p) && lm.isProviderEnabled(p)
-            } catch (_: Exception) {
-                false
-            }
-        }
-
-        if (enabledProviders.isEmpty()) {
-            if (!NativeLocationEvaluator.isValidCoordinate(currentLat, currentLng)) {
-                RiderRepository.updatePickupLocation(0.0, 0.0, "Turn ON GPS Location & tap recenter")
-            }
-            if (showToast) {
-                DialogController.showToast("Please turn ON device Location (GPS)")
-            }
-            return
-        }
-
-        if (showToast) {
-            DialogController.showToast("Fetching live GPS location...")
-        }
-
-        try {
-            val cachedCandidates = enabledProviders.mapNotNull { prov ->
-                try {
-                    lm.getLastKnownLocation(prov)?.toRiderSample(prov)
-                } catch (_: SecurityException) {
-                    null
-                }
-            }
-            val bestLast = NativeLocationEvaluator.selectBestLastKnown(cachedCandidates)
-
-            if (bestLast != null) {
-                lastAcceptedSample = bestLast
-                currentLat = bestLast.latitude
-                currentLng = bestLast.longitude
-                scope.launch {
-                    RiderRepository.syncLiveLocationAndVehicles(currentLat, currentLng)
-                }
-            }
-
-            val provider = when {
-                enabledProviders.contains(LocationManager.GPS_PROVIDER) -> LocationManager.GPS_PROVIDER
-                enabledProviders.contains(LocationManager.NETWORK_PROVIDER) -> LocationManager.NETWORK_PROVIDER
-                else -> enabledProviders.first()
-            }
-
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                activeCancelSignal.value?.cancel()
-                val signal = CancellationSignal()
-                activeCancelSignal.value = signal
-                lm.getCurrentLocation(
-                    provider,
-                    signal,
-                    ContextCompat.getMainExecutor(context)
-                ) { freshLoc ->
-                    if (freshLoc != null) {
-                        val candidate = freshLoc.toRiderSample(provider)
-                        val selected = NativeLocationEvaluator.selectBestLocation(
-                            lastAcceptedSample, candidate
-                        ) ?: candidate
-                        lastAcceptedSample = selected
-                        currentLat = selected.latitude
-                        currentLng = selected.longitude
-                        scope.launch {
-                            RiderRepository.syncLiveLocationAndVehicles(currentLat, currentLng)
-                            if (showToast) {
-                                DialogController.showToast("Live location updated!")
-                            }
-                        }
-                    }
-                }
-            } else {
-                @Suppress("DEPRECATION")
-                lm.requestSingleUpdate(provider, { freshLoc ->
-                    val candidate = freshLoc.toRiderSample(provider)
-                    val selected = NativeLocationEvaluator.selectBestLocation(
-                        lastAcceptedSample, candidate
-                    ) ?: candidate
-                    lastAcceptedSample = selected
-                    currentLat = selected.latitude
-                    currentLng = selected.longitude
-                    scope.launch {
-                        RiderRepository.syncLiveLocationAndVehicles(currentLat, currentLng)
-                        if (showToast) {
-                            DialogController.showToast("Live location updated!")
-                        }
-                    }
-                }, android.os.Looper.getMainLooper())
-            }
-        } catch (e: Exception) {
-            if (showToast) {
-                DialogController.showToast("GPS Error: ${e.message}")
             }
         }
     }
@@ -468,7 +508,6 @@ fun MapHomeScreen(onNavigate: (String) -> Unit) {
     }
 
     LaunchedEffect(Unit) {
-        fetchDeviceGpsAndSyncRef = { fetchDeviceGpsAndSync(it) }
         launch(Dispatchers.IO) {
             launch { RiderRepository.fetchVehicleCategories() }
             launch { RiderRepository.fetchFareRules() }
@@ -477,42 +516,44 @@ fun MapHomeScreen(onNavigate: (String) -> Unit) {
         }
         com.vaisentra.mobility.rider.fcm.RiderFcmManager.syncTokenIfAuthenticated(context)
 
-        val hasFine = ContextCompat.checkSelfPermission(
-            context, Manifest.permission.ACCESS_FINE_LOCATION
-        ) == PackageManager.PERMISSION_GRANTED
-        val hasCoarse = ContextCompat.checkSelfPermission(
-            context, Manifest.permission.ACCESS_COARSE_LOCATION
-        ) == PackageManager.PERMISSION_GRANTED
-
-        if (hasFine || hasCoarse) {
-            fetchDeviceGpsAndSync(showToast = false)
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-                ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
-            ) {
-                try {
-                    notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-                } catch (_: Exception) { }
-            }
+        // Only auto-suggest GPS when user has NOT already selected a manual pickup (MAP_PIN / SEARCH_RESULT)
+        if (!bookingDraft.isPickupManuallyLocked) {
+            requestCurrentLocationWithPermission(forceUseAsPickup = false, showToast = false)
         } else {
-            try {
-                permissionLauncher.launch(
-                    arrayOf(
-                        Manifest.permission.ACCESS_FINE_LOCATION,
-                        Manifest.permission.ACCESS_COARSE_LOCATION
-                    )
-                )
-            } catch (_: Exception) {
+            RiderRepository.refreshPickupAvailability(bookingDraft.pickupLat, bookingDraft.pickupLng)
+        }
+    }
+
+    LaunchedEffect(
+        bookingDraft.pickupLat,
+        bookingDraft.pickupLng,
+        bookingDraft.pickupSource
+    ) {
+        while (true) {
+            delay(10_000L)
+            val currentDraft = RiderRepository.bookingDraft.value
+            if (currentDraft.hasValidPickup) {
+                RiderRepository.refreshPickupAvailability(currentDraft.pickupLat, currentDraft.pickupLng)
+            } else {
+                val gps = RiderRepository.liveDeviceLocation.value
+                if (gps != null && NativeLocationEvaluator.isValidCoordinate(gps.latitude, gps.longitude)) {
+                    RiderRepository.syncLiveLocationAndVehicles(gps.latitude, gps.longitude, forceUseAsPickup = false)
+                }
             }
         }
     }
 
-    LaunchedEffect(Unit) {
-        while (true) {
-            delay(10_000L)
-            if (NativeLocationEvaluator.isValidCoordinate(currentLat, currentLng)) {
-                RiderRepository.syncLiveLocationAndVehicles(currentLat, currentLng)
-            }
-        }
+    val mapDisplayLat = when {
+        NativeLocationEvaluator.isValidCoordinate(bookingDraft.pickupLat, bookingDraft.pickupLng) -> bookingDraft.pickupLat
+        liveDeviceLocation != null && NativeLocationEvaluator.isValidCoordinate(liveDeviceLocation!!.latitude, liveDeviceLocation!!.longitude) ->
+            liveDeviceLocation!!.latitude
+        else -> 0.0
+    }
+    val mapDisplayLng = when {
+        NativeLocationEvaluator.isValidCoordinate(bookingDraft.pickupLat, bookingDraft.pickupLng) -> bookingDraft.pickupLng
+        liveDeviceLocation != null && NativeLocationEvaluator.isValidCoordinate(liveDeviceLocation!!.latitude, liveDeviceLocation!!.longitude) ->
+            liveDeviceLocation!!.longitude
+        else -> 0.0
     }
 
     Box(
@@ -520,20 +561,20 @@ fun MapHomeScreen(onNavigate: (String) -> Unit) {
             .fillMaxSize()
             .background(CanvasBlack)
     ) {
-        // 1. Live Mapbox Map with Real GPS & Backend Nearby Drivers
+        // 1. Live Mapbox Map centered on selected pickup (or GPS suggestion) & nearby pilots
         MapboxLiveView(
             modifier = Modifier.fillMaxSize(),
-            pickupLat = currentLat,
-            pickupLng = currentLng,
+            pickupLat = mapDisplayLat,
+            pickupLng = mapDisplayLng,
             showRoute = false,
-            pickupLabel = bookingDraft.pickupAddress,
+            pickupLabel = bookingDraft.pickupAddress.ifBlank { "Select Pickup" },
             nearbyVehicles = nearbyVehicles,
             onRecenterClicked = {
-                fetchDeviceGpsAndSync(showToast = true)
+                requestCurrentLocationWithPermission(forceUseAsPickup = true, showToast = true)
             }
         )
 
-        // 2. Top Floating Pill Bar (Branding, Live SOS, Live Wallet Balance)
+        // 2. Top Floating Pill Bar, Pickup Controls & Destination Search
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -609,9 +650,98 @@ fun MapHomeScreen(onNavigate: (String) -> Unit) {
                 }
             }
 
-            Spacer(modifier = Modifier.height(12.dp))
+            Spacer(modifier = Modifier.height(10.dp))
 
-            // 3. Live Pickup & Destination Search Bar
+            // 2B. Dedicated User-Controlled Pickup Card (distinct from Destination)
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(18.dp))
+                    .background(SurfaceElevated.copy(alpha = 0.95f))
+                    .border(
+                        1.dp,
+                        if (bookingDraft.hasValidPickup) EmeraldGreen.copy(alpha = 0.5f) else AmberGold.copy(alpha = 0.6f),
+                        RoundedCornerShape(18.dp)
+                    )
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(10.dp)
+                            .clip(CircleShape)
+                            .background(if (bookingDraft.hasValidPickup) EmeraldGreen else AmberGold)
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        val pickupSummaryText = when {
+                            bookingDraft.hasValidPickup -> bookingDraft.pickupAddress
+                            !pickupStatusMessage.isNullOrBlank() -> pickupStatusMessage!!
+                            else -> "Select pickup location"
+                        }
+                        Text(
+                            text = "Pickup: $pickupSummaryText",
+                            color = TextWhite,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        val nearbyText = when {
+                            !bookingDraft.hasValidPickup -> "Choose on map, search, or use GPS"
+                            pickupServiceability?.serviceable == false -> "Service not active at selected pickup"
+                            pickupServiceability?.serviceable == true && nearbyVehicles.isNotEmpty() ->
+                                "${nearbyVehicles.size} eligible EV Pilots nearby"
+                            pickupServiceability?.serviceable == true -> "Locality active • checking nearby pilots"
+                            else -> "Checking pickup serviceability..."
+                        }
+                        Text(
+                            text = nearbyText,
+                            color = when {
+                                pickupServiceability?.serviceable == false -> CrimsonRed
+                                pickupServiceability?.serviceable == true && nearbyVehicles.isNotEmpty() -> ElectricCyan
+                                else -> TextMuted
+                            },
+                            fontSize = 11.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    NeoBadge(
+                        text = pickupSourceBadgeLabel(bookingDraft.pickupSource),
+                        backgroundColor = if (bookingDraft.hasValidPickup) EmeraldGlow else SurfaceDark,
+                        textColor = if (bookingDraft.hasValidPickup) EmeraldGreen else AmberGold
+                    )
+                }
+
+                LazyRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    item {
+                        PickupActionChip(label = "Change Pickup") { onNavigate("pickup_picker") }
+                    }
+                    item {
+                        PickupActionChip(label = "Choose on Map") { onNavigate("pickup_map_picker") }
+                    }
+                    item {
+                        PickupActionChip(label = "Search Pickup") { onNavigate("pickup_picker") }
+                    }
+                    item {
+                        PickupActionChip(label = "Use Current Location", accent = true) {
+                            requestCurrentLocationWithPermission(forceUseAsPickup = true, showToast = true)
+                        }
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(10.dp))
+
+            // 3. Destination Search Bar (strictly distinct from Pickup)
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -644,19 +774,13 @@ fun MapHomeScreen(onNavigate: (String) -> Unit) {
                             overflow = TextOverflow.Ellipsis
                         )
                         Spacer(modifier = Modifier.height(2.dp))
-                        val nearbyText = when {
-                            pickupServiceability?.serviceable == false -> "Service not active in this locality"
-                            pickupServiceability?.serviceable == true && nearbyVehicles.isNotEmpty() -> "${nearbyVehicles.size} eligible EV Pilots nearby"
-                            pickupServiceability?.serviceable == true -> "Locality active • no nearby pilot currently visible"
-                            else -> "Checking locality availability..."
-                        }
                         Text(
-                            text = "Pickup: ${bookingDraft.pickupAddress} • $nearbyText",
-                            color = when {
-                                pickupServiceability?.serviceable == false -> CrimsonRed
-                                pickupServiceability?.serviceable == true && nearbyVehicles.isNotEmpty() -> ElectricCyan
-                                else -> TextMuted
+                            text = if (bookingDraft.destinationAddress.isNotBlank()) {
+                                "Drop: ${bookingDraft.destinationAddress}"
+                            } else {
+                                "Enter drop destination, landmark or village"
                             },
+                            color = ElectricCyan,
                             fontSize = 11.sp,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
@@ -782,6 +906,573 @@ fun MapHomeScreen(onNavigate: (String) -> Unit) {
     }
 }
 
+@Composable
+private fun PickupActionChip(
+    label: String,
+    accent: Boolean = false,
+    onClick: () -> Unit
+) {
+    Box(
+        modifier = Modifier
+            .clip(RoundedCornerShape(14.dp))
+            .background(if (accent) SapphirePrimary.copy(alpha = 0.25f) else SurfaceCard)
+            .border(1.dp, if (accent) ElectricCyan.copy(alpha = 0.7f) else BorderSubtle, RoundedCornerShape(14.dp))
+            .clickable { onClick() }
+            .padding(horizontal = 10.dp, vertical = 6.dp)
+    ) {
+        Text(
+            text = label,
+            color = if (accent) ElectricCyan else TextWhite,
+            fontSize = 11.sp,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1,
+            softWrap = false
+        )
+    }
+}
+
+// =============================================================================
+// SCREEN 7B: USER-CONTROLLED PICKUP LOCATION PICKER (CURRENT GPS / MAP PIN / SEARCH)
+// =============================================================================
+@Composable
+fun PickupSelectionScreen(
+    initialMode: String = "SEARCH",
+    onBack: () -> Unit,
+    onNavigate: (String) -> Unit
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val bookingDraft by RiderRepository.bookingDraft.collectAsState()
+    val liveDeviceLocation by RiderRepository.liveDeviceLocation.collectAsState()
+    val pickupStatusMessage by RiderRepository.pickupStatusMessage.collectAsState()
+
+    var activeMode by remember(initialMode) { mutableStateOf(initialMode.uppercase(Locale.US)) }
+    var searchQuery by remember { mutableStateOf("") }
+    var selectedPlaceType by remember { mutableStateOf("ALL") }
+    var sessionToken by remember { mutableStateOf(UUID.randomUUID().toString()) }
+    var searchResults by remember { mutableStateOf<List<MapSearchResult>>(emptyList()) }
+    var isSearching by remember { mutableStateOf(false) }
+    var isResolving by remember { mutableStateOf(false) }
+    var isConfirming by remember { mutableStateOf(false) }
+
+    val startLat = when {
+        NativeLocationEvaluator.isValidCoordinate(bookingDraft.pickupLat, bookingDraft.pickupLng) -> bookingDraft.pickupLat
+        liveDeviceLocation != null && NativeLocationEvaluator.isValidCoordinate(liveDeviceLocation!!.latitude, liveDeviceLocation!!.longitude) ->
+            liveDeviceLocation!!.latitude
+        else -> 0.0
+    }
+    val startLng = when {
+        NativeLocationEvaluator.isValidCoordinate(bookingDraft.pickupLat, bookingDraft.pickupLng) -> bookingDraft.pickupLng
+        liveDeviceLocation != null && NativeLocationEvaluator.isValidCoordinate(liveDeviceLocation!!.latitude, liveDeviceLocation!!.longitude) ->
+            liveDeviceLocation!!.longitude
+        else -> 0.0
+    }
+
+    var candidateLat by remember { mutableDoubleStateOf(startLat) }
+    var candidateLng by remember { mutableDoubleStateOf(startLng) }
+    var candidateAddress by remember {
+        mutableStateOf(
+            if (bookingDraft.hasValidPickup) bookingDraft.pickupAddress else ""
+        )
+    }
+    var candidateSource by remember {
+        mutableStateOf(
+            if (activeMode == "MAP") PickupSource.MAP_PIN else PickupSource.SEARCH_RESULT
+        )
+    }
+    var isReverseGeocoding by remember { mutableStateOf(false) }
+    var reverseGeocodeError by remember { mutableStateOf<String?>(null) }
+
+    var focusLat by remember { mutableStateOf<Double?>(null) }
+    var focusLng by remember { mutableStateOf<Double?>(null) }
+    var focusTrigger by remember { mutableIntStateOf(0) }
+
+    val activeCancelSignal = remember { mutableStateOf<CancellationSignal?>(null) }
+
+    fun resolveCenterAddress(lat: Double, lng: Double, source: PickupSource = PickupSource.MAP_PIN) {
+        if (!NativeLocationEvaluator.isValidCoordinate(lat, lng)) return
+        candidateLat = lat
+        candidateLng = lng
+        candidateSource = source
+        isReverseGeocoding = true
+        reverseGeocodeError = null
+        scope.launch {
+            val res = withContext(Dispatchers.IO) {
+                RiderRepository.reverseGeocodeCoordinates(lat, lng)
+            }
+            if (candidateLat == lat && candidateLng == lng) {
+                isReverseGeocoding = false
+                res.onSuccess { addr ->
+                    candidateAddress = addr
+                    reverseGeocodeError = null
+                }.onFailure { err ->
+                    candidateAddress = String.format(Locale.US, "Selected Location (%.4f, %.4f)", lat, lng)
+                    reverseGeocodeError = err.message ?: "Address lookup unavailable; exact coordinates preserved."
+                }
+            }
+        }
+    }
+
+    val fetchCurrentLocationIntoPicker: () -> Unit = remember(context) {
+        {
+            val outcome = requestSingleDeviceGpsSample(
+                context = context,
+                activeCancelSignal = activeCancelSignal,
+                onPermissionMissing = {
+                    RiderRepository.onLocationPermissionDenied()
+                    DialogController.showToast("Location permission denied. Choose on map or search pickup.")
+                },
+                onProvidersUnavailable = {
+                    RiderRepository.onGpsUnavailable()
+                    DialogController.showToast("GPS unavailable. Turn ON location, or search/pick on map.")
+                },
+                onSampleResolved = { sample ->
+                    focusLat = sample.latitude
+                    focusLng = sample.longitude
+                    focusTrigger++
+                    resolveCenterAddress(sample.latitude, sample.longitude, PickupSource.CURRENT_LOCATION)
+                    activeMode = "MAP"
+                }
+            )
+            if (outcome == GpsFixRequestOutcome.REQUESTED) {
+                DialogController.showToast("Fetching current GPS location...")
+            }
+        }
+    }
+
+    val permissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) { grants ->
+        val granted = grants[Manifest.permission.ACCESS_FINE_LOCATION] == true ||
+            grants[Manifest.permission.ACCESS_COARSE_LOCATION] == true
+        if (granted) {
+            fetchCurrentLocationIntoPicker()
+        } else {
+            RiderRepository.onLocationPermissionDenied()
+            DialogController.showToast("Location permission denied. Search pickup or pan map pin.")
+        }
+    }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            activeCancelSignal.value?.cancel()
+            activeCancelSignal.value = null
+        }
+    }
+
+    LaunchedEffect(searchQuery, selectedPlaceType, activeMode) {
+        if (activeMode != "SEARCH") return@LaunchedEffect
+        val trimmed = searchQuery.trim()
+        if (trimmed.length >= 2) {
+            isSearching = true
+            delay(280L)
+            val proxLat = candidateLat.takeIf { NativeLocationEvaluator.isValidCoordinate(it, candidateLng) }
+            val proxLng = candidateLng.takeIf { proxLat != null }
+            searchResults = withContext(Dispatchers.IO) {
+                RiderRepository.suggestPlaces(
+                    query = trimmed,
+                    sessionToken = sessionToken,
+                    proximityLat = proxLat,
+                    proximityLng = proxLng,
+                    placeType = selectedPlaceType.takeIf { it != "ALL" }
+                )
+            }
+            isSearching = false
+        } else {
+            searchResults = emptyList()
+            isSearching = false
+        }
+    }
+
+    fun selectSearchPlaceForConfirmation(place: MapSearchResult) {
+        if (isResolving) return
+        scope.launch {
+            val resolved = if (place.requiresRetrieve || !place.hasValidCoordinates) {
+                if (place.mapboxId.isBlank()) {
+                    DialogController.showToast("Coordinates unavailable for this search result.")
+                    return@launch
+                }
+                isResolving = true
+                val fetched = withContext(Dispatchers.IO) {
+                    RiderRepository.retrievePlaceDetails(place.mapboxId, sessionToken)
+                }
+                isResolving = false
+                if (fetched == null || !fetched.hasValidCoordinates) {
+                    DialogController.showToast("Could not resolve coordinates for selected place.")
+                    return@launch
+                }
+                fetched
+            } else {
+                place
+            }
+            candidateLat = resolved.latitude
+            candidateLng = resolved.longitude
+            candidateAddress = resolved.fullAddress.ifBlank { resolved.name }
+            candidateSource = PickupSource.SEARCH_RESULT
+            reverseGeocodeError = null
+            focusLat = resolved.latitude
+            focusLng = resolved.longitude
+            focusTrigger++
+            sessionToken = UUID.randomUUID().toString()
+            activeMode = "MAP"
+        }
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(CanvasBlack)
+            .imePadding()
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(SurfaceElevated)
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            NeoHeader(
+                title = "Select Pickup Location",
+                subtitle = "GPS, Map Pin, or Search any village, road or landmark",
+                onBack = onBack
+            )
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                val tabs = listOf(
+                    "SEARCH" to "Search Pickup",
+                    "MAP" to "Choose on Map"
+                )
+                tabs.forEach { (modeKey, label) ->
+                    val selected = activeMode == modeKey
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(if (selected) SapphirePrimary else SurfaceCard)
+                            .border(1.dp, if (selected) BorderFocus else BorderSubtle, RoundedCornerShape(12.dp))
+                            .clickable { activeMode = modeKey }
+                            .padding(vertical = 10.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = label,
+                            color = if (selected) TextWhite else TextMuted,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
+                }
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(EmeraldGlow)
+                        .border(1.dp, EmeraldGreen.copy(alpha = 0.6f), RoundedCornerShape(12.dp))
+                        .clickable {
+                            val hasFine = ContextCompat.checkSelfPermission(
+                                context, Manifest.permission.ACCESS_FINE_LOCATION
+                            ) == PackageManager.PERMISSION_GRANTED
+                            val hasCoarse = ContextCompat.checkSelfPermission(
+                                context, Manifest.permission.ACCESS_COARSE_LOCATION
+                            ) == PackageManager.PERMISSION_GRANTED
+                            if (hasFine || hasCoarse) {
+                                fetchCurrentLocationIntoPicker()
+                            } else {
+                                RiderRepository.onLocationPermissionDenied()
+                                try {
+                                    permissionLauncher.launch(
+                                        arrayOf(
+                                            Manifest.permission.ACCESS_FINE_LOCATION,
+                                            Manifest.permission.ACCESS_COARSE_LOCATION
+                                        )
+                                    )
+                                } catch (_: Exception) { }
+                            }
+                        }
+                        .padding(vertical = 10.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = "Use GPS",
+                        color = EmeraldGreen,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                }
+            }
+
+            if (!pickupStatusMessage.isNullOrBlank()) {
+                Text(
+                    text = pickupStatusMessage!!,
+                    color = AmberGold,
+                    fontSize = 11.sp
+                )
+            }
+        }
+
+        if (activeMode == "MAP") {
+            Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                MapboxPinPickerView(
+                    modifier = Modifier.fillMaxSize(),
+                    initialLat = if (NativeLocationEvaluator.isValidCoordinate(candidateLat, candidateLng)) candidateLat else startLat,
+                    initialLng = if (NativeLocationEvaluator.isValidCoordinate(candidateLat, candidateLng)) candidateLng else startLng,
+                    focusLat = focusLat,
+                    focusLng = focusLng,
+                    focusTrigger = focusTrigger,
+                    onCameraCenterMoved = { lat, lng ->
+                        candidateLat = lat
+                        candidateLng = lng
+                        candidateSource = PickupSource.MAP_PIN
+                    },
+                    onCameraIdleAtCenter = { lat, lng ->
+                        resolveCenterAddress(lat, lng, candidateSource)
+                    },
+                    onRecenterClicked = { fetchCurrentLocationIntoPicker() }
+                )
+
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .padding(top = 12.dp)
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(SurfaceDark.copy(alpha = 0.9f))
+                        .border(1.dp, BorderSubtle, RoundedCornerShape(16.dp))
+                        .padding(horizontal = 12.dp, vertical = 6.dp)
+                ) {
+                    Text(
+                        text = "Pan & zoom map to position pickup pin",
+                        color = TextWhite,
+                        fontSize = 11.sp
+                    )
+                }
+            }
+
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(SurfaceElevated)
+                    .border(1.dp, BorderSubtle)
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                val hasValidCandidate = NativeLocationEvaluator.isValidCoordinate(candidateLat, candidateLng)
+                Text(
+                    text = if (isReverseGeocoding) "Resolving street & locality..." else "Selected Pickup Pin (${pickupSourceBadgeLabel(candidateSource)})",
+                    color = ElectricCyan,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Bold
+                )
+                Text(
+                    text = when {
+                        candidateAddress.isNotBlank() -> candidateAddress
+                        hasValidCandidate -> String.format(Locale.US, "Coordinates: %.5f, %.5f", candidateLat, candidateLng)
+                        else -> "Pan map or search a location to select pickup"
+                    },
+                    color = TextWhite,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+                reverseGeocodeError?.let {
+                    Text(text = it, color = AmberGold, fontSize = 11.sp)
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    NeoButton(
+                        text = "Cancel",
+                        onClick = onBack,
+                        modifier = Modifier.weight(1f),
+                        backgroundColor = SurfaceCard
+                    )
+                    NeoButton(
+                        text = if (isConfirming) "Saving..." else "Confirm Pickup",
+                        enabled = hasValidCandidate && !isConfirming && !isReverseGeocoding,
+                        onClick = {
+                            if (!hasValidCandidate || isConfirming) return@NeoButton
+                            scope.launch {
+                                isConfirming = true
+                                val res = withContext(Dispatchers.IO) {
+                                    RiderRepository.confirmPickupSelection(
+                                        lat = candidateLat,
+                                        lng = candidateLng,
+                                        address = candidateAddress.ifBlank { null },
+                                        source = if (candidateSource == PickupSource.UNSET) PickupSource.MAP_PIN else candidateSource
+                                    )
+                                }
+                                isConfirming = false
+                                res.onSuccess {
+                                    onBack()
+                                }.onFailure { err ->
+                                    DialogController.showToast(err.message ?: "Unable to confirm pickup location.")
+                                }
+                            }
+                        },
+                        modifier = Modifier.weight(1.4f),
+                        backgroundColor = SapphirePrimary
+                    )
+                }
+            }
+        } else {
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                OutlinedTextField(
+                    value = searchQuery,
+                    onValueChange = { searchQuery = it },
+                    placeholder = { Text("Search pickup address, landmark, road, village, city...", color = TextDim, fontSize = 13.sp) },
+                    singleLine = true,
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedContainerColor = SurfaceElevated,
+                        unfocusedContainerColor = SurfaceElevated,
+                        focusedBorderColor = BorderFocus,
+                        unfocusedBorderColor = BorderSubtle,
+                        focusedTextColor = TextWhite,
+                        unfocusedTextColor = TextWhite
+                    ),
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                val filters = listOf(
+                    "ALL" to "All",
+                    "HOSPITAL" to "Hospital",
+                    "VILLAGE" to "Village",
+                    "PINCODE" to "Pincode",
+                    "SHOP" to "Shop",
+                    "LANDMARK" to "Landmark"
+                )
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(filters, key = { it.first }) { (typeKey, label) ->
+                        val isSel = selectedPlaceType == typeKey
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(if (isSel) SapphirePrimary else SurfaceElevated)
+                                .border(1.dp, if (isSel) BorderFocus else BorderSubtle, RoundedCornerShape(14.dp))
+                                .clickable { selectedPlaceType = typeKey }
+                                .padding(horizontal = 12.dp, vertical = 6.dp)
+                        ) {
+                            Text(
+                                text = label,
+                                color = if (isSel) TextWhite else TextMuted,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+                }
+
+                if (isSearching || isResolving) {
+                    Text(
+                        text = if (isResolving) "Resolving coordinates for map preview..." else "Searching locations...",
+                        color = ElectricCyan,
+                        fontSize = 11.sp
+                    )
+                }
+
+                LazyColumn(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    if (searchResults.isNotEmpty()) {
+                        items(searchResults, key = { it.stableResultKey() }) { place ->
+                            NeoCard(
+                                modifier = Modifier.clickable(enabled = !isResolving) {
+                                    selectSearchPlaceForConfirmation(place)
+                                },
+                                cornerRadius = 14.dp
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    Text(text = "🟢", fontSize = 16.sp)
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = place.name,
+                                            color = TextWhite,
+                                            fontSize = 13.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = place.fullAddress,
+                                            color = ElectricCyan,
+                                            fontSize = 11.sp,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                    Text(
+                                        text = "Preview →",
+                                        color = EmeraldGreen,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                            }
+                        }
+                    } else if (searchQuery.trim().length >= 2 && !isSearching) {
+                        item(key = "strict_pickup_lookup") {
+                            NeoCard(
+                                modifier = Modifier.clickable(enabled = !isResolving) {
+                                    scope.launch {
+                                        isResolving = true
+                                        val strictRes = withContext(Dispatchers.IO) {
+                                            RiderRepository.resolveDestinationCoordinatesStrict(
+                                                address = searchQuery.trim(),
+                                                proximityLat = startLat.takeIf { NativeLocationEvaluator.isValidCoordinate(it, startLng) },
+                                                proximityLng = startLng.takeIf { NativeLocationEvaluator.isValidCoordinate(startLat, it) }
+                                            )
+                                        }
+                                        isResolving = false
+                                        strictRes.onSuccess { place ->
+                                            selectSearchPlaceForConfirmation(place)
+                                        }.onFailure { err ->
+                                            DialogController.showToast(err.message ?: "Location not found.")
+                                        }
+                                    }
+                                },
+                                cornerRadius = 14.dp
+                            ) {
+                                Text(
+                                    text = "Locate \"${searchQuery.trim()}\" on Map →",
+                                    color = ElectricCyan,
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                        }
+                    } else {
+                        item(key = "search_pickup_hint") {
+                            Text(
+                                text = "Type at least 2 characters to search any pickup address, village, landmark, or pincode — or switch to Choose on Map.",
+                                color = TextMuted,
+                                fontSize = 12.sp
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 // =============================================================================
 // SCREEN 8: DESTINATION SEARCH WITH MAPBOX SEARCH BOX AUTOCOMPLETE + RETRIEVE
 // =============================================================================
@@ -854,6 +1545,11 @@ fun DestinationSearchScreen(onNavigate: (String) -> Unit) {
                 DialogController.showToast("Invalid destination coordinates. Please choose another place.")
                 return@launch
             }
+            if (!bookingDraft.hasValidPickup) {
+                DialogController.showToast("Please select a pickup location first.")
+                onNavigate("pickup_picker")
+                return@launch
+            }
             RiderRepository.updateDestination(resolved.fullAddress.ifBlank { resolved.name }, resolved.latitude, resolved.longitude)
             sessionToken = UUID.randomUUID().toString()
             onNavigate("fare_matrix")
@@ -884,16 +1580,24 @@ fun DestinationSearchScreen(onNavigate: (String) -> Unit) {
         ) {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Box(modifier = Modifier.size(10.dp).clip(CircleShape).background(EmeraldGreen))
+                    Box(modifier = Modifier.size(10.dp).clip(CircleShape).background(if (bookingDraft.hasValidPickup) EmeraldGreen else AmberGold))
                     Spacer(modifier = Modifier.width(12.dp))
                     Text(
-                        text = "Pickup: ${bookingDraft.pickupAddress}",
-                        color = TextWhite,
+                        text = "Pickup: ${bookingDraft.pickupAddress.ifBlank { "Not set — tap Change" }}",
+                        color = if (bookingDraft.hasValidPickup) TextWhite else AmberGold,
                         fontSize = 13.sp,
                         fontWeight = FontWeight.Medium,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = "Change",
+                        color = ElectricCyan,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.clickable { onNavigate("pickup_picker") }
                     )
                 }
 
@@ -1163,6 +1867,11 @@ fun DestinationSearchScreen(onNavigate: (String) -> Unit) {
                                     DialogController.showToast("Saved place coordinates are invalid.")
                                     return@clickable
                                 }
+                                if (!bookingDraft.hasValidPickup) {
+                                    DialogController.showToast("Please select a pickup location first.")
+                                    onNavigate("pickup_picker")
+                                    return@clickable
+                                }
                                 RiderRepository.updateDestination(place.address, place.latitude, place.longitude)
                                 onNavigate("fare_matrix")
                             },
@@ -1234,7 +1943,6 @@ fun MultiStopRouteScreen(
 ) {
     val scope = rememberCoroutineScope()
     val bookingDraft by RiderRepository.bookingDraft.collectAsState()
-    var pickupAddress by remember { mutableStateOf(bookingDraft.pickupAddress.ifBlank { "Current Pickup Location" }) }
     var destinationAddress by remember { mutableStateOf(bookingDraft.destinationAddress) }
     val waypoints = remember {
         mutableStateListOf<String>().apply {
@@ -1259,12 +1967,43 @@ fun MultiStopRouteScreen(
         Spacer(modifier = Modifier.height(14.dp))
 
         NeoCard {
-            NeoTextField(
-                value = pickupAddress,
-                onValueChange = { pickupAddress = it },
-                placeholder = "Pickup Location",
-                label = "Point A (Pickup)",
-                leadingIcon = "🟢"
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    text = "Point A (Pickup) • ${pickupSourceBadgeLabel(bookingDraft.pickupSource)}",
+                    color = ElectricCyan,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.weight(1f)
+                )
+                Text(
+                    text = "Change Pickup",
+                    color = EmeraldGreen,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.clickable { onNavigate("pickup_picker") }
+                )
+            }
+            Spacer(modifier = Modifier.height(6.dp))
+            Text(
+                text = if (bookingDraft.hasValidPickup) {
+                    "🟢 ${bookingDraft.pickupAddress}"
+                } else {
+                    "⚠️ Pickup not selected — tap Change Pickup"
+                },
+                color = if (bookingDraft.hasValidPickup) TextWhite else AmberGold,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.SemiBold,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(SurfaceElevated)
+                    .border(1.dp, BorderSubtle, RoundedCornerShape(12.dp))
+                    .clickable { onNavigate("pickup_picker") }
+                    .padding(12.dp)
             )
             Spacer(modifier = Modifier.height(10.dp))
 
@@ -1413,11 +2152,16 @@ fun MultiStopRouteScreen(
             enabled = !isResolving,
             onClick = {
                 val cleanDest = destinationAddress.trim()
+                val draftState = RiderRepository.bookingDraft.value
+                if (!draftState.hasValidPickup) {
+                    DialogController.showToast("Please select a valid pickup location first.")
+                    onNavigate("pickup_picker")
+                    return@NeoButton
+                }
                 if (cleanDest.length < 2) {
                     DialogController.showToast("Please enter a valid final destination address.")
                     return@NeoButton
                 }
-                val draftState = RiderRepository.bookingDraft.value
                 scope.launch {
                     isResolving = true
                     val destRes = withContext(Dispatchers.IO) {
@@ -2024,6 +2768,52 @@ fun ScheduleRideScreen(onNavigate: (String) -> Unit) {
         Spacer(modifier = Modifier.height(16.dp))
 
         NeoCard {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Route for Scheduled Ride",
+                    color = ElectricCyan,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Bold
+                )
+                Text(
+                    text = "Change Pickup",
+                    color = EmeraldGreen,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.clickable { onNavigate("pickup_picker") }
+                )
+            }
+            Spacer(modifier = Modifier.height(6.dp))
+            Text(
+                text = "🟢 Pickup: ${bookingDraft.pickupAddress.ifBlank { "Not selected" }}",
+                color = if (bookingDraft.hasValidPickup) TextWhite else AmberGold,
+                fontSize = 12.sp
+            )
+            Spacer(modifier = Modifier.height(4.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "🔴 Drop: ${bookingDraft.destinationAddress.ifBlank { "Not selected" }}",
+                    color = if (NativeLocationEvaluator.isValidCoordinate(bookingDraft.destinationLat, bookingDraft.destinationLng)) TextWhite else AmberGold,
+                    fontSize = 12.sp,
+                    modifier = Modifier.weight(1f)
+                )
+                Text(
+                    text = "Select Drop",
+                    color = ElectricCyan,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.clickable { onNavigate("destination_search") }
+                )
+            }
+            Spacer(modifier = Modifier.height(14.dp))
             NeoTextField(
                 value = pickupDate,
                 onValueChange = { pickupDate = it },
@@ -2111,6 +2901,52 @@ fun BookForGuestScreen(onNavigate: (String) -> Unit) {
         Spacer(modifier = Modifier.height(16.dp))
 
         NeoCard {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Guest Ride Pickup & Destination",
+                    color = ElectricCyan,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Bold
+                )
+                Text(
+                    text = "Change Pickup",
+                    color = EmeraldGreen,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.clickable { onNavigate("pickup_picker") }
+                )
+            }
+            Spacer(modifier = Modifier.height(6.dp))
+            Text(
+                text = "🟢 Pickup: ${bookingDraft.pickupAddress.ifBlank { "Not selected" }}",
+                color = if (bookingDraft.hasValidPickup) TextWhite else AmberGold,
+                fontSize = 12.sp
+            )
+            Spacer(modifier = Modifier.height(4.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "🔴 Drop: ${bookingDraft.destinationAddress.ifBlank { "Not selected" }}",
+                    color = if (NativeLocationEvaluator.isValidCoordinate(bookingDraft.destinationLat, bookingDraft.destinationLng)) TextWhite else AmberGold,
+                    fontSize = 12.sp,
+                    modifier = Modifier.weight(1f)
+                )
+                Text(
+                    text = "Select Drop",
+                    color = ElectricCyan,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.clickable { onNavigate("destination_search") }
+                )
+            }
+            Spacer(modifier = Modifier.height(14.dp))
             NeoTextField(value = guestName, onValueChange = { guestName = it }, placeholder = "Guest Full Name", label = "Guest Name")
             Spacer(modifier = Modifier.height(14.dp))
             NeoTextField(value = guestPhone, onValueChange = { guestPhone = it }, placeholder = "Guest Mobile Number", label = "Guest Phone")

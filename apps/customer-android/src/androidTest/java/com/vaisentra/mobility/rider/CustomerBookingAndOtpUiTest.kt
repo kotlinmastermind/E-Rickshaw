@@ -25,9 +25,13 @@ import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import com.vaisentra.mobility.rider.data.MapboxErrorKind
+import com.vaisentra.mobility.rider.data.MapboxTokenAndErrorEvaluator
 import com.vaisentra.mobility.rider.data.NetworkClient
+import com.vaisentra.mobility.rider.data.PickupSource
 import com.vaisentra.mobility.rider.data.RiderRepository
 import com.vaisentra.mobility.rider.feature.booking.DestinationSearchScreen
+import com.vaisentra.mobility.rider.feature.booking.PickupSelectionScreen
 import com.vaisentra.mobility.rider.feature.booking.VehicleFareMatrixScreen
 import com.vaisentra.mobility.rider.feature.account.AccountSettingsHubScreen
 import com.vaisentra.mobility.rider.feature.onboarding.OtpVerifyScreen
@@ -131,10 +135,16 @@ class CustomerBookingAndOtpUiTest {
                         path.contains("/api/v1/user/trusted-devices") -> """[]"""
                         path.contains("/api/v1/corporate/accounts/me") -> """{"status":"NONE"}"""
                         path.contains("/api/v1/location/config") -> """{"mapbox_public_token":""}"""
+                        path.contains("/api/v1/location/reverse") -> """{"address":"All India Institute of Medical Sciences, Phulwari Sharif, Patna 801507"}"""
+                        path.contains("/api/v1/vehicles/nearby") -> """{"vehicles":[],"serviceable":true,"count":0}"""
+                        path.contains("/styles/v1/") -> """{"version":8,"name":"Dark","sources":{},"layers":[]}"""
                         else -> """{}"""
                     }
-                    val bytes = jsonBody.toByteArray(StandardCharsets.UTF_8)
-                    val resp = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: ${bytes.size}\r\nConnection: close\r\n\r\n"
+                    val isTileForbidden = path.contains("/v4/")
+                    val statusLine = if (isTileForbidden) "HTTP/1.1 403 Forbidden" else "HTTP/1.1 200 OK"
+                    val payload = if (isTileForbidden) """{"message":"Forbidden"}""" else jsonBody
+                    val bytes = payload.toByteArray(StandardCharsets.UTF_8)
+                    val resp = "$statusLine\r\nContent-Type: application/json\r\nContent-Length: ${bytes.size}\r\nConnection: close\r\n\r\n"
                     val out = sock.getOutputStream()
                     out.write(resp.toByteArray(StandardCharsets.US_ASCII))
                     out.write(bytes)
@@ -273,5 +283,81 @@ class CustomerBookingAndOtpUiTest {
             assertTrue("$label right overflows screen (${rootBounds.right}): $b", b.right <= rootBounds.right + 1.dp)
             assertTrue("$label bottom overflows screen (${rootBounds.bottom}): $b", b.bottom <= rootBounds.bottom + 1.dp)
         }
+    }
+
+    @Test
+    fun pickupSearch_previewsOnMapAndRequiresConfirmBeforeSaving() {
+        RiderRepository.updatePickupLocation(25.6093, 85.1376, "Patna Junction", PickupSource.CURRENT_LOCATION)
+        var exitedPicker = false
+        composeRule.setContent {
+            RiderGoTheme {
+                PickupSelectionScreen(
+                    initialMode = "SEARCH",
+                    onBack = { exitedPicker = true },
+                    onNavigate = {}
+                )
+            }
+        }
+
+        composeRule.onNodeWithText("Search pickup address, landmark, road, village, city...")
+            .performTextInput("AIIMS Patna")
+        composeRule.waitUntil(45000) {
+            composeRule.onAllNodesWithText("All India Institute of Medical Sciences, Phulwari Sharif, Patna 801507")
+                .fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onAllNodesWithText("All India Institute of Medical Sciences, Phulwari Sharif, Patna 801507")
+            .onFirst()
+            .performClick()
+
+        // Must enter confirmation preview first without mutating confirmed pickup before Confirm Pickup click
+        composeRule.waitUntil(45000) {
+            composeRule.onAllNodesWithText("Confirm Pickup").fetchSemanticsNodes().isNotEmpty()
+        }
+        assertEquals(PickupSource.CURRENT_LOCATION, RiderRepository.bookingDraft.value.pickupSource)
+        assertEquals("Patna Junction", RiderRepository.bookingDraft.value.pickupAddress)
+
+        composeRule.onNodeWithText("Confirm Pickup").performClick()
+        composeRule.waitUntil(45000) { exitedPicker }
+
+        val updated = RiderRepository.bookingDraft.value
+        assertEquals(PickupSource.SEARCH_RESULT, updated.pickupSource)
+        assertEquals("All India Institute of Medical Sciences, Phulwari Sharif, Patna 801507", updated.pickupAddress)
+        assertEquals(25.5615, updated.pickupLat, 0.0001)
+        assertEquals(85.0441, updated.pickupLng, 0.0001)
+    }
+
+    @Test
+    fun mapboxRuntimeConfig_neverUsesSecretTokenAndClassifies403TilesFailure() {
+        assertTrue(
+            "Bundled Mapbox token must never use sk. secret prefix",
+            !MapboxTokenAndErrorEvaluator.isSecretToken(originalMapboxToken)
+        )
+        if (originalMapboxToken.isNotBlank()) {
+            assertTrue(
+                "Bundled Mapbox token must be a public pk. token",
+                MapboxTokenAndErrorEvaluator.isValidPublicToken(originalMapboxToken)
+            )
+        }
+        val state = MapboxTokenAndErrorEvaluator.verifyEndpointAccess(
+            token = "pk.runtime_probe_token_valid_prefix"
+        ) { targetUrl ->
+            val localPath = java.net.URI(targetUrl).let { uri ->
+                val q = uri.rawQuery?.let { "?$it" } ?: ""
+                "${uri.rawPath}$q"
+            }
+            val conn = java.net.URL("${NetworkClient.baseUrl.trimEnd('/')}$localPath")
+                .openConnection() as java.net.HttpURLConnection
+            conn.connectTimeout = 5000
+            conn.readTimeout = 5000
+            val code = conn.responseCode
+            val msg = if (code >= 400) conn.errorStream?.bufferedReader()?.readText() else null
+            conn.disconnect()
+            code to msg
+        }
+        assertEquals(false, state.isReady)
+        assertEquals(200, state.styleHttpCode)
+        assertEquals(403, state.tileHttpCode)
+        assertEquals(MapboxErrorKind.FORBIDDEN_403, state.classification?.kind)
+        assertEquals(403, state.classification?.httpStatusCode)
     }
 }

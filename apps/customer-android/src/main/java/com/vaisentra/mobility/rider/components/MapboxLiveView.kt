@@ -30,6 +30,9 @@ import com.mapbox.geojson.Point
 import com.mapbox.maps.CameraOptions
 import com.mapbox.maps.EdgeInsets
 import com.mapbox.maps.Style
+import com.mapbox.maps.coroutine.cameraChangedEvents
+import com.mapbox.maps.coroutine.mapIdleEvents
+import com.mapbox.maps.coroutine.mapLoadedEvents
 import com.mapbox.maps.coroutine.mapLoadingErrorEvents
 import com.mapbox.maps.coroutine.styleLoadedEvents
 import com.mapbox.maps.extension.compose.MapEffect
@@ -40,6 +43,9 @@ import com.mapbox.maps.extension.compose.annotation.generated.PolylineAnnotation
 import com.mapbox.maps.extension.compose.style.MapStyle
 import com.mapbox.maps.viewannotation.geometry
 import com.mapbox.maps.viewannotation.viewAnnotationOptions
+import com.vaisentra.mobility.rider.data.MapboxErrorClassification
+import com.vaisentra.mobility.rider.data.MapboxErrorKind
+import com.vaisentra.mobility.rider.data.MapboxTokenAndErrorEvaluator
 import com.vaisentra.mobility.rider.data.NativeLocationEvaluator
 import com.vaisentra.mobility.rider.data.NearbyVehicleDto
 import com.vaisentra.mobility.rider.data.RiderRepository
@@ -55,9 +61,154 @@ data class MapRouteStop(
 )
 
 /**
+ * Resolves the Mapbox public token cleanly (never exposing or allowing sk. secret tokens),
+ * verifies live style AND tile endpoint access (distinguishing 401/403/invalid-style/network),
+ * and pushes the verified token into MapboxOptions.accessToken.
+ */
+@Composable
+private fun rememberMapboxSessionState(selectedStyleUri: String): MapboxSessionController {
+    val scope = rememberCoroutineScope()
+    val repoToken by RiderRepository.mapboxPublicToken.collectAsState()
+    var resolvedToken by remember { mutableStateOf(MapboxTokenAndErrorEvaluator.sanitizePublicToken(repoToken)) }
+    var tokenResolved by remember { mutableStateOf(false) }
+    var mapLoadError by remember { mutableStateOf<MapboxErrorClassification?>(null) }
+    var tilesLoaded by remember { mutableStateOf(false) }
+    var retryCounter by remember { mutableIntStateOf(0) }
+
+    suspend fun resolveAndVerify(forceRefresh: Boolean) {
+        tokenResolved = false
+        tilesLoaded = false
+        mapLoadError = null
+        val accessCheck = withContext(Dispatchers.IO) {
+            RiderRepository.verifyMapboxAccess(styleUri = selectedStyleUri, forceRefresh = forceRefresh)
+        }
+        val cleanToken = MapboxTokenAndErrorEvaluator.sanitizePublicToken(RiderRepository.mapboxPublicToken.value)
+        if (cleanToken.isNotBlank()) {
+            MapboxOptions.accessToken = cleanToken
+        }
+        resolvedToken = cleanToken
+        mapLoadError = if (accessCheck.isReady) null else accessCheck.classification
+        tokenResolved = true
+    }
+
+    LaunchedEffect(retryCounter, selectedStyleUri) {
+        resolveAndVerify(forceRefresh = retryCounter > 0)
+    }
+
+    return remember {
+        MapboxSessionController(
+            getResolvedToken = { resolvedToken },
+            isTokenResolved = { tokenResolved },
+            getError = { mapLoadError },
+            isTilesLoaded = { tilesLoaded },
+            getRetryCounter = { retryCounter },
+            onSdkError = { message ->
+                if (message.isNotBlank()) {
+                    tilesLoaded = false
+                    mapLoadError = MapboxTokenAndErrorEvaluator.classifyMapError(
+                        rawMessage = message,
+                        token = resolvedToken.ifBlank { null }
+                    )
+                }
+            },
+            onTilesLoaded = {
+                tilesLoaded = true
+                mapLoadError = null
+            },
+            retry = {
+                mapLoadError = null
+                tilesLoaded = false
+                tokenResolved = false
+                retryCounter++
+                scope.launch { resolveAndVerify(forceRefresh = true) }
+            }
+        )
+    }
+}
+
+private class MapboxSessionController(
+    val getResolvedToken: () -> String,
+    val isTokenResolved: () -> Boolean,
+    val getError: () -> MapboxErrorClassification?,
+    val isTilesLoaded: () -> Boolean,
+    val getRetryCounter: () -> Int,
+    val onSdkError: (String) -> Unit,
+    val onTilesLoaded: () -> Unit,
+    val retry: () -> Unit
+)
+
+@Composable
+private fun MapboxErrorOverlay(
+    classification: MapboxErrorClassification,
+    pickupLabel: String,
+    dropLabel: String,
+    hasPickup: Boolean,
+    hasDrop: Boolean,
+    onRetry: () -> Unit
+) {
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(CanvasBlack)
+            .padding(24.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        NeoCard(borderColor = if (classification.kind == MapboxErrorKind.FORBIDDEN_403) CrimsonRed.copy(alpha = 0.55f) else BorderSubtle, backgroundColor = SurfaceElevated) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "🗺️ ${classification.title}",
+                    color = AmberGold,
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.weight(1f),
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+                classification.httpStatusCode?.let { code ->
+                    Spacer(modifier = Modifier.width(8.dp))
+                    NeoBadge(
+                        text = "HTTP $code",
+                        backgroundColor = CrimsonGlow,
+                        textColor = CrimsonRed
+                    )
+                }
+            }
+            Spacer(modifier = Modifier.height(6.dp))
+            Text(
+                text = classification.userMessage,
+                color = TextMuted,
+                fontSize = 12.sp
+            )
+            if (hasPickup || hasDrop) {
+                Spacer(modifier = Modifier.height(8.dp))
+                Text(
+                    text = "${if (hasPickup) "Pickup: $pickupLabel" else "Pickup not selected"}${if (hasDrop) " → $dropLabel" else ""}",
+                    color = ElectricCyan,
+                    fontSize = 11.sp,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            Spacer(modifier = Modifier.height(12.dp))
+            NeoButton(
+                text = "Retry Map",
+                fillMaxWidth = false,
+                backgroundColor = SapphirePrimary,
+                onClick = onRetry
+            )
+        }
+    }
+}
+
+/**
  * Native Android Mapbox SDK (Kotlin + Jetpack Compose) Implementation.
  * Supports real road route polylines, intermediate stops, live driver markers,
- * token readiness resolution, non-blocking bounds fitting, and map-load fallback.
+ * token & tile access verification, error classification, non-blocking bounds fitting,
+ * and retry reinitialization without hiding 401/403 failures.
  */
 @Composable
 fun MapboxLiveView(
@@ -67,7 +218,7 @@ fun MapboxLiveView(
     dropLat: Double = 0.0,
     dropLng: Double = 0.0,
     showRoute: Boolean = true,
-    pickupLabel: String = "Current Location",
+    pickupLabel: String = "Select Pickup",
     dropLabel: String = "Destination",
     nearbyVehicles: List<NearbyVehicleDto> = emptyList(),
     routePoints: List<Point> = emptyList(),
@@ -89,28 +240,13 @@ fun MapboxLiveView(
         return
     }
 
-    val scope = rememberCoroutineScope()
-    val repoToken by RiderRepository.mapboxPublicToken.collectAsState()
-    var resolvedToken by remember(repoToken) { mutableStateOf(repoToken.trim()) }
-    var tokenResolved by remember { mutableStateOf(resolvedToken.isNotBlank()) }
-    var mapLoadError by remember { mutableStateOf<String?>(null) }
-    var retryCounter by remember { mutableIntStateOf(0) }
-
-    suspend fun ensureMapboxToken() {
-        val token = withContext(Dispatchers.IO) {
-            RiderRepository.ensureMapboxTokenReady()
-        }.trim()
-        if (token.isNotBlank()) {
-            MapboxOptions.accessToken = token
-        }
-        resolvedToken = token
-        tokenResolved = true
-    }
-
-    LaunchedEffect(retryCounter) {
-        mapLoadError = null
-        ensureMapboxToken()
-    }
+    var selectedStyleUri by remember { mutableStateOf(Style.DARK) }
+    var showStyleSwitcher by remember { mutableStateOf(false) }
+    val sessionController = rememberMapboxSessionState(selectedStyleUri)
+    val resolvedToken = sessionController.getResolvedToken()
+    val tokenResolved = sessionController.isTokenResolved()
+    val mapLoadError = sessionController.getError()
+    val retryCounter = sessionController.getRetryCounter()
 
     val hasPickup = NativeLocationEvaluator.isValidCoordinate(pickupLat, pickupLng)
     val hasDrop = NativeLocationEvaluator.isValidCoordinate(dropLat, dropLng)
@@ -132,9 +268,6 @@ fun MapboxLiveView(
         intermediateStops.filter { NativeLocationEvaluator.isValidCoordinate(it.latitude, it.longitude) }
     }
     val indiaOverviewPoint = remember { Point.fromLngLat(78.9629, 20.5937) }
-
-    var selectedStyleUri by remember { mutableStateOf(Style.DARK) }
-    var showStyleSwitcher by remember { mutableStateOf(false) }
 
     val mapViewportState = rememberMapViewportState {
         setCameraOptions {
@@ -185,54 +318,21 @@ fun MapboxLiveView(
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
                     CircularProgressIndicator(color = ElectricCyan, modifier = Modifier.size(28.dp))
                     Spacer(modifier = Modifier.height(10.dp))
-                    Text(text = "Initializing live map...", color = TextMuted, fontSize = 12.sp)
+                    Text(text = "Verifying Mapbox tiles...", color = TextMuted, fontSize = 12.sp)
                 }
             }
         } else if (resolvedToken.isBlank() || mapLoadError != null) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(CanvasBlack)
-                    .padding(24.dp),
-                contentAlignment = Alignment.Center
-            ) {
-                NeoCard(borderColor = BorderSubtle, backgroundColor = SurfaceElevated) {
-                    Text(
-                        text = if (resolvedToken.isBlank()) "🗺️ Map Token Unavailable" else "🗺️ Map Tiles Unavailable",
-                        color = AmberGold,
-                        fontSize = 15.sp,
-                        fontWeight = FontWeight.Bold
-                    )
-                    Spacer(modifier = Modifier.height(6.dp))
-                    Text(
-                        text = mapLoadError ?: "Mapbox access token could not be verified. Route and fare calculations continue normally.",
-                        color = TextMuted,
-                        fontSize = 12.sp
-                    )
-                    if (hasPickup || hasDrop) {
-                        Spacer(modifier = Modifier.height(8.dp))
-                        Text(
-                            text = "Pickup: $pickupLabel${if (hasDrop) " → $dropLabel" else ""}",
-                            color = ElectricCyan,
-                            fontSize = 11.sp,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                    Spacer(modifier = Modifier.height(12.dp))
-                    NeoButton(
-                        text = "Retry Map",
-                        fillMaxWidth = false,
-                        backgroundColor = SapphirePrimary,
-                        onClick = {
-                            retryCounter++
-                            scope.launch { ensureMapboxToken() }
-                        }
-                    )
-                }
-            }
+            val activeError = mapLoadError ?: MapboxTokenAndErrorEvaluator.classifyMapError(null, token = resolvedToken)
+            MapboxErrorOverlay(
+                classification = activeError,
+                pickupLabel = pickupLabel.ifBlank { "Not set" },
+                dropLabel = dropLabel,
+                hasPickup = hasPickup,
+                hasDrop = hasDrop,
+                onRetry = { sessionController.retry() }
+            )
         } else {
-            key(retryCounter) {
+            key(retryCounter, selectedStyleUri) {
                 MapboxMap(
                     modifier = Modifier.fillMaxSize(),
                     mapViewportState = mapViewportState,
@@ -240,19 +340,21 @@ fun MapboxLiveView(
                         MapStyle(style = selectedStyleUri)
                     }
                 ) {
-                    // Observe map loading / style loaded events cleanly
-                    MapEffect(Unit) { mapView ->
+                    // Observe both map-loading errors AND actual map/style completion events
+                    MapEffect(selectedStyleUri, retryCounter) { mapView ->
                         launch {
                             mapView.mapboxMap.mapLoadingErrorEvents.collect { errorEvent ->
-                                val msg = errorEvent.message
-                                if (msg.isNotBlank()) {
-                                    mapLoadError = msg
-                                }
+                                sessionController.onSdkError(errorEvent.message)
                             }
                         }
                         launch {
                             mapView.mapboxMap.styleLoadedEvents.collect {
-                                mapLoadError = null
+                                // Style loaded; actual tiles verified on mapLoadedEvents below
+                            }
+                        }
+                        launch {
+                            mapView.mapboxMap.mapLoadedEvents.collect {
+                                sessionController.onTilesLoaded()
                             }
                         }
                     }
@@ -690,6 +792,213 @@ private fun VehicleMarkerNode(emoji: String, @Suppress("UNUSED_PARAMETER") batte
         contentAlignment = Alignment.Center
     ) {
         Text(text = emoji, fontSize = 16.sp)
+    }
+}
+
+/**
+ * Full-screen interactive Mapbox pin picker with a stationary center pin overlay.
+ * Pan/zoom moves the underlying camera while keeping the center pin fixed;
+ * supports programmatic focus moves (from Search or GPS) without fighting gestures.
+ */
+@Composable
+fun MapboxPinPickerView(
+    modifier: Modifier = Modifier,
+    initialLat: Double = 0.0,
+    initialLng: Double = 0.0,
+    focusLat: Double? = null,
+    focusLng: Double? = null,
+    focusTrigger: Int = 0,
+    onCameraCenterMoved: (Double, Double) -> Unit,
+    onCameraIdleAtCenter: (Double, Double) -> Unit,
+    onRecenterClicked: (() -> Unit)? = null
+) {
+    if (LocalInspectionMode.current) {
+        Box(
+            modifier = modifier
+                .fillMaxSize()
+                .background(CanvasBlack),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(text = "📍 Native Mapbox Pin Picker", color = TextMuted, fontSize = 14.sp)
+        }
+        return
+    }
+
+    var selectedStyleUri by remember { mutableStateOf(Style.DARK) }
+    val sessionController = rememberMapboxSessionState(selectedStyleUri)
+    val resolvedToken = sessionController.getResolvedToken()
+    val tokenResolved = sessionController.isTokenResolved()
+    val mapLoadError = sessionController.getError()
+    val retryCounter = sessionController.getRetryCounter()
+
+    val startPoint = remember(initialLat, initialLng) {
+        when {
+            NativeLocationEvaluator.isValidCoordinate(initialLat, initialLng) ->
+                Point.fromLngLat(initialLng, initialLat)
+            else -> Point.fromLngLat(78.9629, 20.5937)
+        }
+    }
+    val startZoom = if (NativeLocationEvaluator.isValidCoordinate(initialLat, initialLng)) 16.0 else 4.5
+
+    val mapViewportState = rememberMapViewportState {
+        setCameraOptions {
+            center(startPoint)
+            zoom(startZoom)
+            pitch(0.0)
+            bearing(0.0)
+        }
+    }
+
+    LaunchedEffect(focusTrigger) {
+        if (focusTrigger > 0 &&
+            focusLat != null &&
+            focusLng != null &&
+            NativeLocationEvaluator.isValidCoordinate(focusLat, focusLng)
+        ) {
+            mapViewportState.flyTo(
+                CameraOptions.Builder()
+                    .center(Point.fromLngLat(focusLng, focusLat))
+                    .zoom(16.2)
+                    .pitch(0.0)
+                    .bearing(0.0)
+                    .build()
+            )
+        }
+    }
+
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .background(CanvasBlack)
+    ) {
+        if (!tokenResolved) {
+            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    CircularProgressIndicator(color = ElectricCyan, modifier = Modifier.size(28.dp))
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Text(text = "Loading pickup map...", color = TextMuted, fontSize = 12.sp)
+                }
+            }
+        } else if (resolvedToken.isBlank() || mapLoadError != null) {
+            val activeError = mapLoadError ?: MapboxTokenAndErrorEvaluator.classifyMapError(null, token = resolvedToken)
+            MapboxErrorOverlay(
+                classification = activeError,
+                pickupLabel = if (NativeLocationEvaluator.isValidCoordinate(initialLat, initialLng)) {
+                    String.format(java.util.Locale.US, "%.4f, %.4f", initialLat, initialLng)
+                } else "Unset",
+                dropLabel = "",
+                hasPickup = NativeLocationEvaluator.isValidCoordinate(initialLat, initialLng),
+                hasDrop = false,
+                onRetry = { sessionController.retry() }
+            )
+        } else {
+            key(retryCounter, selectedStyleUri) {
+                MapboxMap(
+                    modifier = Modifier.fillMaxSize(),
+                    mapViewportState = mapViewportState,
+                    style = {
+                        MapStyle(style = selectedStyleUri)
+                    }
+                ) {
+                    MapEffect(selectedStyleUri, retryCounter) { mapView ->
+                        launch {
+                            mapView.mapboxMap.mapLoadingErrorEvents.collect { errorEvent ->
+                                sessionController.onSdkError(errorEvent.message)
+                            }
+                        }
+                        launch {
+                            mapView.mapboxMap.mapLoadedEvents.collect {
+                                sessionController.onTilesLoaded()
+                            }
+                        }
+                        launch {
+                            mapView.mapboxMap.cameraChangedEvents.collect {
+                                val center = mapView.mapboxMap.cameraState.center
+                                if (NativeLocationEvaluator.isValidCoordinate(center.latitude(), center.longitude())) {
+                                    onCameraCenterMoved(center.latitude(), center.longitude())
+                                }
+                            }
+                        }
+                        launch {
+                            mapView.mapboxMap.mapIdleEvents.collect {
+                                val center = mapView.mapboxMap.cameraState.center
+                                if (NativeLocationEvaluator.isValidCoordinate(center.latitude(), center.longitude())) {
+                                    onCameraIdleAtCenter(center.latitude(), center.longitude())
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Fixed central pickup pin overlay while map moves underneath
+            Column(
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .offset(y = (-22).dp),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(SurfaceDark.copy(alpha = 0.94f))
+                        .border(1.dp, EmeraldGreen, RoundedCornerShape(10.dp))
+                        .padding(horizontal = 10.dp, vertical = 4.dp)
+                ) {
+                    Text(
+                        text = "PICKUP PIN",
+                        color = EmeraldGreen,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.ExtraBold
+                    )
+                }
+                Spacer(modifier = Modifier.height(4.dp))
+                Box(
+                    modifier = Modifier
+                        .size(28.dp)
+                        .shadow(10.dp, CircleShape)
+                        .clip(CircleShape)
+                        .background(EmeraldGreen)
+                        .border(3.dp, Color.White, CircleShape),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(8.dp)
+                            .clip(CircleShape)
+                            .background(Color.White)
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .width(3.dp)
+                        .height(12.dp)
+                        .background(Color.White)
+                )
+            }
+
+            // Recenter to GPS button
+            if (onRecenterClicked != null) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(end = 16.dp, bottom = 16.dp)
+                        .size(44.dp)
+                        .clip(CircleShape)
+                        .background(SurfaceElevated.copy(alpha = 0.92f))
+                        .border(1.dp, BorderSubtle, CircleShape)
+                        .clickable { onRecenterClicked() },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.GpsFixed,
+                        contentDescription = "Use Current GPS",
+                        tint = EmeraldGreen,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+            }
+        }
     }
 }
 
