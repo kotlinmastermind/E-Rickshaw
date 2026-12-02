@@ -169,6 +169,17 @@ class CustomerBookingAndOtpUiTest {
                         onOtpSent = { entered ->
                             phone = entered
                             step = "otp"
+                        },
+                        requestOtp = { enteredPhone ->
+                            RiderRepository.requestOtpInternal(enteredPhone) { _, _ ->
+                                otpSendCalls.incrementAndGet()
+                                retrofit2.Response.success(
+                                    com.vaisentra.mobility.rider.data.OtpResponse(
+                                        message = "OTP sent",
+                                        resendCooldownSeconds = 60
+                                    )
+                                )
+                            }
                         }
                     )
                 } else {
