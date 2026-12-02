@@ -1601,16 +1601,6 @@ fun VehicleFareMatrixScreen(onNavigate: (String) -> Unit) {
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                Box(
-                    modifier = Modifier
-                        .size(36.dp)
-                        .clip(CircleShape)
-                        .background(SurfaceDark)
-                        .clickable { onNavigate("destination_search") },
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(text = "←", color = TextWhite, fontSize = 16.sp, fontWeight = FontWeight.Bold)
-                }
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = "Route to $destTitle",

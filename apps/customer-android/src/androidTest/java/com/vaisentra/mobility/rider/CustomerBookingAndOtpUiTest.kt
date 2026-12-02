@@ -1,16 +1,25 @@
 package com.vaisentra.mobility.rider
 
+import android.content.res.Configuration
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.width
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onFirst
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
-import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.unit.dp
@@ -20,6 +29,7 @@ import com.vaisentra.mobility.rider.data.NetworkClient
 import com.vaisentra.mobility.rider.data.RiderRepository
 import com.vaisentra.mobility.rider.feature.booking.DestinationSearchScreen
 import com.vaisentra.mobility.rider.feature.booking.VehicleFareMatrixScreen
+import com.vaisentra.mobility.rider.feature.account.AccountSettingsHubScreen
 import com.vaisentra.mobility.rider.feature.onboarding.OtpVerifyScreen
 import com.vaisentra.mobility.rider.feature.onboarding.PhoneAuthScreen
 import com.vaisentra.mobility.rider.navigation.resolveCustomerStartDestination
@@ -50,12 +60,16 @@ class CustomerBookingAndOtpUiTest {
     private val otpSendCalls = AtomicInteger(0)
     private val retrieveCalls = AtomicInteger(0)
     private var originalBaseUrl: String = ""
+    private var originalMapboxToken: String = ""
 
     @Before
     fun setUp() {
         val ctx = InstrumentationRegistry.getInstrumentation().targetContext
         NetworkClient.init(ctx)
         originalBaseUrl = NetworkClient.baseUrl
+        originalMapboxToken = NetworkClient.mapboxPublicToken
+        // Keep UI layout tests deterministic without booting Mapbox native GL on software-rendered CI emulators.
+        NetworkClient.mapboxPublicToken = ""
         RiderRepository.clearOtpCooldownStateForTesting()
         otpSendCalls.set(0)
         retrieveCalls.set(0)
@@ -110,6 +124,11 @@ class CustomerBookingAndOtpUiTest {
                                 {"category_id":"cat_cargo","code":"E_CARGO_LOADER","name":"E-Loader Cargo","capacity":2,"description":"Heavy parcel carrier","icon_url":"","estimate":{"estimate_id":"est_cargo","distance_km":4.8,"estimated_duration_minutes":20.0,"estimated_fare_cents":9500,"estimated_fare_rupees":95.0,"base_fare_rupees":35.0,"surge_multiplier":1.0,"currency":"INR"}}
                             ]"""
                         }
+                        path.contains("/api/v1/auth/me") -> {
+                            """{"id":"user_test_1","phone_number":"+919876543210","email":null,"full_name":"Test Rider","role":"customer","has_pin":false,"has_passkey":false,"biometric_enabled":false}"""
+                        }
+                        path.contains("/api/v1/safety/contacts") -> """[]"""
+                        path.contains("/api/v1/user/trusted-devices") -> """[]"""
                         path.contains("/api/v1/corporate/accounts/me") -> """{"status":"NONE"}"""
                         path.contains("/api/v1/location/config") -> """{"mapbox_public_token":""}"""
                         else -> """{}"""
@@ -133,6 +152,7 @@ class CustomerBookingAndOtpUiTest {
         running.set(false)
         try { serverSocket?.close() } catch (_: Throwable) {}
         NetworkClient.baseUrl = originalBaseUrl
+        NetworkClient.mapboxPublicToken = originalMapboxToken
         RiderRepository.clearOtpCooldownStateForTesting()
     }
 
@@ -159,11 +179,9 @@ class CustomerBookingAndOtpUiTest {
                 }
             }
         }
-
         composeRule.onNodeWithText("+91 XXXXX XXXXX").performTextInput("9876543210")
         composeRule.onNodeWithText("Send 6-Digit OTP").performClick()
-
-        composeRule.waitUntil(5000) {
+        composeRule.waitUntil(45000) {
             composeRule.onAllNodesWithText("Verification Code").fetchSemanticsNodes().isNotEmpty()
         }
         assertEquals(1, otpSendCalls.get())
@@ -177,32 +195,59 @@ class CustomerBookingAndOtpUiTest {
     }
 
     @Test
+    fun compactCustomerProfile_keepsContactRowsHorizontalAndWithinBounds() {
+        composeRule.setContent {
+            val compactConfiguration = Configuration(LocalConfiguration.current).apply {
+                screenWidthDp = 320
+                screenHeightDp = 720
+            }
+            CompositionLocalProvider(LocalConfiguration provides compactConfiguration) {
+                RiderGoTheme {
+                    Box(modifier = Modifier.width(320.dp).height(720.dp)) {
+                        AccountSettingsHubScreen(onNavigate = {})
+                    }
+                }
+            }
+        }
+        composeRule.waitUntil(45000) {
+            composeRule.onAllNodesWithText("Email Address").fetchSemanticsNodes().isNotEmpty()
+        }
+        val labelBounds = composeRule.onNodeWithText("Email Address").getUnclippedBoundsInRoot()
+        val valueBounds = composeRule.onNodeWithText("Not Linked").getUnclippedBoundsInRoot()
+        assertTrue(valueBounds.left > labelBounds.left)
+        assertTrue(labelBounds.top < valueBounds.bottom && valueBounds.top < labelBounds.bottom)
+        assertTrue(valueBounds.right <= 321.dp)
+    }
+
+    @Test
     fun destinationSearch_opensBottomUpVehicleSelectionSheet_withHorizontalNonClippedText() {
         RiderRepository.updatePickupLocation(25.6093, 85.1376, "Patna Junction")
         composeRule.setContent {
             RiderGoTheme {
-                var screen by remember { mutableStateOf("search") }
-                if (screen == "search") {
-                    DestinationSearchScreen(onNavigate = { screen = it })
-                } else {
-                    VehicleFareMatrixScreen(onNavigate = { screen = it })
+                Box(modifier = Modifier.fillMaxSize().testTag("fare_matrix_test_root")) {
+                    var screen by remember { mutableStateOf("search") }
+                    if (screen == "search") {
+                        DestinationSearchScreen(onNavigate = { screen = it })
+                    } else {
+                        VehicleFareMatrixScreen(onNavigate = { screen = it })
+                    }
                 }
             }
         }
 
         composeRule.onNodeWithText("Enter drop landmark, village, hospital, pincode...").performTextInput("AIIMS Patna")
-        composeRule.waitUntil(5000) {
+        composeRule.waitUntil(45000) {
             composeRule.onAllNodesWithText("All India Institute of Medical Sciences, Phulwari Sharif, Patna 801507").fetchSemanticsNodes().isNotEmpty()
         }
         composeRule.onAllNodesWithText("All India Institute of Medical Sciences, Phulwari Sharif, Patna 801507").onFirst().performClick()
 
         // Wait for retrieve + fare_matrix transition & bottom-up vehicle sheet items
-        composeRule.waitUntil(5000) {
+        composeRule.waitUntil(45000) {
             composeRule.onAllNodesWithText("Standard E-Rickshaw").fetchSemanticsNodes().isNotEmpty()
         }
         assertEquals(1, retrieveCalls.get())
 
-        val rootBounds = composeRule.onRoot().getUnclippedBoundsInRoot()
+        val rootBounds = composeRule.onNodeWithTag("fare_matrix_test_root").getUnclippedBoundsInRoot()
         listOf("Standard E-Rickshaw", "Shared E-Rickshaw", "LIVE FARE", "SELECTED", "Apply Promo →").forEach { label ->
             val node = composeRule.onAllNodesWithText(label).onFirst()
             node.assertIsDisplayed()

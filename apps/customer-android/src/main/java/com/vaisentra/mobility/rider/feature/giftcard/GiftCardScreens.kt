@@ -1027,7 +1027,6 @@ fun GiftCardDetailsScreen(
                 Spacer(modifier = Modifier.height(6.dp))
                 Text(text = errorMessage ?: "Card not found", color = TextMuted, fontSize = 13.sp)
                 Spacer(modifier = Modifier.height(14.dp))
-                NeoButton(text = "Back to Gift Cards", onClick = { onNavigate("gift_cards_hub") })
             }
         } else {
             val card = cardDetails!!

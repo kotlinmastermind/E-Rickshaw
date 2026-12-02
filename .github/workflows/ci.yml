@@ -229,6 +229,8 @@ jobs:
           ./gradlew \
             :apps:customer-android:assembleDevDebug \
             :apps:driver-android:assembleDevDebug \
+            :apps:customer-android:assembleDevDebugAndroidTest \
+            :apps:driver-android:assembleDevDebugAndroidTest \
             :apps:customer-android:testDevDebugUnitTest \
             :apps:driver-android:testDevDebugUnitTest \
             :apps:customer-android:lintDevDebug \
@@ -240,3 +242,111 @@ jobs:
           test -f apps/customer-android/proguard-rules.pro
           test -f apps/driver-android/proguard-rules.pro
           grep -q "com.razorpay" apps/customer-android/proguard-rules.pro
+
+  android-ui-instrumentation-tests:
+    # GitHub-hosted Ubuntu runners support KVM; enable it explicitly to avoid slow TCG emulation.
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v5
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v5
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+          cache: 'gradle'
+
+      - name: Grant Gradle wrapper execute permission
+        run: chmod +x gradlew
+
+      - name: Verify Mapbox Maven token is configured
+        env:
+          MAPBOX_DOWNLOADS_TOKEN: ${{ secrets.MAPBOX_DOWNLOADS_TOKEN }}
+        run: |
+          if [ -z "$MAPBOX_DOWNLOADS_TOKEN" ]; then
+            echo "::error::Repository secret MAPBOX_DOWNLOADS_TOKEN is required to resolve Mapbox Android SDK artifacts."
+            exit 1
+          fi
+
+      - name: Materialize google-services.json for Android builds
+        env:
+          CUSTOMER_GOOGLE_SERVICES_JSON: ${{ secrets.CUSTOMER_GOOGLE_SERVICES_JSON }}
+          DRIVER_GOOGLE_SERVICES_JSON: ${{ secrets.DRIVER_GOOGLE_SERVICES_JSON }}
+        run: |
+          if [ ! -f apps/customer-android/google-services.json ]; then
+            if [ -n "$CUSTOMER_GOOGLE_SERVICES_JSON" ]; then
+              printf '%s' "$CUSTOMER_GOOGLE_SERVICES_JSON" > apps/customer-android/google-services.json
+            else
+              cp apps/customer-android/google-services.json.example apps/customer-android/google-services.json
+            fi
+          fi
+          if [ ! -f apps/driver-android/google-services.json ]; then
+            if [ -n "$DRIVER_GOOGLE_SERVICES_JSON" ]; then
+              printf '%s' "$DRIVER_GOOGLE_SERVICES_JSON" > apps/driver-android/google-services.json
+            else
+              cp apps/driver-android/google-services.json.example apps/driver-android/google-services.json
+            fi
+          fi
+
+      - name: Assemble Customer and Driver devDebug and androidTest APKs
+        env:
+          MAPBOX_DOWNLOADS_TOKEN: ${{ secrets.MAPBOX_DOWNLOADS_TOKEN }}
+          MAPBOX_PUBLIC_TOKEN: ${{ secrets.MAPBOX_PUBLIC_TOKEN }}
+        run: |
+          ./gradlew \
+            :apps:customer-android:assembleDevDebug \
+            :apps:driver-android:assembleDevDebug \
+            :apps:customer-android:assembleDevDebugAndroidTest \
+            :apps:driver-android:assembleDevDebugAndroidTest \
+            --no-daemon
+
+      # GitHub-hosted Ubuntu runners expose KVM for hardware-accelerated Android virtualization.
+      - name: Enable KVM for Android Emulator
+        run: |
+          if [ ! -e /dev/kvm ]; then
+            echo "::error::/dev/kvm is unavailable on this runner; refusing to start the emulator in software TCG mode."
+            exit 1
+          fi
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          sudo chmod 0666 /dev/kvm
+          test -r /dev/kvm && test -w /dev/kvm
+          ls -l /dev/kvm
+
+      # Keep the emulator headless; KVM accelerates guest CPU execution, SwiftShader renders graphics.
+      # The action runs each script line in a separate shell, so invoke one script file.
+      - name: Run Customer and Driver Compose UI instrumentation tests
+        uses: reactivecircus/android-emulator-runner@v2
+        env:
+          MAPBOX_DOWNLOADS_TOKEN: ${{ secrets.MAPBOX_DOWNLOADS_TOKEN }}
+          MAPBOX_PUBLIC_TOKEN: ${{ secrets.MAPBOX_PUBLIC_TOKEN }}
+        with:
+          api-level: 34
+          target: google_apis
+          arch: x86_64
+          ram-size: 3072M
+          disk-size: 6G
+          cores: 4
+          emulator-boot-timeout: 600
+          emulator-options: -no-window -no-snapshot -no-audio -no-boot-anim -gpu swiftshader
+          disable-animations: true
+          script: bash .github/scripts/run-android-instrumentation.sh
+
+      - name: Upload Android instrumentation diagnostics and reports
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: android-instrumentation-diagnostics
+          path: |
+            artifacts/android-ci/**
+            apps/customer-android/build/reports/androidTests/connected/**
+            apps/customer-android/build/outputs/apk/dev/debug/*.apk
+            apps/customer-android/build/outputs/apk/androidTest/dev/debug/*.apk
+            apps/driver-android/build/reports/androidTests/connected/**
+            apps/driver-android/build/outputs/apk/dev/debug/*.apk
+            apps/driver-android/build/outputs/apk/androidTest/dev/debug/*.apk
+          if-no-files-found: warn
+          retention-days: 7
