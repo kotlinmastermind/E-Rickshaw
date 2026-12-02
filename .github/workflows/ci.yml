@@ -315,14 +315,11 @@ jobs:
           api-level: 34
           target: google_apis
           arch: x86_64
-          cores: 4
           ram-size: 3072M
           disk-size: 6G
           disable-linux-hw-accel: true
           emulator-boot-timeout: 1200
           disable-animations: true
-          disable-spellchecker: true
-          emulator-options: -no-snapshot -no-audio -no-boot-anim -gpu swiftshader_indirect
           script: bash .github/scripts/run-android-instrumentation.sh
 
       - name: Upload Android instrumentation diagnostics and reports
