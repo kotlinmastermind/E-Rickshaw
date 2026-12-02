@@ -244,9 +244,8 @@ jobs:
           grep -q "com.razorpay" apps/customer-android/proguard-rules.pro
 
   android-ui-instrumentation-tests:
-    # Linux runners lack KVM; TCG caused emulator boot failures and CPU-starvation ANRs.
-    # Use Intel macOS so x86_64 Android Emulator can use native Hypervisor.framework acceleration.
-    runs-on: macos-15-intel
+    # GitHub-hosted Ubuntu runners support KVM; enable it explicitly to avoid slow TCG emulation.
+    runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
       - name: Checkout repository
@@ -303,9 +302,22 @@ jobs:
             :apps:driver-android:assembleDevDebugAndroidTest \
             --no-daemon
 
-      # Intel macOS provides native x86_64 virtualization; keep emulator headless.
-      # reactivecircus/android-emulator-runner@v2 executes each line of `script`
-      # in a separate `/usr/bin/sh -c` invocation, so run a single script file.
+      # GitHub-hosted Ubuntu runners expose KVM for hardware-accelerated Android virtualization.
+      - name: Enable KVM for Android Emulator
+        run: |
+          if [ ! -e /dev/kvm ]; then
+            echo "::error::/dev/kvm is unavailable on this runner; refusing to start the emulator in software TCG mode."
+            exit 1
+          fi
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          sudo chmod 0666 /dev/kvm
+          test -r /dev/kvm && test -w /dev/kvm
+          ls -l /dev/kvm
+
+      # Keep the emulator headless; KVM accelerates guest CPU execution, SwiftShader renders graphics.
+      # The action runs each script line in a separate shell, so invoke one script file.
       - name: Run Customer and Driver Compose UI instrumentation tests
         uses: reactivecircus/android-emulator-runner@v2
         env:
@@ -319,7 +331,7 @@ jobs:
           disk-size: 6G
           cores: 4
           emulator-boot-timeout: 600
-          emulator-options: -no-window -no-snapshot -no-audio -no-boot-anim -gpu host
+          emulator-options: -no-window -no-snapshot -no-audio -no-boot-anim -gpu swiftshader
           disable-animations: true
           script: bash .github/scripts/run-android-instrumentation.sh
 
