@@ -161,14 +161,14 @@ class CustomerBookingAndOtpUiTest {
         NetworkClient.clearAuthToken()
         composeRule.setContent {
             RiderGoTheme {
-                var step by remember { mutableStateOf("phone") }
+                var step by remember { mutableStateOf("auth_phone") }
                 var phone by remember { mutableStateOf("") }
-                if (step == "phone") {
+                if (step == "auth_phone") {
                     PhoneAuthScreen(
                         onNavigate = { step = it },
                         onOtpSent = { entered ->
                             phone = entered
-                            step = "otp"
+                            step = "auth_otp"
                         },
                         requestOtp = { enteredPhone ->
                             RiderRepository.pendingOtpPhone = enteredPhone
