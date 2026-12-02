@@ -244,7 +244,9 @@ jobs:
           grep -q "com.razorpay" apps/customer-android/proguard-rules.pro
 
   android-ui-instrumentation-tests:
-    runs-on: ubuntu-latest
+    # Linux runners lack KVM; TCG caused emulator boot failures and CPU-starvation ANRs.
+    # Use Intel macOS so x86_64 Android Emulator can use native Hypervisor.framework acceleration.
+    runs-on: macos-15-intel
     timeout-minutes: 60
     steps:
       - name: Checkout repository
@@ -301,14 +303,12 @@ jobs:
             :apps:driver-android:assembleDevDebugAndroidTest \
             --no-daemon
 
-      # Standard ubuntu-latest runners lack /dev/kvm, so use x86_64 with explicit
-      # software TCG emulation and pre-verify ART bytecode in run-android-instrumentation.sh.
+      # Intel macOS provides native x86_64 virtualization; keep emulator headless.
       # reactivecircus/android-emulator-runner@v2 executes each line of `script`
       # in a separate `/usr/bin/sh -c` invocation, so run a single script file.
       - name: Run Customer and Driver Compose UI instrumentation tests
         uses: reactivecircus/android-emulator-runner@v2
         env:
-          ANDROID_I_WANT_MY_TCG: "yes"
           MAPBOX_DOWNLOADS_TOKEN: ${{ secrets.MAPBOX_DOWNLOADS_TOKEN }}
           MAPBOX_PUBLIC_TOKEN: ${{ secrets.MAPBOX_PUBLIC_TOKEN }}
         with:
@@ -317,8 +317,9 @@ jobs:
           arch: x86_64
           ram-size: 3072M
           disk-size: 6G
-          disable-linux-hw-accel: true
-          emulator-boot-timeout: 1200
+          cores: 4
+          emulator-boot-timeout: 600
+          emulator-options: -no-window -no-snapshot -no-audio -no-boot-anim -gpu host
           disable-animations: true
           script: bash .github/scripts/run-android-instrumentation.sh
 
