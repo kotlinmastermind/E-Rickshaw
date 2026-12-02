@@ -29,6 +29,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.vaisentra.mobility.rider.components.*
 import com.vaisentra.mobility.rider.data.RiderRepository
+import com.vaisentra.mobility.rider.data.OtpResponse
 import com.vaisentra.mobility.rider.data.normalizeIndianPhone
 import com.vaisentra.mobility.rider.theme.*
 import kotlinx.coroutines.Dispatchers
@@ -134,7 +135,10 @@ fun BrandSplashScreen(onNavigate: (String) -> Unit = {}) {
 @Composable
 fun PhoneAuthScreen(
     onNavigate: (String) -> Unit,
-    onOtpSent: (String) -> Unit
+    onOtpSent: (String) -> Unit,
+    requestOtp: suspend (String) -> Result<OtpResponse> = { phone ->
+        RiderRepository.requestOtp(phone)
+    }
 ) {
     var phone by rememberSaveable { mutableStateOf(RiderRepository.pendingOtpPhone) }
     var isRequestingOtp by remember { mutableStateOf(false) }
@@ -178,7 +182,7 @@ fun PhoneAuthScreen(
                         isRequestingOtp = true
                         try {
                             val result = withContext(Dispatchers.IO) {
-                                RiderRepository.requestOtp(normalizedPhone)
+                                requestOtp(normalizedPhone)
                             }
                             result.onSuccess { otpResp ->
                                 if (otpResp.cooldownActive) {
