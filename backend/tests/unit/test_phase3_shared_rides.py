@@ -6,14 +6,35 @@ from backend.application.services.pool_service import PoolService
 from backend.domain.models import PooledTrip, PooledBooking, PooledTripStop, FareRule, VehicleCategory, User, CustomerProfile
 from backend.infrastructure.database.session import async_session_maker
 
+
+async def _get_mumbai_multi_seat_category_id(session) -> str:
+    """Return the explicitly seeded Sedan category used by these Mumbai pooling tests."""
+    category = (
+        await session.execute(
+            VehicleCategory.__table__.select().where(
+                VehicleCategory.code == "SEDAN",
+                VehicleCategory.is_active == True,
+            )
+        )
+    ).first()
+    assert category is not None, "Expected active SEDAN test category"
+    fare_rule = (
+        await session.execute(
+            FareRule.__table__.select().where(
+                FareRule.category_id == category.id,
+                FareRule.city_code == "MUMBAI",
+                FareRule.is_active == True,
+            )
+        )
+    ).first()
+    assert fare_rule is not None, "Expected active Mumbai fare rule for SEDAN"
+    return category.id
+
 @pytest.mark.asyncio
 async def test_shared_fare_estimate_and_savings_calculation():
     async with async_session_maker() as session:
         service = PoolService(session)
-        # Fetch Sedan category
-        rule = (await session.execute(FareRule.__table__.select().where(FareRule.is_active == True))).first()
-        assert rule is not None
-        cat_id = rule.category_id
+        cat_id = await _get_mumbai_multi_seat_category_id(session)
 
         # Calculate shared estimate for 1 seat
         est_1 = await service.calculate_shared_fare_estimate(
@@ -42,8 +63,7 @@ async def test_shared_fare_estimate_and_savings_calculation():
 async def test_atomic_seat_reservation_and_overbooking_prevention():
     async with async_session_maker() as session:
         service = PoolService(session)
-        rule = (await session.execute(FareRule.__table__.select().where(FareRule.is_active == True))).first()
-        cat_id = rule.category_id
+        cat_id = await _get_mumbai_multi_seat_category_id(session)
 
         # Create test customer
         cust_user = User(
@@ -114,8 +134,7 @@ async def test_atomic_seat_reservation_and_overbooking_prevention():
 async def test_route_matching_detour_and_rejection_reasons():
     async with async_session_maker() as session:
         service = PoolService(session)
-        rule = (await session.execute(FareRule.__table__.select().where(FareRule.is_active == True))).first()
-        cat_id = rule.category_id
+        cat_id = await _get_mumbai_multi_seat_category_id(session)
 
         # Match routes with a strict 1.0 km detour limit
         matches = await service.find_route_matches(
@@ -134,8 +153,7 @@ async def test_route_matching_detour_and_rejection_reasons():
 async def test_conservation_of_monetary_totals_in_fare_split():
     async with async_session_maker() as session:
         service = PoolService(session)
-        rule = (await session.execute(FareRule.__table__.select().where(FareRule.is_active == True))).first()
-        cat_id = rule.category_id
+        cat_id = await _get_mumbai_multi_seat_category_id(session)
 
         # Create passenger
         user = User(phone_number=f"+9198{uuid.uuid4().int % 100000000:08d}", role="customer")
@@ -183,8 +201,7 @@ async def test_conservation_of_monetary_totals_in_fare_split():
 async def test_passenger_occupancy_lifecycle_state_machine():
     async with async_session_maker() as session:
         service = PoolService(session)
-        rule = (await session.execute(FareRule.__table__.select().where(FareRule.is_active == True))).first()
-        cat_id = rule.category_id
+        cat_id = await _get_mumbai_multi_seat_category_id(session)
 
         import uuid
         user = User(phone_number=f"+9198{uuid.uuid4().int % 100000000:08d}", role="customer")

@@ -66,13 +66,19 @@ private val TOP_LEVEL_TAB_ROUTES = setOf(
     "account_hub"
 )
 
+internal fun resolveCustomerStartDestination(): String = when {
+    NetworkClient.isAuthenticated() -> "map_home"
+    RiderRepository.pendingOtpPhone.isNotBlank() -> "auth_otp"
+    else -> "splash"
+}
+
 @Composable
 fun RiderAppNavigation() {
     val navController = rememberNavController()
-    val startDestination = remember {
-        if (NetworkClient.isAuthenticated()) "map_home" else "splash"
+    val startDestination = remember { resolveCustomerStartDestination() }
+    var authPhone by rememberSaveable {
+        mutableStateOf(RiderRepository.pendingOtpPhone)
     }
-    var authPhone by rememberSaveable { mutableStateOf("") }
     var sessionChecked by rememberSaveable { mutableStateOf(!NetworkClient.isAuthenticated()) }
     val pendingNotificationRoute by RiderFcmManager.pendingNotificationRoute.collectAsState()
 
@@ -177,9 +183,26 @@ fun RiderAppNavigation() {
         sessionChecked = true
     }
 
-    // Prevent hardware back from exiting OTP / KYC / Biometric verification back to phone entry
+    // Restore the locked OTP stage even if Navigation Compose restored an older phone-entry back stack.
+    LaunchedEffect(currentRoute, sessionChecked) {
+        val pendingPhone = RiderRepository.pendingOtpPhone
+        if (
+            sessionChecked &&
+            !NetworkClient.isAuthenticated() &&
+            pendingPhone.isNotBlank() &&
+            currentRoute != "auth_otp"
+        ) {
+            authPhone = pendingPhone
+            navController.navigate("auth_otp") {
+                popUpTo(0) { inclusive = true }
+                launchSingleTop = true
+            }
+        }
+    }
+
+    // Prevent hardware Back from exiting OTP / KYC / Biometric verification.
     BackHandler(enabled = currentRoute in VERIFICATION_LOCKED_ROUTES) {
-        // Intentionally consumed: user completes verification or uses explicit header control
+        // Intentionally consumed until the verification stage completes.
     }
 
     DisposableEffect(Unit) {
@@ -247,7 +270,6 @@ fun RiderAppNavigation() {
                 composable("auth_otp") {
                     OtpVerifyScreen(
                         phone = authPhone,
-                        onBack = { navigateBack() },
                         onNavigate = { target ->
                             if (target == "map_home") {
                                 navController.navigate("map_home") {

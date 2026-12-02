@@ -28,6 +28,8 @@ import com.vaisentra.mobility.driver.feature.auth.DriverGoLoginScreen
 import com.vaisentra.mobility.driver.feature.auth.PilotLoginScreen
 import com.vaisentra.mobility.driver.feature.auth.PilotProfileScreen
 import com.vaisentra.mobility.driver.feature.auth.PilotOtpScreen
+import com.vaisentra.mobility.driver.navigation.DriverScreen
+import com.vaisentra.mobility.driver.navigation.resolveStartRoute
 import com.vaisentra.mobility.driver.feature.duty.ShiftStartScreen
 import com.vaisentra.mobility.driver.theme.DriverGoTheme
 import org.junit.After
@@ -146,7 +148,8 @@ class DriverUiAndOtpFlowTest {
     }
 
     @Test
-    fun driverOtpScreen_hasNoVirtualChangeNumberOrBackButton() {
+    fun driverOtpFlow_locksVerificationScreenAndRestoresPersistedPhoneAfterProcessCacheReload() {
+        DriverNetworkClient.clearAuthToken()
         composeRule.setContent {
             DriverGoTheme {
                 var screen by remember { mutableStateOf("auth_login") }
@@ -158,10 +161,22 @@ class DriverUiAndOtpFlowTest {
             .getString(com.vaisentra.mobility.driver.R.string.next_button_text)
         composeRule.onNodeWithText("98765 43210").performTextInput("9876543210")
         composeRule.onNodeWithText(nextLabel).performClick()
-        composeRule.waitUntil(15000) { otpSendCalls.get() == 1 }
-        assertTrue(composeRule.onAllNodesWithText("Change number").fetchSemanticsNodes().isEmpty())
-        assertTrue(composeRule.onAllNodesWithText("←").fetchSemanticsNodes().isEmpty())
+        composeRule.waitUntil(45000) {
+            otpSendCalls.get() == 1 && (
+                composeRule.onAllNodesWithText("Verify").fetchSemanticsNodes().isNotEmpty() ||
+                    composeRule.onAllNodesWithText("Verification Code").fetchSemanticsNodes().isNotEmpty()
+                )
+        }
         assertEquals(1, otpSendCalls.get())
+        DriverRepository.pendingAuthPhone = ""
+        DriverNetworkClient.reloadPendingOtpStateForTesting()
+        assertEquals("+919876543210", DriverRepository.pendingOtpPhone)
+        assertEquals(DriverScreen.PILOT_OTP, resolveStartRoute())
+        assertTrue(
+            "OTP screen must not expose Change number",
+            composeRule.onAllNodesWithText("Change number").fetchSemanticsNodes().isEmpty()
+        )
+        assertTrue(composeRule.onAllNodesWithText("←").fetchSemanticsNodes().isEmpty())
     }
 
     @Test
@@ -190,7 +205,7 @@ class DriverUiAndOtpFlowTest {
                 }
             }
         }
-        composeRule.waitUntil(15000) {
+        composeRule.waitUntil(45000) {
             composeRule.onAllNodesWithText("Commercial Driving License").fetchSemanticsNodes().isNotEmpty()
         }
         val labelBounds = composeRule.onNodeWithText("Commercial Driving License").getUnclippedBoundsInRoot()

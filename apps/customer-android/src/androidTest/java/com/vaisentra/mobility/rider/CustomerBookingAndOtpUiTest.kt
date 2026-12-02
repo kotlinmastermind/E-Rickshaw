@@ -32,6 +32,7 @@ import com.vaisentra.mobility.rider.feature.booking.VehicleFareMatrixScreen
 import com.vaisentra.mobility.rider.feature.account.AccountSettingsHubScreen
 import com.vaisentra.mobility.rider.feature.onboarding.OtpVerifyScreen
 import com.vaisentra.mobility.rider.feature.onboarding.PhoneAuthScreen
+import com.vaisentra.mobility.rider.navigation.resolveCustomerStartDestination
 import com.vaisentra.mobility.rider.theme.RiderGoTheme
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -59,12 +60,16 @@ class CustomerBookingAndOtpUiTest {
     private val otpSendCalls = AtomicInteger(0)
     private val retrieveCalls = AtomicInteger(0)
     private var originalBaseUrl: String = ""
+    private var originalMapboxToken: String = ""
 
     @Before
     fun setUp() {
         val ctx = InstrumentationRegistry.getInstrumentation().targetContext
         NetworkClient.init(ctx)
         originalBaseUrl = NetworkClient.baseUrl
+        originalMapboxToken = NetworkClient.mapboxPublicToken
+        // Keep UI layout tests deterministic without booting Mapbox native GL on software-rendered CI emulators.
+        NetworkClient.mapboxPublicToken = ""
         RiderRepository.clearOtpCooldownStateForTesting()
         otpSendCalls.set(0)
         retrieveCalls.set(0)
@@ -147,11 +152,13 @@ class CustomerBookingAndOtpUiTest {
         running.set(false)
         try { serverSocket?.close() } catch (_: Throwable) {}
         NetworkClient.baseUrl = originalBaseUrl
+        NetworkClient.mapboxPublicToken = originalMapboxToken
         RiderRepository.clearOtpCooldownStateForTesting()
     }
 
     @Test
-    fun otpVerificationScreen_hasNoVirtualBackButton() {
+    fun otpFlow_locksVerificationScreenAndRestoresPersistedPhoneAfterProcessCacheReload() {
+        NetworkClient.clearAuthToken()
         composeRule.setContent {
             RiderGoTheme {
                 var step by remember { mutableStateOf("phone") }
@@ -165,17 +172,26 @@ class CustomerBookingAndOtpUiTest {
                         }
                     )
                 } else {
-                    OtpVerifyScreen(phone = phone, onNavigate = { step = it })
+                    OtpVerifyScreen(
+                        phone = phone,
+                        onNavigate = { step = it }
+                    )
                 }
             }
         }
         composeRule.onNodeWithText("+91 XXXXX XXXXX").performTextInput("9876543210")
         composeRule.onNodeWithText("Send 6-Digit OTP").performClick()
-        composeRule.waitUntil(15000) {
+        composeRule.waitUntil(45000) {
             composeRule.onAllNodesWithText("Verification Code").fetchSemanticsNodes().isNotEmpty()
         }
         assertEquals(1, otpSendCalls.get())
-        assertTrue(composeRule.onAllNodesWithText("←").fetchSemanticsNodes().isEmpty())
+        NetworkClient.reloadPendingOtpStateForTesting()
+        assertEquals("+919876543210", RiderRepository.pendingOtpPhone)
+        assertEquals("auth_otp", resolveCustomerStartDestination())
+        assertTrue(
+            "OTP screen must not expose a Back control",
+            composeRule.onAllNodesWithText("←").fetchSemanticsNodes().isEmpty()
+        )
     }
 
     @Test
@@ -193,7 +209,7 @@ class CustomerBookingAndOtpUiTest {
                 }
             }
         }
-        composeRule.waitUntil(15000) {
+        composeRule.waitUntil(45000) {
             composeRule.onAllNodesWithText("Email Address").fetchSemanticsNodes().isNotEmpty()
         }
         val labelBounds = composeRule.onNodeWithText("Email Address").getUnclippedBoundsInRoot()
@@ -220,13 +236,13 @@ class CustomerBookingAndOtpUiTest {
         }
 
         composeRule.onNodeWithText("Enter drop landmark, village, hospital, pincode...").performTextInput("AIIMS Patna")
-        composeRule.waitUntil(15000) {
+        composeRule.waitUntil(45000) {
             composeRule.onAllNodesWithText("All India Institute of Medical Sciences, Phulwari Sharif, Patna 801507").fetchSemanticsNodes().isNotEmpty()
         }
         composeRule.onAllNodesWithText("All India Institute of Medical Sciences, Phulwari Sharif, Patna 801507").onFirst().performClick()
 
         // Wait for retrieve + fare_matrix transition & bottom-up vehicle sheet items
-        composeRule.waitUntil(15000) {
+        composeRule.waitUntil(45000) {
             composeRule.onAllNodesWithText("Standard E-Rickshaw").fetchSemanticsNodes().isNotEmpty()
         }
         assertEquals(1, retrieveCalls.get())

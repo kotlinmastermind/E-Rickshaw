@@ -26,7 +26,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -56,7 +56,8 @@ fun DriverGoVerificationScreen(
     onVerifyClick: (String) -> Unit = {},
     onResendClick: () -> Unit = {},
 ) {
-    var code by rememberSaveable { mutableStateOf(initialCode) }
+    // OTP digits stay in memory only and are not written into saved instance state.
+    var code by remember { mutableStateOf(initialCode) }
 
     Column(
         modifier = modifier
