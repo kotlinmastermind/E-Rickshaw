@@ -172,11 +172,13 @@ class DriverUiAndOtpFlowTest {
         DriverNetworkClient.reloadPendingOtpStateForTesting()
         assertEquals("+919876543210", DriverRepository.pendingOtpPhone)
         assertEquals(DriverScreen.PILOT_OTP, resolveStartRoute())
-        assertTrue(
-            "OTP screen must not expose Change number",
-            composeRule.onAllNodesWithText("Change number").fetchSemanticsNodes().isEmpty()
-        )
         assertTrue(composeRule.onAllNodesWithText("←").fetchSemanticsNodes().isEmpty())
+        composeRule.onNodeWithText("Change number").assertIsDisplayed().performClick()
+        composeRule.waitUntil(45000) {
+            composeRule.onAllNodesWithText("DriverGo").fetchSemanticsNodes().isNotEmpty()
+        }
+        assertEquals("", DriverRepository.pendingOtpPhone)
+        assertEquals(DriverScreen.PILOT_LOGIN, resolveStartRoute())
     }
 
     @Test

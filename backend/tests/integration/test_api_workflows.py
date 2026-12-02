@@ -31,6 +31,7 @@ async def test_vehicle_categories_and_location():
         categories = cat_resp.json()
         assert len(categories) >= 3
         assert any(c["code"] == "SEDAN" for c in categories)
+        assert all(c.get("is_active") is True for c in categories)
 
         # Autocomplete
         auto_resp = await client.get("/api/v1/location/autocomplete?q=Taj")

@@ -220,8 +220,8 @@ class DriverWorkflowRouter(
     val navController: NavHostController
 ) {
     fun navigateTo(screen: DriverScreen) {
-        if (screen == DriverScreen.DUTY_DASHBOARD) {
-            navController.navigate(DriverScreen.DUTY_DASHBOARD.name) {
+        if (screen == DriverScreen.DUTY_DASHBOARD || screen == DriverScreen.PILOT_LOGIN) {
+            navController.navigate(screen.name) {
                 popUpTo(0) {
                     inclusive = true
                 }
@@ -343,9 +343,9 @@ fun DriverNavigation() {
         }
     }
 
-    // OTP is a locked authentication stage. Complete verification before leaving it.
+    // OTP is a locked authentication stage for system Back; users exit via the explicit Change number link.
     BackHandler(enabled = currentRoute == DriverScreen.PILOT_OTP.name) {
-        // Intentionally consume system Back; no Change Number action is exposed.
+        // Intentionally consumed system Back.
     }
 
     // Screens whose former header action returned directly to the duty dashboard.

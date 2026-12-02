@@ -229,6 +229,7 @@ async def list_vehicle_categories(
             "description": c.description,
             "icon_url": c.icon_url,
             "capacity": c.capacity,
+            "is_active": c.is_active,
             "sort_order": c.sort_order,
             # Part 3 Specs (Features 51-74)
             "legroom_inches": getattr(c, "legroom_inches", 40.0),

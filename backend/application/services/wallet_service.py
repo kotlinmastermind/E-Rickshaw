@@ -177,7 +177,10 @@ class WalletService:
         if not allow_negative and wallet.balance_cents < amount_cents:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
-                detail=f"Insufficient wallet balance. Available: {wallet.balance_cents} cents, Required: {amount_cents} cents"
+                detail=(
+                    f"Insufficient wallet balance. Available: ₹{wallet.balance_cents / 100.0:.2f}, "
+                    f"Required: ₹{amount_cents / 100.0:.2f}"
+                ),
             )
 
         new_balance = wallet.balance_cents - amount_cents

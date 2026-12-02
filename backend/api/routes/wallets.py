@@ -15,7 +15,7 @@ from sqlalchemy.exc import IntegrityError
 
 from backend.infrastructure.database.session import get_db
 from backend.api.deps import get_current_user, get_current_admin
-from backend.domain.models import User, Payment, PaymentEvent, PaymentOrderAttempt
+from backend.domain.models import User, CustomerProfile, Payment, PaymentEvent, PaymentOrderAttempt
 from backend.application.services.wallet_service import WalletService
 from backend.application.services.payment_service import PaymentService
 from backend.application.services.settlement_advanced_service import SettlementAdvancedService
@@ -86,10 +86,13 @@ async def create_wallet_topup_order(
     stmt = select(Payment).where(Payment.idempotency_key == scoped_idem)
     payment = (await db.execute(stmt)).scalar_one_or_none()
     if not payment:
+        customer_profile_id = (
+            await db.execute(select(CustomerProfile.id).where(CustomerProfile.user_id == actor_user_id))
+        ).scalar_one_or_none()
         payment = Payment(
             ride_id=None,
             user_id=actor_user_id,
-            customer_id=None,
+            customer_id=customer_profile_id,
             amount_cents=payload.amount_cents,
             currency=payload.currency,
             status="CREATED",
@@ -104,9 +107,14 @@ async def create_wallet_topup_order(
         try:
             await db.commit()
             await db.refresh(payment)
-        except IntegrityError:
+        except IntegrityError as exc:
             await db.rollback()
-            payment = (await db.execute(stmt)).scalar_one()
+            payment = (await db.execute(stmt)).scalar_one_or_none()
+            if not payment:
+                raise HTTPException(
+                    status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                    detail="Unable to initialize wallet top-up payment record.",
+                ) from exc
 
     if payment.user_id != actor_user_id or payment.purpose != "WALLET_TOPUP":
         raise HTTPException(

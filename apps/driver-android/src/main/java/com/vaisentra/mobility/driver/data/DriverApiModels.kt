@@ -92,7 +92,8 @@ data class VehicleCategoryDto(
     @SerializedName("name") val name: String,
     @SerializedName("description") val description: String? = null,
     @SerializedName("capacity") val capacity: Int = 4,
-    @SerializedName("is_active") val isActive: Boolean = true,
+    // Nullable because Gson bypasses Kotlin default values when backend omits "is_active".
+    @SerializedName("is_active") val isActive: Boolean? = null,
     @SerializedName("sort_order") val sortOrder: Int = 0
 )
 

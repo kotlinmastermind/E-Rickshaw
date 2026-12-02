@@ -106,6 +106,10 @@ def test_alembic_upgrade_downgrade_cycle(monkeypatch):
         for col_name in ("storage_path", "mime_type", "file_size_bytes", "created_at"):
             assert photo_cols[col_name]["nullable"] is False, f"{col_name} should be NOT NULL"
 
+        payment_cols = {c["name"]: c for c in inspector.get_columns("payments")}
+        assert payment_cols["customer_id"]["nullable"] is True
+        assert payment_cols["ride_id"]["nullable"] is True
+
         payment_indexes = {ix["name"] for ix in inspector.get_indexes("payments")}
         assert "ix_payments_provider_order_id_unique" not in payment_indexes
         engine.dispose()
@@ -118,8 +122,8 @@ def test_alembic_upgrade_downgrade_cycle(monkeypatch):
         # Zero schema drift check
         command.check(cfg)
 
-        # Downgrade 1 revision and verify verified_places removed
-        command.downgrade(cfg, "-1")
+        # Downgrade to before verified_places (20261129_02) and verify verified_places removed
+        command.downgrade(cfg, "20261129_02")
         engine = create_engine(test_url)
         inspector = inspect(engine)
         assert "verified_places" not in set(inspector.get_table_names())
@@ -138,6 +142,10 @@ def test_alembic_upgrade_downgrade_cycle(monkeypatch):
         command.check(cfg)
 
     finally:
+        try:
+            engine.dispose()
+        except Exception:
+            pass
         if os.path.exists(temp_path):
             os.remove(temp_path)
 

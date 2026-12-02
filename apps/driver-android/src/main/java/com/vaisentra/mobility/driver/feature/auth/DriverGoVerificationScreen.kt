@@ -55,6 +55,7 @@ fun DriverGoVerificationScreen(
     canResend: Boolean = resendTimerText == "00:00",
     onVerifyClick: (String) -> Unit = {},
     onResendClick: () -> Unit = {},
+    onChangeNumberClick: (() -> Unit)? = null,
 ) {
     // OTP digits stay in memory only and are not written into saved instance state.
     var code by remember { mutableStateOf(initialCode) }
@@ -161,6 +162,23 @@ fun DriverGoVerificationScreen(
                                 modifier = Modifier.size(20.dp),
                             )
                         }
+                    }
+                }
+
+                if (onChangeNumberClick != null) {
+                    Spacer(modifier = Modifier.height(16.dp))
+                    Box(
+                        modifier = Modifier.fillMaxWidth(),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = "Change number",
+                            color = if (!isVerifying) Color(0xFFFF5A26) else Color(0xFF6E6862),
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            textDecoration = TextDecoration.Underline,
+                            modifier = Modifier.clickable(enabled = !isVerifying) { onChangeNumberClick() },
+                        )
                     }
                 }
             }

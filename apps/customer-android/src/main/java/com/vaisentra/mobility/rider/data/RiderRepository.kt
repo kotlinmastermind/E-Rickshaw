@@ -1615,7 +1615,7 @@ object RiderRepository {
                 _corporateAccount.value = res.body()
                 Result.success(res.body()!!)
             } else {
-                val err = res.errorBody()?.string() ?: "HTTP ${res.code()}"
+                val err = parseApiErrorMessage(res.errorBody()?.string(), "Request failed (HTTP ${res.code()})")
                 Result.failure(IllegalStateException(err))
             }
         } catch (e: Exception) {
@@ -2295,7 +2295,7 @@ object RiderRepository {
                 fetchWalletBalance()
                 Result.success(body)
             } else {
-                val err = res.errorBody()?.string() ?: "HTTP ${res.code()}"
+                val err = parseApiErrorMessage(res.errorBody()?.string(), "Request failed (HTTP ${res.code()})")
                 Result.failure(IllegalStateException(err))
             }
         } catch (e: Exception) {
@@ -2513,7 +2513,11 @@ object RiderRepository {
                     if (res.code() in 400..499) {
                         NetworkClient.checkoutSessionStore.clearScopedIdempotencyKey(intentScopeKey)
                     }
-                    _topupState.value = TopupState.Error("Order creation failed: HTTP ${res.code()}")
+                    val errMsg = parseApiErrorMessage(
+                        res.errorBody()?.string(),
+                        "Order creation failed: HTTP ${res.code()}"
+                    )
+                    _topupState.value = TopupState.Error(errMsg)
                 }
             } catch (e: Exception) {
                 _topupState.value = TopupState.Error(e.message ?: "Network error creating top-up order")

@@ -672,6 +672,11 @@ fun PilotOtpScreen(onNavigate: (String) -> Unit) {
                     }
                 }
             }
+        },
+        onChangeNumberClick = {
+            DriverRepository.pendingOtpPhone = ""
+            DriverRepository.pendingAuthPhone = ""
+            onNavigate("auth_login")
         }
     )
 }

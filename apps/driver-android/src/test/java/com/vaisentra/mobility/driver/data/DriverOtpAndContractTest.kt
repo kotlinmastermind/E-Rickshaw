@@ -219,4 +219,19 @@ class DriverOtpAndContractTest {
         // Sanity check haversineMeters
         assertTrue(haversineMeters(28.6139, 77.2090, 28.6149, 77.2090) > 100.0)
     }
+
+    @Test
+    fun vehicleCategoryDto_treatsOmittedIsActiveAsActiveAndFiltersExplicitFalse() {
+        val json = """
+            [
+              {"id": "cat-1", "code": "E_RICKSHAW_STANDARD", "name": "Standard E-Rickshaw", "capacity": 4, "sort_order": 1},
+              {"id": "cat-2", "code": "BIKE", "name": "Bike", "capacity": 1, "is_active": true, "sort_order": 2},
+              {"id": "cat-3", "code": "OLD", "name": "Inactive", "capacity": 3, "is_active": false, "sort_order": 3}
+            ]
+        """.trimIndent()
+        val parsed = gson.fromJson(json, Array<VehicleCategoryDto>::class.java).toList()
+        val active = DriverRepository.filterActiveVehicleCategories(parsed)
+        assertEquals(2, active.size)
+        assertEquals(listOf("cat-1", "cat-2"), active.map { it.id })
+    }
 }

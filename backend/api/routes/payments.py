@@ -268,10 +268,13 @@ async def create_razorpay_order(
     if not payment:
         notes = dict(payload.notes or {})
         notes["user_id"] = actor_user_id
+        customer_profile_id = (
+            await db.execute(select(CustomerProfile.id).where(CustomerProfile.user_id == actor_user_id))
+        ).scalar_one_or_none()
         payment = Payment(
             ride_id=None,
             user_id=actor_user_id,
-            customer_id=None,
+            customer_id=customer_profile_id,
             amount_cents=amount_paise,
             currency="INR",
             status="CREATED",
@@ -285,9 +288,14 @@ async def create_razorpay_order(
         try:
             await db.commit()
             await db.refresh(payment)
-        except IntegrityError:
+        except IntegrityError as exc:
             await db.rollback()
-            payment = (await db.execute(stmt_gen)).scalar_one()
+            payment = (await db.execute(stmt_gen)).scalar_one_or_none()
+            if not payment:
+                raise HTTPException(
+                    status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                    detail="Unable to initialize payment record.",
+                ) from exc
 
     if payment.user_id != actor_user_id:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Idempotency key belongs to another user.")

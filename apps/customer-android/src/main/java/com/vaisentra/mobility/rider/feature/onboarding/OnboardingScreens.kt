@@ -23,6 +23,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -374,6 +375,21 @@ fun OtpVerifyScreen(
                                 isResending = false
                             }
                         }
+                    }
+            )
+
+            Spacer(modifier = Modifier.height(12.dp))
+            Text(
+                text = "Change number",
+                color = if (!isLoading && !isResending) ElectricCyan else TextDim,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.SemiBold,
+                textDecoration = TextDecoration.Underline,
+                modifier = Modifier
+                    .align(Alignment.CenterHorizontally)
+                    .clickable(enabled = !isLoading && !isResending) {
+                        RiderRepository.pendingOtpPhone = ""
+                        onNavigate("auth_phone")
                     }
             )
         }

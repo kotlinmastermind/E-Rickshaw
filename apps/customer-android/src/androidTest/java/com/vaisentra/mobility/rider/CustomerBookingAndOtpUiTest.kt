@@ -192,6 +192,12 @@ class CustomerBookingAndOtpUiTest {
             "OTP screen must not expose a Back control",
             composeRule.onAllNodesWithText("←").fetchSemanticsNodes().isEmpty()
         )
+        composeRule.onNodeWithText("Change number").assertIsDisplayed().performClick()
+        composeRule.waitUntil(45000) {
+            composeRule.onAllNodesWithText("Send 6-Digit OTP").fetchSemanticsNodes().isNotEmpty()
+        }
+        assertEquals("", RiderRepository.pendingOtpPhone)
+        assertEquals("auth_phone", resolveCustomerStartDestination())
     }
 
     @Test

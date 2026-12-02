@@ -686,11 +686,14 @@ object DriverRepository {
         }
     }
 
+    internal fun filterActiveVehicleCategories(raw: List<VehicleCategoryDto>): List<VehicleCategoryDto> =
+        raw.filter { it.isActive != false }
+
     suspend fun fetchVehicleCategories(): Result<List<VehicleCategoryDto>> {
         return try {
             val res = DriverNetworkClient.apiService.getVehicleCategories()
             if (res.isSuccessful && res.body() != null) {
-                val list = res.body()!!.filter { it.isActive }
+                val list = filterActiveVehicleCategories(res.body()!!)
                 _vehicleCategories.value = list
                 Result.success(list)
             } else {
