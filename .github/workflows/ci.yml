@@ -244,6 +244,7 @@ jobs:
           grep -q "com.razorpay" apps/customer-android/proguard-rules.pro
 
   android-ui-instrumentation-tests:
+    # GitHub-hosted Ubuntu runners support KVM; enable it explicitly to avoid slow TCG emulation.
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
@@ -301,10 +302,22 @@ jobs:
             :apps:driver-android:assembleDevDebugAndroidTest \
             --no-daemon
 
-      # Standard ubuntu-latest runners lack /dev/kvm, so use x86_64 with explicit
-      # software TCG emulation and pre-verify ART bytecode in run-android-instrumentation.sh.
-      # reactivecircus/android-emulator-runner@v2 executes each line of `script`
-      # in a separate `/usr/bin/sh -c` invocation, so run a single script file.
+      # GitHub-hosted Ubuntu runners expose KVM for hardware-accelerated Android virtualization.
+      - name: Enable KVM for Android Emulator
+        run: |
+          if [ ! -e /dev/kvm ]; then
+            echo "::error::/dev/kvm is unavailable on this runner; refusing to start the emulator in software TCG mode."
+            exit 1
+          fi
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          sudo chmod 0666 /dev/kvm
+          test -r /dev/kvm && test -w /dev/kvm
+          ls -l /dev/kvm
+
+      # Keep the emulator headless; KVM accelerates guest CPU execution, SwiftShader renders graphics.
+      # The action runs each script line in a separate shell, so invoke one script file.
       - name: Run Customer and Driver Compose UI instrumentation tests
         uses: reactivecircus/android-emulator-runner@v2
         env:
@@ -317,8 +330,9 @@ jobs:
           arch: x86_64
           ram-size: 3072M
           disk-size: 6G
-          disable-linux-hw-accel: true
-          emulator-boot-timeout: 1200
+          cores: 4
+          emulator-boot-timeout: 600
+          emulator-options: -no-window -no-snapshot -no-audio -no-boot-anim -gpu swiftshader
           disable-animations: true
           script: bash .github/scripts/run-android-instrumentation.sh
 
