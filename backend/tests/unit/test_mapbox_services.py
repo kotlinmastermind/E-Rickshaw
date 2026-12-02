@@ -808,3 +808,12 @@ async def test_location_config_never_exposes_sk_secret_and_reports_valid_pk(monk
         assert body_sk["mapbox_public_token"] == ""
         assert body_sk["token_valid_prefix"] is False
         assert body_sk["has_secret_token_misconfiguration"] is True
+
+        monkeypatch.setattr(settings, "MAPBOX_PUBLIC_TOKEN", "pk.your_mapbox_placeholder_token_value")
+        ph_res = await client.get("/api/v1/location/config")
+        assert ph_res.status_code == 200
+        body_ph = ph_res.json()
+        assert body_ph["mapbox_public_token"] == ""
+        assert body_ph["token_configured"] is False
+        assert body_ph["token_valid_prefix"] is False
+        assert body_ph["has_secret_token_misconfiguration"] is False

@@ -31,6 +31,8 @@ import com.mapbox.common.MapboxOptions
 import com.mapbox.geojson.Point
 import com.mapbox.maps.CameraOptions
 import com.mapbox.maps.Style
+import com.mapbox.maps.coroutine.mapLoadedEvents
+import com.mapbox.maps.coroutine.mapLoadingErrorEvents
 import com.mapbox.maps.extension.compose.MapEffect
 import com.mapbox.maps.extension.compose.MapboxMap
 import com.mapbox.maps.extension.compose.animation.viewport.rememberMapViewportState
@@ -42,10 +44,15 @@ import com.mapbox.maps.plugin.gestures.OnMoveListener
 import com.mapbox.maps.plugin.gestures.gestures
 import com.mapbox.maps.viewannotation.geometry
 import com.mapbox.maps.viewannotation.viewAnnotationOptions
+import com.vaisentra.mobility.driver.data.DriverMapboxErrorClassification
+import com.vaisentra.mobility.driver.data.DriverMapboxErrorKind
+import com.vaisentra.mobility.driver.data.DriverMapboxTokenAndErrorEvaluator
 import com.vaisentra.mobility.driver.data.DriverRepository
 import com.vaisentra.mobility.driver.data.NativeLocationEvaluator
 import com.vaisentra.mobility.driver.theme.*
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlin.math.abs
 import kotlin.math.atan2
 import kotlin.math.cos
@@ -120,27 +127,70 @@ fun DriverMapboxLiveView(
     }
 
     val scope = rememberCoroutineScope()
+    var selectedStyleUri by remember { mutableStateOf(Style.DARK) }
     val repoMapToken by DriverRepository.mapboxAccessToken.collectAsState()
-    val hasMapboxToken = remember(repoMapToken) {
-        repoMapToken.isNotBlank() || try {
-            MapboxOptions.accessToken.isNotBlank()
-        } catch (_: Throwable) {
-            false
-        }
+    var resolvedToken by remember {
+        mutableStateOf(DriverMapboxTokenAndErrorEvaluator.sanitizePublicToken(repoMapToken))
     }
-    var mapLoadError by remember { mutableStateOf(false) }
+    var tokenVerified by remember { mutableStateOf(false) }
+    var mapLoadError by remember { mutableStateOf<DriverMapboxErrorClassification?>(null) }
+    var retryCounter by remember { mutableIntStateOf(0) }
 
     val hasDriverFix = NativeLocationEvaluator.isValidCoordinate(driverLat, driverLng)
     val hasTargetFix = targetLat != null && targetLng != null &&
         NativeLocationEvaluator.isValidCoordinate(targetLat, targetLng)
 
-    if (!hasMapboxToken || mapLoadError) {
-        LaunchedEffect(hasMapboxToken, mapLoadError) {
-            if (!hasMapboxToken) {
-                DriverRepository.fetchMapConfig()
-            } else if (mapLoadError) {
-                onMapUnavailable?.invoke()
+    LaunchedEffect(retryCounter, selectedStyleUri) {
+        tokenVerified = false
+        mapLoadError = null
+        val check = withContext(Dispatchers.IO) {
+            DriverRepository.verifyMapboxAccess(
+                styleUri = selectedStyleUri,
+                forceRefresh = retryCounter > 0
+            )
+        }
+        val clean = DriverMapboxTokenAndErrorEvaluator.sanitizePublicToken(DriverRepository.mapboxAccessToken.value)
+        if (clean.isNotBlank()) {
+            try {
+                MapboxOptions.accessToken = clean
+            } catch (_: Throwable) {
             }
+        }
+        resolvedToken = clean
+        mapLoadError = if (check.isReady) null else check.classification
+        tokenVerified = true
+    }
+
+    if (!tokenVerified) {
+        Box(
+            modifier = modifier
+                .fillMaxSize()
+                .background(PilotCanvas)
+                .padding(16.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                CircularProgressIndicator(color = PilotElectricCyan, modifier = Modifier.size(28.dp))
+                Text(
+                    text = "Verifying Mapbox tiles...",
+                    color = PilotTextMuted,
+                    fontSize = 12.sp
+                )
+            }
+        }
+        return
+    }
+
+    if (resolvedToken.isBlank() || mapLoadError != null) {
+        val activeError = mapLoadError ?: DriverMapboxTokenAndErrorEvaluator.classifyMapError(
+            rawMessage = null,
+            token = resolvedToken
+        )
+        LaunchedEffect(activeError) {
+            onMapUnavailable?.invoke()
         }
         Box(
             modifier = modifier
@@ -154,10 +204,24 @@ fun DriverMapboxLiveView(
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Text(
-                    text = if (mapLoadError) "Offline / Map Tiles Unavailable" else "Initializing Live Map...",
-                    color = PilotTextWhite,
+                    text = activeError.title,
+                    color = if (activeError.kind == DriverMapboxErrorKind.FORBIDDEN_403) PilotCrimson else PilotTextWhite,
                     fontSize = 14.sp,
                     fontWeight = FontWeight.Bold,
+                    textAlign = TextAlign.Center
+                )
+                activeError.httpStatusCode?.let { code ->
+                    Text(
+                        text = "HTTP $code",
+                        color = PilotCrimson,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+                Text(
+                    text = activeError.userMessage,
+                    color = PilotTextMuted,
+                    fontSize = 11.sp,
                     textAlign = TextAlign.Center
                 )
                 if (hasDriverFix) {
@@ -178,8 +242,8 @@ fun DriverMapboxLiveView(
                 }
                 OutlinedButton(
                     onClick = {
-                        mapLoadError = false
-                        scope.launch { DriverRepository.fetchMapConfig() }
+                        mapLoadError = null
+                        retryCounter++
                     }
                 ) {
                     Text("Retry Map", color = PilotElectricCyan, fontSize = 12.sp)
@@ -199,7 +263,6 @@ fun DriverMapboxLiveView(
 
     val indiaOverviewPoint = remember { Point.fromLngLat(78.9629, 20.5937) }
 
-    var selectedStyleUri by remember { mutableStateOf(Style.DARK) }
     var showStyleSwitcher by remember { mutableStateOf(false) }
     var isFollowMode by remember { mutableStateOf(true) }
     var lastCameraLat by remember { mutableDoubleStateOf(Double.NaN) }
@@ -287,25 +350,36 @@ fun DriverMapboxLiveView(
             .background(PilotCanvas)
     ) {
         // 1. Native Compose Mapbox Map
-        MapboxMap(
-            modifier = Modifier.fillMaxSize(),
-            mapViewportState = mapViewportState,
-            style = {
-                MapStyle(style = selectedStyleUri)
-            }
-        ) {
-            MapEffect(Unit) { mapView ->
-                mapView.gestures.addOnMoveListener(object : OnMoveListener {
-                    override fun onMoveBegin(detector: MoveGestureDetector) {
-                        isFollowMode = false
-                    }
-                    override fun onMove(detector: MoveGestureDetector): Boolean = false
-                    override fun onMoveEnd(detector: MoveGestureDetector) {}
-                })
-                mapView.mapboxMap.subscribeMapLoadingError {
-                    mapLoadError = true
+        key(retryCounter, selectedStyleUri) {
+            MapboxMap(
+                modifier = Modifier.fillMaxSize(),
+                mapViewportState = mapViewportState,
+                style = {
+                    MapStyle(style = selectedStyleUri)
                 }
-            }
+            ) {
+                MapEffect(selectedStyleUri, retryCounter) { mapView ->
+                    mapView.gestures.addOnMoveListener(object : OnMoveListener {
+                        override fun onMoveBegin(detector: MoveGestureDetector) {
+                            isFollowMode = false
+                        }
+                        override fun onMove(detector: MoveGestureDetector): Boolean = false
+                        override fun onMoveEnd(detector: MoveGestureDetector) {}
+                    })
+                    launch {
+                        mapView.mapboxMap.mapLoadingErrorEvents.collect { errorEvent ->
+                            mapLoadError = DriverMapboxTokenAndErrorEvaluator.classifyMapError(
+                                rawMessage = errorEvent.message,
+                                token = resolvedToken.ifBlank { null }
+                            )
+                        }
+                    }
+                    launch {
+                        mapView.mapboxMap.mapLoadedEvents.collect {
+                            mapLoadError = null
+                        }
+                    }
+                }
 
             // A. Driver EV Marker (Heading Indicator) — only when valid live GPS fix exists
             if (driverPoint != null) {
@@ -348,6 +422,7 @@ fun DriverMapboxLiveView(
                     }
                 }
             }
+        }
         }
 
         // 2. Cockpit Quick Map Controls (Recenter & Style Mode)

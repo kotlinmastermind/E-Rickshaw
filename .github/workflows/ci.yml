@@ -192,14 +192,30 @@ jobs:
       - name: Grant Gradle wrapper execute permission
         run: chmod +x gradlew
 
-      - name: Verify Mapbox Maven token is configured
+      - name: Verify Mapbox Maven and Public tokens are configured
         env:
           MAPBOX_DOWNLOADS_TOKEN: ${{ secrets.MAPBOX_DOWNLOADS_TOKEN }}
+          MAPBOX_PUBLIC_TOKEN: ${{ secrets.MAPBOX_PUBLIC_TOKEN }}
         run: |
           if [ -z "$MAPBOX_DOWNLOADS_TOKEN" ]; then
             echo "::error::Repository secret MAPBOX_DOWNLOADS_TOKEN is required to resolve Mapbox Android SDK artifacts."
             exit 1
           fi
+          if [ -z "$MAPBOX_PUBLIC_TOKEN" ]; then
+            echo "::error::Repository secret MAPBOX_PUBLIC_TOKEN is required for both Customer and Driver Android apps."
+            exit 1
+          fi
+          case "$MAPBOX_PUBLIC_TOKEN" in
+            sk.*)
+              echo "::error::MAPBOX_PUBLIC_TOKEN must be a public pk. token, never an sk. secret token."
+              exit 1
+              ;;
+            pk.*) ;;
+            *)
+              echo "::error::MAPBOX_PUBLIC_TOKEN must start with the pk. public token prefix."
+              exit 1
+              ;;
+          esac
 
       - name: Materialize google-services.json for Android builds
         env:
@@ -228,6 +244,8 @@ jobs:
         run: |
           ./gradlew \
             :apps:customer-android:assembleDevDebug \
+            :apps:customer-android:assembleStagingDebug \
+            :apps:customer-android:assembleProdRelease \
             :apps:driver-android:assembleDevDebug \
             :apps:customer-android:assembleDevDebugAndroidTest \
             :apps:driver-android:assembleDevDebugAndroidTest \
@@ -261,14 +279,30 @@ jobs:
       - name: Grant Gradle wrapper execute permission
         run: chmod +x gradlew
 
-      - name: Verify Mapbox Maven token is configured
+      - name: Verify Mapbox Maven and Public tokens are configured
         env:
           MAPBOX_DOWNLOADS_TOKEN: ${{ secrets.MAPBOX_DOWNLOADS_TOKEN }}
+          MAPBOX_PUBLIC_TOKEN: ${{ secrets.MAPBOX_PUBLIC_TOKEN }}
         run: |
           if [ -z "$MAPBOX_DOWNLOADS_TOKEN" ]; then
             echo "::error::Repository secret MAPBOX_DOWNLOADS_TOKEN is required to resolve Mapbox Android SDK artifacts."
             exit 1
           fi
+          if [ -z "$MAPBOX_PUBLIC_TOKEN" ]; then
+            echo "::error::Repository secret MAPBOX_PUBLIC_TOKEN is required for both Customer and Driver Android apps."
+            exit 1
+          fi
+          case "$MAPBOX_PUBLIC_TOKEN" in
+            sk.*)
+              echo "::error::MAPBOX_PUBLIC_TOKEN must be a public pk. token, never an sk. secret token."
+              exit 1
+              ;;
+            pk.*) ;;
+            *)
+              echo "::error::MAPBOX_PUBLIC_TOKEN must start with the pk. public token prefix."
+              exit 1
+              ;;
+          esac
 
       - name: Materialize google-services.json for Android builds
         env:

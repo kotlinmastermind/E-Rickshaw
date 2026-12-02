@@ -3,6 +3,7 @@ package com.vaisentra.mobility.rider
 import android.app.Application
 import android.util.Log
 import com.vaisentra.mobility.rider.data.NetworkClient
+import com.vaisentra.mobility.rider.data.RiderRepository
 import com.vaisentra.mobility.rider.fcm.RiderFcmManager
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -22,10 +23,11 @@ class RiderApplication : Application() {
         // Load persisted auth and Mapbox configuration before any startup UI composition.
         NetworkClient.init(this)
 
-        // Defer FCM initialization, FirebaseApp bootstrap, and keep-alive warmup off the main thread.
+        // Defer FCM initialization, Mapbox SDK token registration, and keep-alive warmup off the main thread.
         appScope.launch {
             RiderFcmManager.init(this@RiderApplication)
             RiderFcmManager.syncTokenIfAuthenticated(this@RiderApplication)
+            RiderRepository.ensureMapboxTokenReady()
         }
 
         warmupAndKeepAliveBackend(NetworkClient.baseUrl)

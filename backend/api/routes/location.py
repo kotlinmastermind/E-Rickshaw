@@ -617,11 +617,19 @@ async def get_map_config():
     from backend.core.config import settings
     raw_token = (settings.MAPBOX_PUBLIC_TOKEN or "").strip()
     is_secret_misconfig = raw_token.lower().startswith("sk.")
-    safe_public_token = "" if is_secret_misconfig else raw_token
+    placeholder_fragments = ("placeholder", "changeme", "your_token", "your-token", "your_mapbox", "<mapbox", "example")
+    is_valid_public = (
+        not is_secret_misconfig
+        and raw_token.startswith("pk.")
+        and len(raw_token) >= 20
+        and not any(ch.isspace() for ch in raw_token)
+        and not any(frag in raw_token.lower() for frag in placeholder_fragments)
+    )
+    safe_public_token = raw_token if is_valid_public else ""
     return {
         "mapbox_public_token": safe_public_token,
         "token_configured": bool(safe_public_token),
-        "token_valid_prefix": safe_public_token.startswith("pk."),
+        "token_valid_prefix": is_valid_public,
         "has_secret_token_misconfiguration": is_secret_misconfig,
         "default_center": {"latitude": 28.6139, "longitude": 77.2090},
         "styles": {

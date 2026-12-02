@@ -4,16 +4,31 @@ val localProps = Properties().apply {
     val f = rootProject.file("local.properties")
     if (f.exists()) f.inputStream().use { load(it) }
 }
-val mapboxPublicToken: String = (
-    localProps.getProperty("MAPBOX_PUBLIC_TOKEN")?.trim()?.takeIf { it.isNotEmpty() }
-        ?: System.getenv("MAPBOX_PUBLIC_TOKEN")?.trim()?.takeIf { it.isNotEmpty() }
-        ?: ""
-)
-if (mapboxPublicToken.startsWith("sk.", ignoreCase = true)) {
-    throw GradleException(
-        "SECURITY ERROR: Mapbox secret tokens (sk.) must never be embedded into the Android APK. Configure a public pk. token."
-    )
+fun resolveAndValidateMapboxPublicToken(): String {
+    val gradlePropToken = providers.gradleProperty("MAPBOX_PUBLIC_TOKEN").orNull?.trim()?.takeIf { it.isNotEmpty() }
+    val envToken = System.getenv("MAPBOX_PUBLIC_TOKEN")?.trim()?.takeIf { it.isNotEmpty() }
+    val localPropToken = localProps.getProperty("MAPBOX_PUBLIC_TOKEN")?.trim()?.takeIf { it.isNotEmpty() }
+    val resolved = gradlePropToken ?: envToken ?: localPropToken ?: ""
+    val lower = resolved.lowercase()
+    val placeholders = listOf("placeholder", "changeme", "your_token", "your-token", "your_mapbox", "<mapbox", "example")
+    if (resolved.startsWith("sk.", ignoreCase = true)) {
+        throw GradleException(
+            "SECURITY ERROR: Mapbox secret tokens (sk.) must never be embedded into the Android APK. Configure a public pk. token."
+        )
+    }
+    if (resolved.isBlank()) {
+        throw GradleException(
+            "CONFIGURATION ERROR: MAPBOX_PUBLIC_TOKEN is blank or missing. Set a valid Mapbox public (pk.) token in MAPBOX_PUBLIC_TOKEN environment variable or local.properties."
+        )
+    }
+    if (placeholders.any { lower.contains(it) } || !resolved.startsWith("pk.") || resolved.length < 20 || resolved.any { it.isWhitespace() }) {
+        throw GradleException(
+            "CONFIGURATION ERROR: MAPBOX_PUBLIC_TOKEN must be a valid non-placeholder Mapbox public (pk.) token."
+        )
+    }
+    return resolved
 }
+val mapboxPublicToken: String = resolveAndValidateMapboxPublicToken()
 val escapedMapboxPublicToken: String = mapboxPublicToken
     .replace("\\", "\\\\")
     .replace("\"", "\\\"")
