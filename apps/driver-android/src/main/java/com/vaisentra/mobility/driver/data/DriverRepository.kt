@@ -1089,24 +1089,35 @@ object DriverRepository {
         permit: String,
         color: String = "Electric Green",
         year: Int = 2025
-    ): Result<Boolean> {
+    ): Result<String> {
         return try {
             val res = DriverNetworkClient.apiService.updateActiveVehicle(
                 VehicleUpdateDto(
                     licensePlate = plate.trim().uppercase(),
                     model = model.trim(),
                     rcNumber = rc.trim().uppercase(),
-                    permitNumber = permit.trim().uppercase(),
+                    permitNumber = permit.trim().uppercase().takeIf { it.isNotBlank() },
                     color = color.trim(),
                     year = year
                 )
             )
             if (res.isSuccessful) {
+                val body = res.body()
+                val status = body?.get("status")?.toString()?.trim()?.uppercase()
+                val isActiveVehicle = (body?.get("is_active_vehicle") as? Boolean)
+                    ?: (body?.get("is_active") as? Boolean)
+                val backendMessage = body?.get("message")?.toString()?.takeIf { it.isNotBlank() }
                 fetchDriverVehicles()
                 fetchDriverProfile()
-                Result.success(true)
+                val displayMessage = when {
+                    status == "PENDING_VERIFICATION" || isActiveVehicle == false ->
+                        "Registered for Admin Fleet Verification"
+                    backendMessage != null -> backendMessage
+                    else -> "Vehicle details updated in database!"
+                }
+                Result.success(displayMessage)
             } else {
-                val err = res.errorBody()?.string() ?: "HTTP ${res.code()}"
+                val err = parseApiErrorMessage(res.errorBody()?.string(), "HTTP ${res.code()}")
                 Result.failure(IllegalStateException(err))
             }
         } catch (e: Exception) {
@@ -1400,7 +1411,13 @@ object DriverRepository {
         }
         scope.launch {
             try {
-                val res = DriverNetworkClient.apiService.collectCash(CashCollectRequest(rideId = rideId))
+                val amountTenderedCents = rupeesToPaise(amountTendered)
+                val res = DriverNetworkClient.apiService.collectCash(
+                    CashCollectRequest(
+                        rideId = rideId,
+                        amountTenderedCents = amountTenderedCents
+                    )
+                )
                 if (res.isSuccessful) {
                     clearSettlementState()
                     fetchEarningsSummary()
@@ -1417,6 +1434,13 @@ object DriverRepository {
 
     fun onNewDispatchOfferReceived(offer: DispatchOfferDto) {
         _activeOffer.value = offer
+    }
+
+    fun onDispatchRefresh() {
+        scope.launch {
+            launch { fetchActiveOffers() }
+            launch { fetchActiveRide() }
+        }
     }
 
     fun handleRideCancelledByPassenger() {
@@ -2089,6 +2113,25 @@ object DriverRepository {
             } else {
                 _sharedPoolTrip.value = null
                 Result.failure(IllegalStateException("getSharedTripForRide failed: HTTP ${res.code()}"))
+            }
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    suspend fun updatePoolOccupancy(bookingId: String, rideId: String, eventType: String): Result<Boolean> {
+        if (bookingId.isBlank()) return Result.failure(IllegalArgumentException("Missing booking ID"))
+        return try {
+            val res = DriverNetworkClient.apiService.updatePoolOccupancy(
+                bookingId = bookingId,
+                body = mapOf("event_type" to eventType.trim().uppercase())
+            )
+            if (res.isSuccessful) {
+                if (rideId.isNotBlank()) fetchSharedTripForRide(rideId)
+                Result.success(true)
+            } else {
+                val err = parseApiErrorMessage(res.errorBody()?.string(), "Occupancy update failed: HTTP ${res.code()}")
+                Result.failure(IllegalStateException(err))
             }
         } catch (e: Exception) {
             Result.failure(e)

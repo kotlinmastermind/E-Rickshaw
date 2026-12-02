@@ -3,6 +3,7 @@ from zoneinfo import ZoneInfo
 import json
 import logging
 import os
+import re
 import uuid
 from typing import Dict, Any, List, Optional, Tuple
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -19,10 +20,140 @@ from backend.core.config import settings
 
 logger = logging.getLogger("backend.driver")
 
+_DUMMY_VEHICLE_PLACEHOLDER_TOKENS = {
+    "N/A",
+    "NA",
+    "NONE",
+    "NULL",
+    "TBD",
+    "UNKNOWN",
+    "PLACEHOLDER",
+}
+_DUMMY_VEHICLE_PLACEHOLDER_COMPACT = {
+    "DL01ER2026",
+    "DL012025RC88341",
+    "AITPDEL202699124",
+    "ERICKSHAWSTD",
+}
+
+
 class DriverService:
     def __init__(self, db: AsyncSession):
         self.db = db
         self.storage = get_storage_provider()
+
+    @staticmethod
+    def _validate_vehicle_text(value: Any, field_name: str, *, uppercase: bool = False) -> str:
+        """Validate a non-empty, non-placeholder vehicle field value."""
+        if value is None or isinstance(value, bool) or not isinstance(value, (str, int, float)):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"{field_name} must be a non-empty value.",
+            )
+        cleaned = " ".join(str(value).strip().split())
+        if not cleaned:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"{field_name} cannot be blank.",
+            )
+        upper_val = cleaned.upper()
+        compact_val = re.sub(r"[^A-Z0-9]", "", upper_val)
+        if upper_val in _DUMMY_VEHICLE_PLACEHOLDER_TOKENS or compact_val in _DUMMY_VEHICLE_PLACEHOLDER_COMPACT:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"{field_name} cannot use placeholder or dummy sample values.",
+            )
+        return upper_val if uppercase else cleaned
+
+    @staticmethod
+    def _validate_vehicle_year(value: Any) -> int:
+        """Validate vehicle model year within a realistic operational range."""
+        if value is None or isinstance(value, bool):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="year must be a valid integer.",
+            )
+        try:
+            year_int = int(value)
+        except (TypeError, ValueError):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="year must be a valid integer.",
+            )
+        max_year = datetime.now(timezone.utc).year + 1
+        if year_int < 2000 or year_int > max_year:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"year must be between 2000 and {max_year}.",
+            )
+        return year_int
+
+    async def _resolve_vehicle_category_for_registration(
+        self, driver: DriverProfile, data: Dict[str, Any]
+    ) -> VehicleCategory:
+        """Resolve an active VehicleCategory from payload category_id or driver's stored preference."""
+        if "category_id" in data:
+            cat_ref = self._validate_vehicle_text(data.get("category_id"), "category_id")
+            cat = (
+                await self.db.execute(
+                    select(VehicleCategory).where(
+                        or_(VehicleCategory.id == cat_ref, VehicleCategory.code == cat_ref.upper())
+                    )
+                )
+            ).scalars().first()
+            if not cat:
+                raise HTTPException(
+                    status_code=status.HTTP_404_NOT_FOUND,
+                    detail="Vehicle category not found.",
+                )
+            if not cat.is_active:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="Selected vehicle category is inactive.",
+                )
+            return cat
+
+        preferred_refs = [
+            item.strip()
+            for item in (driver.preferred_vehicle_categories or "").split(",")
+            if item.strip()
+        ]
+        if not preferred_refs:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="category_id is required when registering a vehicle.",
+            )
+
+        candidates = (
+            await self.db.execute(
+                select(VehicleCategory).where(
+                    or_(
+                        VehicleCategory.id.in_(preferred_refs),
+                        VehicleCategory.code.in_([ref.upper() for ref in preferred_refs]),
+                    )
+                )
+            )
+        ).scalars().all()
+        if not candidates:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Requested vehicle category was not found.",
+            )
+
+        by_key: Dict[str, VehicleCategory] = {}
+        for cat in candidates:
+            by_key[cat.id] = cat
+            by_key[cat.code.upper()] = cat
+
+        for ref in preferred_refs:
+            matched = by_key.get(ref) or by_key.get(ref.upper())
+            if matched and matched.is_active:
+                return matched
+
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Driver's requested vehicle category is inactive.",
+        )
 
     async def get_or_create_profile(self, user_id: str) -> DriverProfile:
         """Return the already-registered driver profile; never invent identity credentials."""
@@ -176,8 +307,12 @@ class DriverService:
         stmt = (
             select(Vehicle, DriverVehicleAssignment)
             .join(DriverVehicleAssignment, DriverVehicleAssignment.vehicle_id == Vehicle.id)
-            .where(DriverVehicleAssignment.driver_id == driver.id)
-            .order_by(DriverVehicleAssignment.is_active.desc(), DriverVehicleAssignment.assigned_at.desc())
+            .where(
+                DriverVehicleAssignment.driver_id == driver.id,
+                DriverVehicleAssignment.is_active.is_(True),
+                Vehicle.is_active.is_(True),
+            )
+            .order_by(DriverVehicleAssignment.assigned_at.desc())
         )
         res = await self.db.execute(stmt)
         row = res.first()
@@ -185,12 +320,13 @@ class DriverService:
             v, a = row
             return {
                 "vehicle_id": v.id,
-                "model": f"{v.make or ''} {v.model or ''}".strip() or "Mahindra Treo EV",
-                "license_plate": v.license_plate or "DL-01-ER-2026",
-                "color": v.color or "Electric Green",
-                "year": v.year or 2025,
-                "rc_number": v.rc_number or "DL-01-2025-RC88341",
-                "permit_number": v.permit_number or "AITP-DEL-2026-99124",
+                "category_id": v.category_id,
+                "model": f"{v.make or ''} {v.model or ''}".strip(),
+                "license_plate": v.license_plate,
+                "color": v.color,
+                "year": v.year,
+                "rc_number": v.rc_number,
+                "permit_number": v.permit_number,
                 "is_active_vehicle": a.is_active,
                 "is_active": v.is_active
             }
@@ -205,29 +341,47 @@ class DriverService:
         stmt = (
             select(Vehicle, DriverVehicleAssignment)
             .join(DriverVehicleAssignment, DriverVehicleAssignment.vehicle_id == Vehicle.id)
-            .where(DriverVehicleAssignment.driver_id == driver.id)
+            .where(
+                DriverVehicleAssignment.driver_id == driver.id,
+                DriverVehicleAssignment.unassigned_at.is_(None),
+            )
             .order_by(DriverVehicleAssignment.is_active.desc(), DriverVehicleAssignment.assigned_at.desc())
         )
         res = await self.db.execute(stmt)
         row = res.first()
         if row:
             v, a = row
-            if "license_plate" in data and data["license_plate"]:
-                v.license_plate = str(data["license_plate"]).strip().upper()
-            if "model" in data and data["model"]:
-                v.model = str(data["model"]).strip()
-            if "rc_number" in data and data["rc_number"]:
-                v.rc_number = str(data["rc_number"]).strip().upper()
-            if "permit_number" in data and data["permit_number"]:
-                v.permit_number = str(data["permit_number"]).strip().upper()
-            if "color" in data and data["color"]:
-                v.color = str(data["color"]).strip()
-            if "year" in data and data["year"]:
-                v.year = int(data["year"])
+            if "license_plate" in data:
+                new_plate = self._validate_vehicle_text(data["license_plate"], "license_plate", uppercase=True)
+                dup_plate = (
+                    await self.db.execute(
+                        select(Vehicle.id).where(Vehicle.license_plate == new_plate, Vehicle.id != v.id)
+                    )
+                ).scalar_one_or_none()
+                if dup_plate:
+                    raise HTTPException(
+                        status_code=status.HTTP_409_CONFLICT,
+                        detail=f"Vehicle with registration plate '{new_plate}' already exists.",
+                    )
+                v.license_plate = new_plate
+            if "make" in data:
+                v.make = self._validate_vehicle_text(data["make"], "make")
+            if "model" in data:
+                v.model = self._validate_vehicle_text(data["model"], "model")
+            if "rc_number" in data:
+                v.rc_number = self._validate_vehicle_text(data["rc_number"], "rc_number", uppercase=True)
+            if "permit_number" in data:
+                v.permit_number = self._validate_vehicle_text(data["permit_number"], "permit_number", uppercase=True)
+            if "color" in data:
+                v.color = self._validate_vehicle_text(data["color"], "color")
+            if "year" in data:
+                v.year = self._validate_vehicle_year(data["year"])
             await self.db.commit()
             await self.db.refresh(v)
+            is_verified_active = bool(v.is_active and a.is_active)
             return {
                 "vehicle_id": v.id,
+                "category_id": v.category_id,
                 "model": f"{v.make or ''} {v.model or ''}".strip(),
                 "license_plate": v.license_plate,
                 "color": v.color,
@@ -236,24 +390,55 @@ class DriverService:
                 "permit_number": v.permit_number,
                 "is_active_vehicle": a.is_active,
                 "is_active": v.is_active,
-                "message": "Vehicle compliance record updated in database."
+                "message": (
+                    "Vehicle compliance record updated in database."
+                    if is_verified_active
+                    else "Vehicle compliance record updated and remains pending Admin fleet verification."
+                ),
             }
         else:
-            cat_stmt = select(VehicleCategory).limit(1)
-            cat_res = await self.db.execute(cat_stmt)
-            cat = cat_res.scalar_one_or_none()
-            cat_id = cat.id if cat else "e-rickshaw-std"
+            cat = await self._resolve_vehicle_category_for_registration(driver, data)
+            license_plate = self._validate_vehicle_text(data.get("license_plate"), "license_plate", uppercase=True)
+            model_input = self._validate_vehicle_text(data.get("model"), "model")
+            rc_number = self._validate_vehicle_text(data.get("rc_number"), "rc_number", uppercase=True)
+
+            dup_plate = (
+                await self.db.execute(select(Vehicle.id).where(Vehicle.license_plate == license_plate))
+            ).scalar_one_or_none()
+            if dup_plate:
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail=f"Vehicle with registration plate '{license_plate}' already exists.",
+                )
+
+            if "make" in data:
+                make_val = self._validate_vehicle_text(data["make"], "make")
+                model_val = model_input
+            elif len(model_input.split()) > 1:
+                make_val, model_val = model_input.split(None, 1)
+            else:
+                make_val = ""
+                model_val = model_input
+
+            color_val = self._validate_vehicle_text(data["color"], "color") if "color" in data else ""
+            year_val = self._validate_vehicle_year(data["year"]) if "year" in data else datetime.now(timezone.utc).year
+
+            permit_number: Optional[str] = None
+            if "permit_number" in data and data["permit_number"] is not None:
+                raw_permit = str(data["permit_number"]).strip()
+                if raw_permit:
+                    permit_number = self._validate_vehicle_text(raw_permit, "permit_number", uppercase=True)
 
             v = Vehicle(
-                category_id=cat_id,
-                make="Mahindra",
-                model=str(data.get("model", "Treo EV")),
-                license_plate=str(data.get("license_plate", "DL-01-ER-2026")).strip().upper(),
-                color=str(data.get("color", "Electric Green")),
-                year=int(data.get("year", 2025)),
-                rc_number=str(data.get("rc_number", "DL-01-2025-RC88341")).strip().upper(),
-                permit_number=str(data.get("permit_number", "AITP-DEL-2026-99124")).strip().upper(),
-                is_active=True
+                category_id=cat.id,
+                make=make_val,
+                model=model_val,
+                license_plate=license_plate,
+                color=color_val,
+                year=year_val,
+                rc_number=rc_number,
+                permit_number=permit_number,
+                is_active=False,
             )
             self.db.add(v)
             await self.db.flush()
@@ -261,22 +446,24 @@ class DriverService:
             assign = DriverVehicleAssignment(
                 driver_id=driver.id,
                 vehicle_id=v.id,
-                is_active=True
+                is_active=False,
             )
             self.db.add(assign)
             await self.db.commit()
             await self.db.refresh(v)
             return {
                 "vehicle_id": v.id,
-                "model": f"{v.make} {v.model}",
+                "category_id": v.category_id,
+                "model": f"{v.make or ''} {v.model or ''}".strip(),
                 "license_plate": v.license_plate,
                 "color": v.color,
                 "year": v.year,
                 "rc_number": v.rc_number,
                 "permit_number": v.permit_number,
-                "is_active_vehicle": True,
-                "is_active": True,
-                "message": "Vehicle registered and saved in database."
+                "is_active_vehicle": False,
+                "is_active": False,
+                "status": "PENDING_VERIFICATION",
+                "message": "Vehicle registered for Admin fleet verification and remains inactive until approved by Fleet Administration.",
             }
 
     async def submit_preshift_inspection(

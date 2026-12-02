@@ -23,6 +23,7 @@ import com.google.zxing.BarcodeFormat
 import com.google.zxing.qrcode.QRCodeWriter
 import com.vaisentra.mobility.driver.components.*
 import com.vaisentra.mobility.driver.data.DriverRepository
+import com.vaisentra.mobility.driver.data.RidePaymentStatusDto
 import com.vaisentra.mobility.driver.theme.*
 import kotlinx.coroutines.launch
 
@@ -56,22 +57,35 @@ fun TripCompletedFareScreen(
     onShowToast: (String) -> Unit = {}
 ) {
     val offer by DriverRepository.activeOffer.collectAsState()
+    val activeRide by DriverRepository.activeRide.collectAsState()
     val rideId by DriverRepository.currentRideId.collectAsState()
     val breakdown by DriverRepository.rideBreakdown.collectAsState()
+    var paymentStatus by remember { mutableStateOf<RidePaymentStatusDto?>(null) }
     var isFinishing by remember { mutableStateOf(false) }
 
     LaunchedEffect(rideId) {
         if (rideId.isNotBlank()) {
             DriverRepository.fetchRideBreakdown(rideId)
+            paymentStatus = DriverRepository.verifyRideUpiPaymentStatus(rideId).getOrNull()
         }
     }
 
     val totalFare = breakdown?.fareBreakdown?.grossFareRupees
         ?.takeIf { it > 0.0 }
         ?: offer?.estimatedFareRupees?.takeIf { it > 0.0 }
+        ?: paymentStatus?.amountCents?.takeIf { it > 0 }?.let { it / 100.0 }
     val driverGross = breakdown?.driverGrossEarningsRupees
         ?.takeIf { it > 0.0 }
         ?: offer?.estimatedDriverEarningsRupees?.takeIf { it > 0.0 }
+    val paymentMethod = (
+        paymentStatus?.paymentMethod?.takeIf { it.isNotBlank() }
+            ?: activeRide?.paymentMethod?.takeIf { it.isNotBlank() }
+            ?: offer?.paymentMode?.takeIf { it.isNotBlank() }
+            ?: "CASH"
+    ).trim().uppercase()
+    val isCashlessRide = paymentMethod in setOf("WALLET", "UPI", "CARD", "RAZORPAY", "CORPORATE")
+    val isPaymentConfirmed = paymentStatus?.settlementConfirmed == true ||
+        (isCashlessRide && paymentStatus?.gatewayVerified == true)
 
     Column(
         modifier = Modifier
@@ -103,7 +117,14 @@ fun TripCompletedFareScreen(
                             fontSize = if (totalFare != null) 36.sp else 22.sp,
                             fontWeight = FontWeight.ExtraBold
                         )
-                        Spacer(Modifier.height(4.dp))
+                        Spacer(Modifier.height(6.dp))
+                        val badgeColor = if (isPaymentConfirmed) EmeraldPrimary else if (isCashlessRide) ElectricCyan else AmberWarning
+                        CockpitBadge(
+                            text = "PAYMENT: $paymentMethod" + (paymentStatus?.status?.takeIf { it.isNotBlank() }?.let { " • $it" } ?: ""),
+                            backgroundColor = badgeColor.copy(alpha = 0.18f),
+                            textColor = badgeColor
+                        )
+                        Spacer(Modifier.height(6.dp))
                         Text(
                             text = if (driverGross != null) "Pilot Gross Earnings: ₹${"%.2f".format(driverGross)}" else "Gross Earnings: Pending Calculation",
                             color = if (driverGross != null) CockpitTextSecondary else PilotAmber,
@@ -121,13 +142,17 @@ fun TripCompletedFareScreen(
             item {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     CockpitButton(
-                        text = if (totalFare != null) "COLLECT CASH (₹${"%.2f".format(totalFare)})" else "CANNOT COLLECT CASH (FARE MISSING)",
-                        enabled = totalFare != null,
+                        text = when {
+                            isCashlessRide -> "CASHLESS RIDE ($paymentMethod)"
+                            totalFare != null -> "COLLECT CASH (₹${"%.2f".format(totalFare)})"
+                            else -> "CANNOT COLLECT CASH (FARE MISSING)"
+                        },
+                        enabled = !isCashlessRide && totalFare != null,
                         onClick = onCollectCash,
                         modifier = Modifier.fillMaxWidth()
                     )
                     CockpitButton(
-                        text = "SHOW DYNAMIC UPI QR TO COMMUTER",
+                        text = "VERIFY IN-APP PAYMENT (RAZORPAY)",
                         onClick = onCollectUpi,
                         modifier = Modifier.fillMaxWidth(),
                         isOutlined = true

@@ -233,6 +233,11 @@ interface RiderApiService {
         @Body body: Map<String, @JvmSuppressWildcards Any>
     ): Response<Map<String, Any>>
 
+    @GET("api/v1/pools/{trip_id}/messages")
+    suspend fun getPoolMessages(
+        @Path("trip_id") tripId: String
+    ): Response<List<PoolMessageDto>>
+
     @POST("api/v1/pools/{trip_id}/messages")
     suspend fun sendPoolMessage(
         @Path("trip_id") tripId: String,

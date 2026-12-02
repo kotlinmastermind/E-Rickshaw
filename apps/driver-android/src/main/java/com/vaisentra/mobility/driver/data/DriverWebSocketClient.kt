@@ -125,6 +125,9 @@ object DriverWebSocketClient {
     private val _isRideTrackingConnected = MutableStateFlow(false)
     val isRideTrackingConnected: StateFlow<Boolean> = _isRideTrackingConnected.asStateFlow()
 
+    @Volatile
+    var onDispatchRefresh: (() -> Unit)? = { DriverRepository.onDispatchRefresh() }
+
     private fun handleSessionRevoked() {
         isManualShutdown = true
         mainHandler.removeCallbacksAndMessages(null)
@@ -213,12 +216,20 @@ object DriverWebSocketClient {
                 if (text == "pong") return
                 try {
                     val json = JSONObject(text)
-                    val eventType = json.optString("event", json.optString("type", ""))
+                    val eventType = json.optString("event")
+                        .ifBlank { json.optString("type") }
+                        .ifBlank { json.optString("event_type") }
+                        .trim()
+                        .uppercase()
 
                     when {
                         eventType == "SESSION_REVOKED" -> {
                             Log.w(TAG, "Dispatch WebSocket session revoked by backend.")
                             handleSessionRevoked()
+                        }
+                        eventType == "DISPATCH_REFRESH" -> {
+                            Log.i(TAG, "Dispatch refresh received; syncing active offers and ride.")
+                            onDispatchRefresh?.invoke()
                         }
                         eventType == "DISPATCH_OFFER" -> {
                             val offer = parseDispatchOfferJson(text)

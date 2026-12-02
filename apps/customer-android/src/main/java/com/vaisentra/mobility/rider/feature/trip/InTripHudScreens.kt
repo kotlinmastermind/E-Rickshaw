@@ -63,22 +63,27 @@ fun DispatchRadarScreen(onNavigate: (String) -> Unit) {
     var isCancelling by remember { mutableStateOf(false) }
 
     LaunchedEffect(activeRide?.status) {
-        val s = activeRide?.status
-        if (s == "ASSIGNED" || s == "ARRIVED" || s == "IN_PROGRESS") {
-            onNavigate("pilot_assigned")
+        val s = activeRide?.status?.trim()?.uppercase()
+        when (s) {
+            "ASSIGNED", "ARRIVED", "IN_PROGRESS" -> onNavigate("pilot_assigned")
+            "EXPIRED", "CANCELLED" -> {
+                DialogController.showToast("No drivers accepted nearby / Ride cancelled")
+                onNavigate("map_home")
+            }
         }
     }
 
     LaunchedEffect(searchTimer, noPilotsAvailable) {
         if (noPilotsAvailable) return@LaunchedEffect
-        while (searchTimer > 0 && activeRide?.status !in listOf("ASSIGNED", "ARRIVED", "IN_PROGRESS")) {
+        val resolvedStatuses = listOf("ASSIGNED", "ARRIVED", "IN_PROGRESS", "EXPIRED", "CANCELLED")
+        while (searchTimer > 0 && activeRide?.status?.trim()?.uppercase() !in resolvedStatuses) {
             delay(1000L)
             searchTimer--
             if (searchTimer % 3 == 0) {
                 RiderRepository.fetchActiveRide()
             }
         }
-        if (activeRide?.status !in listOf("ASSIGNED", "ARRIVED", "IN_PROGRESS") && searchTimer <= 0) {
+        if (activeRide?.status?.trim()?.uppercase() !in resolvedStatuses && searchTimer <= 0) {
             noPilotsAvailable = true
         }
     }
@@ -501,13 +506,21 @@ fun VehicleRcDocumentScreen(onNavigate: (String) -> Unit) {
             NeoCard {
                 Text(text = "Vehicle Registration Certificate", color = TextWhite, fontSize = 15.sp, fontWeight = FontWeight.Bold)
                 Spacer(modifier = Modifier.height(10.dp))
-                val plate = vehicleData?.get("license_plate")?.toString() ?: activeRide?.vehiclePlate ?: "Not Available"
-                val chassis = vehicleData?.get("chassis_number")?.toString() ?: "Not Available"
+                val vehicleModel = activeRide?.vehicleModel?.takeIf { it.isNotBlank() }
+                    ?: activeRide?.driver?.vehicleModel?.takeIf { it.isNotBlank() }
+                    ?: vehicleData?.get("vehicle_model")?.toString()?.takeIf { it.isNotBlank() }
+                    ?: "Electric Rickshaw"
+                val plate = vehicleData?.get("license_plate")?.toString()?.takeIf { it.isNotBlank() }
+                    ?: activeRide?.vehiclePlate?.takeIf { it.isNotBlank() }
+                    ?: activeRide?.driver?.vehiclePlate?.takeIf { it.isNotBlank() }
+                    ?: "Not Available"
+                val chassis = vehicleData?.get("chassis_number")?.toString()?.takeIf { it.isNotBlank() } ?: "Not Available"
                 val specs = listOf(
+                    "Vehicle Model" to vehicleModel,
                     "Plate Number" to plate,
                     "Chassis Number" to chassis,
                     "Fuel Category" to "100% Battery Electric (Zero Emission)",
-                    "PUC Fitness Expiry" to (vehicleData?.get("puc_expiry")?.toString() ?: "Active"),
+                    "PUC Fitness Expiry" to (vehicleData?.get("puc_expiry")?.toString()?.takeIf { it.isNotBlank() } ?: "Active"),
                     "Commercial Permit" to "All Delhi NCR Micro-Transit",
                     "Insurance Status" to "Comprehensive Insured"
                 )
@@ -654,8 +667,8 @@ fun TelemetryHudScreen(onNavigate: (String) -> Unit) {
 
     val pickupLat = activeRide?.pickupLatitude ?: bookingDraft.pickupLat
     val pickupLng = activeRide?.pickupLongitude ?: bookingDraft.pickupLng
-    val destLat = bookingDraft.destinationLat
-    val destLng = bookingDraft.destinationLng
+    val destLat = activeRide?.destinationLatitude?.takeIf { it != 0.0 } ?: bookingDraft.destinationLat
+    val destLng = activeRide?.destinationLongitude?.takeIf { it != 0.0 } ?: bookingDraft.destinationLng
     val driverLat = activeRide?.driverLat
     val driverLng = activeRide?.driverLng
 
@@ -981,7 +994,10 @@ fun TelemetryHudScreen(onNavigate: (String) -> Unit) {
         }
 
         Spacer(modifier = Modifier.height(16.dp))
-        val isTripDone = activeRide?.status == "COMPLETED"
+        val lastCompletedRide by RiderRepository.lastCompletedRide.collectAsState()
+        val rideReceipt by RiderRepository.rideReceipt.collectAsState()
+        val isTripDone = activeRide?.status?.equals("COMPLETED", ignoreCase = true) == true ||
+            (activeRide == null && (lastCompletedRide != null || rideReceipt != null))
         NeoButton(
             text = when {
                 isRefreshing -> "Refreshing Status..."
@@ -994,11 +1010,17 @@ fun TelemetryHudScreen(onNavigate: (String) -> Unit) {
                     onNavigate("ride_receipt")
                 } else {
                     scope.launch {
+                        val currentRideId = activeRide?.id
                         isRefreshing = true
                         val res = withContext(Dispatchers.IO) { RiderRepository.fetchActiveRide() }
                         isRefreshing = false
                         val latest = res.getOrNull() ?: RiderRepository.activeRide.value
-                        if (latest?.status == "COMPLETED") {
+                        val completedRide = RiderRepository.lastCompletedRide.value
+                        val fetchedReceipt = RiderRepository.rideReceipt.value
+                        val isCompleted = latest?.status?.equals("COMPLETED", ignoreCase = true) == true ||
+                            (completedRide != null && (currentRideId.isNullOrBlank() || completedRide.id == currentRideId)) ||
+                            (fetchedReceipt != null && (currentRideId.isNullOrBlank() || fetchedReceipt.rideId == currentRideId))
+                        if (isCompleted) {
                             onNavigate("ride_receipt")
                         } else if (res.isFailure) {
                             DialogController.showToast("Could not refresh ride status.")

@@ -142,6 +142,9 @@ object RiderRepository {
     private val _activeRide = MutableStateFlow<ActiveRideDto?>(null)
     val activeRide: StateFlow<ActiveRideDto?> = _activeRide.asStateFlow()
 
+    private val _lastCompletedRide = MutableStateFlow<ActiveRideDto?>(null)
+    val lastCompletedRide: StateFlow<ActiveRideDto?> = _lastCompletedRide.asStateFlow()
+
     private val _rideHistory = MutableStateFlow<List<ActiveRideDto>>(emptyList())
     val rideHistory: StateFlow<List<ActiveRideDto>> = _rideHistory.asStateFlow()
 
@@ -196,12 +199,28 @@ object RiderRepository {
     private val _myGiftCards = MutableStateFlow<List<GiftCardSummaryDto>>(emptyList())
     val myGiftCards: StateFlow<List<GiftCardSummaryDto>> = _myGiftCards.asStateFlow()
 
+    fun clearCompletedRide() {
+        _lastCompletedRide.value = null
+        _rideReceipt.value = null
+    }
+
+    fun clearSessionState() {
+        activeRideSyncJob?.cancel()
+        RiderWebSocketClient.disconnect()
+        _activeRide.value = null
+        _lastCompletedRide.value = null
+        _rideReceipt.value = null
+        _activePoolTripId.value = null
+    }
+
     suspend fun fetchFareRules() {
         try {
             val res = NetworkClient.apiService.getFareRules()
             if (res.isSuccessful && res.body() != null) {
                 _fareRules.value = res.body()!!.filter { it.isActive }
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (_: Exception) {
         }
     }
@@ -430,6 +449,7 @@ object RiderRepository {
             // Persist the verified session before clearing the pending OTP marker. If the
             // process stops between these operations, startup sees the authenticated session.
             NetworkClient.setAuthToken(token, authResponse.refreshToken?.trim())
+            clearCompletedRide()
             otpCooldownEndElapsedMs.remove(normalized)
             otpIdempotencyKeys.remove(normalized)
             pendingOtpPhone = ""
@@ -478,9 +498,12 @@ object RiderRepository {
         return try {
             val res = NetworkClient.apiService.cancelRide(rideId, mapOf("reason" to reason))
             if (res.isSuccessful) {
-                updateActiveRideStatus("CANCELLED")
+                updateActiveRideStatus(rideId, "CANCELLED")
+                _activeRide.value = null
                 Result.success(true)
             } else Result.failure(Exception("Failed to cancel"))
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Result.failure(e)
         }
@@ -490,9 +513,16 @@ object RiderRepository {
         return try {
             val res = NetworkClient.apiService.getRideReceipt(rideId)
             if (res.isSuccessful && res.body() != null) {
-                _rideReceipt.value = res.body()
-                Result.success(res.body())
+                val receipt = res.body()!!
+                _rideReceipt.value = receipt
+                val completed = _lastCompletedRide.value
+                if (completed != null && completed.id == rideId) {
+                    _lastCompletedRide.value = buildCompletedRideSnapshot(completed, receipt)
+                }
+                Result.success(receipt)
             } else Result.success(_rideReceipt.value)
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Result.success(_rideReceipt.value)
         }
@@ -740,13 +770,22 @@ object RiderRepository {
 
     suspend fun bookSharedPool(req: PoolBookingRequest): Result<PoolTripDto?> {
         return try {
+            clearCompletedRide()
             val res = NetworkClient.apiService.bookPool(req)
             if (res.isSuccessful) {
-                res.body()?.id?.takeIf { it.isNotBlank() }?.let { _activePoolTripId.value = it }
-                Result.success(res.body())
+                val body = res.body()
+                body?.id?.takeIf { it.isNotBlank() }?.let { _activePoolTripId.value = it }
+                val rideId = body?.rideId?.takeIf { it.isNotBlank() }
+                if (rideId != null) {
+                    fetchActiveRide()
+                    RiderWebSocketClient.connectRideTracking(rideId)
+                }
+                Result.success(body)
             } else {
                 Result.failure(Exception(parseApiErrorMessage(res.errorBody()?.string(), "Failed to book pool")))
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Result.failure(e)
         }
@@ -823,6 +862,7 @@ object RiderRepository {
         stops: List<IntermediateStopInput>? = _bookingDraft.value.stops.takeIf { it.isNotEmpty() }
     ): Result<ActiveRideDto> {
         return try {
+            clearCompletedRide()
             val request = RideBookingRequest(
                 estimateId = estimateId,
                 categoryId = categoryId,
@@ -848,7 +888,7 @@ object RiderRepository {
                 .getOrCreateScopedIdempotencyKey(bookingIntentKey, "ride_booking")
             val response = NetworkClient.apiService.requestRide(request, idempotencyKey)
             if (response.isSuccessful && response.body() != null) {
-                val ride = response.body()!!
+                val ride = resolveActiveRideFields(response.body()!!)
                 NetworkClient.checkoutSessionStore.clearScopedIdempotencyKey(bookingIntentKey)
                 _activeRide.value = ride
                 RiderWebSocketClient.connectRideTracking(ride.id)
@@ -859,8 +899,55 @@ object RiderRepository {
                 val errBody = parseApiErrorMessage(raw, "Booking failed: HTTP ${response.code()}")
                 Result.failure(Exception(errBody))
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Result.failure(e)
+        }
+    }
+
+    private fun resolveActiveRideFields(
+        ride: ActiveRideDto,
+        previous: ActiveRideDto? = null
+    ): ActiveRideDto {
+        val sameRidePrev = previous?.takeIf { it.id == ride.id }
+        return ride.copy(
+            driverName = ride.driver?.name?.takeIf { it.isNotBlank() } ?: ride.driverName,
+            driverPhone = ride.driver?.phone?.takeIf { it.isNotBlank() } ?: ride.driverPhone,
+            driverRating = ride.driver?.rating ?: ride.driverRating,
+            vehiclePlate = ride.driver?.vehiclePlate?.takeIf { it.isNotBlank() } ?: ride.vehiclePlate,
+            vehicleModel = ride.driver?.vehicleModel?.takeIf { it.isNotBlank() } ?: ride.vehicleModel,
+            driverLat = ride.driverLat ?: sameRidePrev?.driverLat,
+            driverLng = ride.driverLng ?: sameRidePrev?.driverLng,
+            speedKmh = ride.speedKmh ?: sameRidePrev?.speedKmh
+        )
+    }
+
+    private fun buildCompletedRideSnapshot(
+        ride: ActiveRideDto,
+        receipt: RideReceiptDto?
+    ): ActiveRideDto {
+        val totalCents = if (receipt != null && receipt.totalAmountRupees > 0.0) {
+            kotlin.math.round(receipt.totalAmountRupees * 100.0).toInt()
+        } else {
+            ride.totalFareCents
+        }
+        return resolveActiveRideFields(ride).copy(
+            status = "COMPLETED",
+            totalFareCents = totalCents,
+            paymentMethod = receipt?.paymentMethod ?: ride.paymentMethod,
+            paymentStatus = receipt?.paymentStatus ?: ride.paymentStatus
+        )
+    }
+
+    private suspend fun tryFetchReceipt(rideId: String): RideReceiptDto? {
+        return try {
+            val receiptRes = NetworkClient.apiService.getRideReceipt(rideId)
+            if (receiptRes.isSuccessful) receiptRes.body() else null
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            null
         }
     }
 
@@ -869,7 +956,7 @@ object RiderRepository {
         activeRideSyncJob = scope.launch {
             var lastPollElapsedMs = monotonicClockMs()
             while (_activeRide.value != null &&
-                _activeRide.value?.status !in listOf("COMPLETED", "CANCELLED", "EXPIRED")
+                _activeRide.value?.status?.trim()?.uppercase() !in listOf("COMPLETED", "CANCELLED", "EXPIRED")
             ) {
                 kotlinx.coroutines.delay(4000L)
                 val nowElapsed = monotonicClockMs()
@@ -880,18 +967,42 @@ object RiderRepository {
                 }
                 lastPollElapsedMs = nowElapsed
                 try {
+                    val prev = _activeRide.value
                     val res = NetworkClient.apiService.getActiveRide()
                     val updated = res.body()?.activeRide
+                    val updatedStatus = updated?.status?.trim()?.uppercase().orEmpty()
                     if (res.isSuccessful && updated != null && updated.id == rideId &&
-                        updated.status !in listOf("COMPLETED", "CANCELLED", "EXPIRED")
+                        updatedStatus !in listOf("COMPLETED", "CANCELLED", "EXPIRED")
                     ) {
-                        _activeRide.value = updated.copy(
-                            driverName = updated.driver?.name ?: updated.driverName,
-                            driverPhone = updated.driver?.phone ?: updated.driverPhone,
-                            driverRating = updated.driver?.rating ?: updated.driverRating,
-                            vehiclePlate = updated.vehiclePlate
-                        )
-                    } else if ((res.isSuccessful && (updated == null || updated.status in listOf("COMPLETED", "CANCELLED", "EXPIRED"))) || res.code() == 404) {
+                        _activeRide.value = resolveActiveRideFields(updated, prev)
+                    } else if (res.isSuccessful && updated != null && updated.id == rideId &&
+                        updatedStatus == "COMPLETED"
+                    ) {
+                        val receipt = tryFetchReceipt(rideId)
+                        if (receipt != null) {
+                            _rideReceipt.value = receipt
+                        }
+                        _lastCompletedRide.value = buildCompletedRideSnapshot(updated, receipt)
+                        _activeRide.value = null
+                        RiderWebSocketClient.disconnect()
+                    } else if (res.isSuccessful && updated != null && updated.id == rideId &&
+                        updatedStatus in listOf("CANCELLED", "EXPIRED")
+                    ) {
+                        _activeRide.value = resolveActiveRideFields(updated, prev).copy(status = updatedStatus)
+                        RiderWebSocketClient.disconnect()
+                    } else if (res.isSuccessful && updated == null) {
+                        if (prev != null && prev.id == rideId &&
+                            prev.status.trim().uppercase() !in listOf("CANCELLED", "EXPIRED")
+                        ) {
+                            val receipt = tryFetchReceipt(prev.id)
+                            if (receipt != null) {
+                                _rideReceipt.value = receipt
+                                _lastCompletedRide.value = buildCompletedRideSnapshot(prev, receipt)
+                            }
+                        }
+                        _activeRide.value = null
+                        RiderWebSocketClient.disconnect()
+                    } else if (res.code() == 404) {
                         _activeRide.value = null
                         RiderWebSocketClient.disconnect()
                     }
@@ -905,21 +1016,37 @@ object RiderRepository {
 
     suspend fun fetchActiveRide(): Result<ActiveRideDto?> {
         return try {
+            val prev = _activeRide.value
             val res = NetworkClient.apiService.getActiveRide()
             if (res.isSuccessful) {
                 val ride = res.body()?.activeRide
-                if (ride != null && ride.status !in listOf("COMPLETED", "CANCELLED", "EXPIRED")) {
-                    val resolved = ride.copy(
-                        driverName = ride.driver?.name ?: ride.driverName,
-                        driverPhone = ride.driver?.phone ?: ride.driverPhone,
-                        driverRating = ride.driver?.rating ?: ride.driverRating,
-                        vehiclePlate = ride.vehiclePlate
-                    )
+                val normalizedStatus = ride?.status?.trim()?.uppercase().orEmpty()
+                if (ride != null && normalizedStatus !in listOf("COMPLETED", "CANCELLED", "EXPIRED")) {
+                    val resolved = resolveActiveRideFields(ride, prev)
                     _activeRide.value = resolved
                     RiderWebSocketClient.connectRideTracking(ride.id)
                     startActiveRideSyncLoop(ride.id)
                     Result.success(resolved)
+                } else if (ride != null && normalizedStatus == "COMPLETED") {
+                    val receipt = tryFetchReceipt(ride.id)
+                    if (receipt != null) {
+                        _rideReceipt.value = receipt
+                    }
+                    _lastCompletedRide.value = buildCompletedRideSnapshot(ride, receipt)
+                    _activeRide.value = null
+                    activeRideSyncJob?.cancel()
+                    RiderWebSocketClient.disconnect()
+                    Result.success(null)
                 } else {
+                    if (ride == null && prev != null && prev.id.isNotBlank() &&
+                        prev.status.trim().uppercase() !in listOf("CANCELLED", "EXPIRED")
+                    ) {
+                        val receipt = tryFetchReceipt(prev.id)
+                        if (receipt != null) {
+                            _rideReceipt.value = receipt
+                            _lastCompletedRide.value = buildCompletedRideSnapshot(prev, receipt)
+                        }
+                    }
                     _activeRide.value = null
                     activeRideSyncJob?.cancel()
                     RiderWebSocketClient.disconnect()
@@ -934,17 +1061,56 @@ object RiderRepository {
                 // Preserve cached active ride across transient 5xx responses
                 Result.failure(IllegalStateException("Active ride check failed: HTTP ${res.code()}"))
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             // Preserve cached active ride across transient network errors
             Result.failure(e)
         }
     }
 
-    fun updateActiveRideStatus(newStatus: String) {
-        _activeRide.value = _activeRide.value?.copy(status = newStatus)
-        if (newStatus == "COMPLETED" || newStatus == "CANCELLED" || newStatus == "EXPIRED") {
-            RiderWebSocketClient.disconnect()
+    fun updateActiveRideStatus(rideId: String, status: String) {
+        val normalizedStatus = status.trim().uppercase()
+        if (normalizedStatus.isBlank()) return
+        val current = _activeRide.value
+        if (rideId.isNotBlank() && current != null && current.id != rideId) return
+
+        when (normalizedStatus) {
+            "COMPLETED" -> {
+                val targetRideId = rideId.ifBlank { current?.id.orEmpty() }
+                if (current != null) {
+                    _lastCompletedRide.value = buildCompletedRideSnapshot(current, null)
+                }
+                _activeRide.value = null
+                activeRideSyncJob?.cancel()
+                RiderWebSocketClient.disconnect()
+                if (targetRideId.isNotBlank()) {
+                    scope.launch { fetchRideReceipt(targetRideId) }
+                }
+            }
+            "CANCELLED", "EXPIRED" -> {
+                _activeRide.value = current?.copy(status = normalizedStatus)
+                activeRideSyncJob?.cancel()
+                RiderWebSocketClient.disconnect()
+            }
+            else -> {
+                val updated = current?.copy(status = normalizedStatus)
+                _activeRide.value = updated
+                if (normalizedStatus in listOf("ASSIGNED", "ARRIVED", "IN_PROGRESS")) {
+                    val missingDriverDetails = updated == null ||
+                        (updated.driver?.name.isNullOrBlank() && updated.driverName.isNullOrBlank()) ||
+                        updated.otpCode.isNullOrBlank() ||
+                        (updated.driver?.vehiclePlate.isNullOrBlank() && updated.vehiclePlate.isNullOrBlank())
+                    if (missingDriverDetails) {
+                        scope.launch { fetchActiveRide() }
+                    }
+                }
+            }
         }
+    }
+
+    fun updateActiveRideStatus(newStatus: String) {
+        updateActiveRideStatus(_activeRide.value?.id.orEmpty(), newStatus)
     }
 
     fun updateDriverLiveLocation(lat: Double, lng: Double, speed: Double?) {

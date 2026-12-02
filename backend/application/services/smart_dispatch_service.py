@@ -15,7 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.domain.models import (
     Ride, RideAssignment, DriverProfile, DriverAvailability, RideStatusEvent,
-    User, Vehicle, VehicleCategory, DriverVehicleAssignment
+    User, Vehicle, VehicleCategory, DriverVehicleAssignment, PooledTrip
 )
 from backend.domain.state_machine.ride_state_machine import RideStateMachine, RideStatus, ActorRole
 from backend.application.services.live_location_service import LiveLocationService
@@ -553,6 +553,21 @@ class SmartDispatchService:
         ride.assigned_driver_id = driver.id
         ride.vehicle_id = driver_vehicle.id
         ride.assigned_at = now
+
+        # Link driver and vehicle to the parent PooledTrip while keeping OPEN
+        # status so co-riders can continue matching until capacity is FULL.
+        if ride.pooled_trip_id:
+            pooled_stmt = (
+                select(PooledTrip)
+                .where(PooledTrip.id == ride.pooled_trip_id)
+                .with_for_update()
+            )
+            pooled_trip = (await self.db.execute(pooled_stmt)).scalar_one_or_none()
+            if pooled_trip:
+                if not pooled_trip.driver_id:
+                    pooled_trip.driver_id = driver.id
+                if not pooled_trip.vehicle_id and ride.vehicle_id:
+                    pooled_trip.vehicle_id = ride.vehicle_id
 
         # Update the already locked availability row to busy.
         avail.is_busy = True

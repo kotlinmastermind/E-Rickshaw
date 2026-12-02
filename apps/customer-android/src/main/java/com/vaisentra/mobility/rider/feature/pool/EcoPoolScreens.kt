@@ -26,6 +26,7 @@ import com.vaisentra.mobility.rider.data.*
 import com.vaisentra.mobility.rider.theme.*
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.util.Locale
 
 // Screen 21: Eco-Pool Shared Seat Booking (100% Live Backend Connected)
@@ -239,7 +240,12 @@ fun EcoPoolBookingScreen(onNavigate: (String) -> Unit) {
                     )
                     if (res.isSuccess) {
                         DialogController.showToast("$seats seat(s) reserved on $corridorTitle!")
-                        onNavigate("pool_chat")
+                        val bookedRideId = res.getOrNull()?.rideId
+                        if (!bookedRideId.isNullOrBlank()) {
+                            onNavigate("dispatch_matching")
+                        } else {
+                            onNavigate("pool_chat")
+                        }
                     } else {
                         DialogController.showToast("Booking Error: ${res.exceptionOrNull()?.message}")
                     }
@@ -254,9 +260,45 @@ fun EcoPoolBookingScreen(onNavigate: (String) -> Unit) {
 @Composable
 fun EcoPoolChatScreen(onNavigate: (String) -> Unit) {
     val scope = rememberCoroutineScope()
+    val activePoolTripId by RiderRepository.activePoolTripId.collectAsState()
+    var resolvedPoolTripId by remember { mutableStateOf<String?>(null) }
+    val effectivePoolTripId = activePoolTripId?.takeIf { it.isNotBlank() } ?: resolvedPoolTripId
     var inputMessage by remember { mutableStateOf("") }
     val messages = remember {
         mutableStateListOf<Triple<String, String, String>>()
+    }
+
+    LaunchedEffect(activePoolTripId) {
+        if (activePoolTripId.isNullOrBlank()) {
+            try {
+                val res = withContext(Dispatchers.IO) { NetworkClient.apiService.getActivePool() }
+                if (res.isSuccessful) {
+                    resolvedPoolTripId = res.body()?.id?.takeIf { it.isNotBlank() && it != "pool-empty" }
+                }
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    LaunchedEffect(effectivePoolTripId) {
+        val tripId = effectivePoolTripId?.takeIf { it.isNotBlank() && it != "pool-empty" } ?: return@LaunchedEffect
+        try {
+            val res = withContext(Dispatchers.IO) { NetworkClient.apiService.getPoolMessages(tripId) }
+            val loaded = res.body().orEmpty()
+            if (res.isSuccessful) {
+                messages.clear()
+                loaded.forEach { msg ->
+                    messages.add(
+                        Triple(
+                            msg.senderName.ifBlank { "Co-Passenger" },
+                            msg.message,
+                            msg.timestamp.take(19).replace("T", " ").ifBlank { "Recent" }
+                        )
+                    )
+                }
+            }
+        } catch (_: Exception) {
+        }
     }
 
     Column(
@@ -342,15 +384,15 @@ fun EcoPoolChatScreen(onNavigate: (String) -> Unit) {
                     .background(SapphirePrimary)
                     .clickable {
                         if (inputMessage.isNotBlank()) {
-                            val activePoolTripId = RiderRepository.activePoolTripId.value
-                            if (activePoolTripId.isNullOrBlank()) {
+                            val poolTripId = effectivePoolTripId
+                            if (poolTripId.isNullOrBlank()) {
                                 DialogController.showToast("Book or join an active pool trip before sending messages.")
                             } else {
                                 val text = inputMessage
                                 messages.add(Triple("You", text, "Just now"))
                                 inputMessage = ""
                                 scope.launch(Dispatchers.IO) {
-                                    RiderRepository.sendPoolChatMessage(activePoolTripId, text)
+                                    RiderRepository.sendPoolChatMessage(poolTripId, text)
                                 }
                             }
                         }

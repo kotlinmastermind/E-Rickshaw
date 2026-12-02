@@ -211,8 +211,12 @@ fun VehicleInspectionScreen(onNavigate: (String) -> Unit) {
         }
     }
 
-    val displayPlate = assignedVehicle?.licensePlate?.ifBlank { profile.assignedVehiclePlate }?.ifBlank { "DL-01-ER-2026" } ?: "DL-01-ER-2026"
-    val displayModel = assignedVehicle?.model?.ifBlank { profile.assignedVehicleModel }?.ifBlank { "Mahindra Treo EV" } ?: "Mahindra Treo EV"
+    val displayPlate = assignedVehicle?.licensePlate?.takeIf { it.isNotBlank() }
+        ?: profile.assignedVehiclePlate.takeIf { it.isNotBlank() }
+        ?: "Unassigned"
+    val displayModel = assignedVehicle?.model?.takeIf { it.isNotBlank() }
+        ?: profile.assignedVehicleModel.takeIf { it.isNotBlank() }
+        ?: "Unassigned"
 
     val mandatoryCategories = listOf(
         Triple("ODOMETER", "Odometer Cluster", "Clear photo of odometer mileage counter"),
@@ -574,13 +578,20 @@ fun VehicleInspectionScreen(onNavigate: (String) -> Unit) {
 
                         if (submitRes.isSuccess) {
                             val data = submitRes.getOrNull()
-                            val status = data?.get("status")?.toString() ?: "APPROVED"
-                            if (status == "APPROVED" || status == "PENDING_VERIFICATION") {
-                                DriverDialogController.showToast("✓ Vehicle inspection APPROVED! Roadworthy for duty.")
-                                onNavigate("shift_start")
-                            } else {
-                                DriverDialogController.showToast("⚠️ Inspection FAILED on critical items. Vehicle grounded.")
-                                onNavigate("duty_dashboard")
+                            val status = data?.get("status")?.toString()?.trim()?.uppercase() ?: "APPROVED"
+                            when (status) {
+                                "APPROVED" -> {
+                                    DriverDialogController.showToast("✓ Vehicle inspection APPROVED! Roadworthy for duty.")
+                                    onNavigate("shift_start")
+                                }
+                                "PENDING_VERIFICATION" -> {
+                                    DriverDialogController.showToast("⚠️ Inspection submitted with warnings — queued for supervisor review (PENDING_VERIFICATION).")
+                                    onNavigate("shift_start")
+                                }
+                                else -> {
+                                    DriverDialogController.showToast("⚠️ Inspection FAILED on critical items. Vehicle grounded.")
+                                    onNavigate("duty_dashboard")
+                                }
                             }
                         } else {
                             submissionError = submitRes.exceptionOrNull()?.message ?: "Submission failed."
@@ -606,16 +617,34 @@ fun VehicleRcStatusScreen(onNavigate: (String) -> Unit) {
 
     var isEditing by remember { mutableStateOf(false) }
     var isSaving by remember { mutableStateOf(false) }
+    var statusMessage by remember { mutableStateOf<String?>(null) }
+    var isStatusError by remember { mutableStateOf(false) }
 
-    val currentPlate = assignedVehicle?.licensePlate?.ifBlank { profile.assignedVehiclePlate }?.ifBlank { "DL-01-ER-2026" } ?: "DL-01-ER-2026"
-    val currentModel = assignedVehicle?.model?.ifBlank { profile.assignedVehicleModel }?.ifBlank { "Mahindra Treo EV" } ?: "Mahindra Treo EV"
-    val currentRc = assignedVehicle?.rcNumber?.ifBlank { null } ?: documents.firstOrNull { it.documentType == "VEHICLE_RC" }?.documentNumber ?: "DL-01-2025-RC88341"
-    val currentPermit = assignedVehicle?.permitNumber?.ifBlank { null } ?: documents.firstOrNull { it.documentType == "COMMERCIAL_PERMIT" }?.documentNumber ?: "AITP-DEL-2026-99124"
+    val rawPlate = assignedVehicle?.licensePlate?.takeIf { it.isNotBlank() }
+        ?: profile.assignedVehiclePlate.takeIf { it.isNotBlank() }
+        ?: ""
+    val rawModel = assignedVehicle?.model?.takeIf { it.isNotBlank() }
+        ?: profile.assignedVehicleModel.takeIf { it.isNotBlank() }
+        ?: ""
+    val rawRc = assignedVehicle?.rcNumber?.takeIf { it.isNotBlank() }
+        ?: documents.firstOrNull { it.documentType == "VEHICLE_RC" }?.documentNumber?.takeIf { it.isNotBlank() }
+        ?: ""
+    val rawPermit = assignedVehicle?.permitNumber?.takeIf { it.isNotBlank() }
+        ?: documents.firstOrNull { it.documentType == "COMMERCIAL_PERMIT" }?.documentNumber?.takeIf { it.isNotBlank() }
+        ?: ""
 
-    var editPlate by remember(currentPlate) { mutableStateOf(currentPlate) }
-    var editModel by remember(currentModel) { mutableStateOf(currentModel) }
-    var editRc by remember(currentRc) { mutableStateOf(currentRc) }
-    var editPermit by remember(currentPermit) { mutableStateOf(currentPermit) }
+    val currentPlate = rawPlate.ifBlank { "Unassigned" }
+    val currentModel = rawModel.ifBlank { "Unassigned" }
+    val currentRc = rawRc.ifBlank { "Unassigned" }
+    val currentPermit = rawPermit.ifBlank { "Unassigned" }
+    val isPendingVerification = assignedVehicle != null &&
+        !assignedVehicle!!.isActiveVehicle &&
+        !assignedVehicle!!.isActive
+
+    var editPlate by remember(rawPlate) { mutableStateOf(rawPlate) }
+    var editModel by remember(rawModel) { mutableStateOf(rawModel) }
+    var editRc by remember(rawRc) { mutableStateOf(rawRc) }
+    var editPermit by remember(rawPermit) { mutableStateOf(rawPermit) }
 
     LaunchedEffect(Unit) {
         DriverRepository.fetchDriverVehicles()
@@ -631,6 +660,20 @@ fun VehicleRcStatusScreen(onNavigate: (String) -> Unit) {
     ) {
         CockpitHeader(title = "RC, Fitness & Commercial PUC", subtitle = "Vehicle Compliance", onBack = { onNavigate("duty_dashboard") })
         Spacer(modifier = Modifier.height(16.dp))
+
+        if (isPendingVerification || statusMessage != null) {
+            val bannerText = statusMessage ?: "Registered for Admin Fleet Verification"
+            val bannerColor = if (isStatusError) PilotCrimson else PilotAmber
+            CockpitCard(borderColor = bannerColor) {
+                Text(
+                    text = bannerText,
+                    color = bannerColor,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+            Spacer(modifier = Modifier.height(12.dp))
+        }
 
         CockpitCard {
             Row(
@@ -651,8 +694,8 @@ fun VehicleRcStatusScreen(onNavigate: (String) -> Unit) {
             Spacer(modifier = Modifier.height(8.dp))
 
             if (!isEditing) {
-                val license = profile.licenseNumber.ifBlank { "DL-DEL-2024-99882" }
-                val docCount = if (documents.isNotEmpty()) "${documents.size} Verified Records" else "Live Supabase Sync"
+                val license = profile.licenseNumber.ifBlank { "Unassigned" }
+                val docCount = if (documents.isNotEmpty()) "${documents.size} Verified Records" else "No records uploaded"
 
                 val specs = listOf(
                     "Registration No" to currentPlate,
@@ -671,19 +714,21 @@ fun VehicleRcStatusScreen(onNavigate: (String) -> Unit) {
                     }
                 }
             } else {
-                CockpitTextField(value = editPlate, onValueChange = { editPlate = it }, label = "License Plate", placeholder = "e.g. DL-01-ER-2026")
+                CockpitTextField(value = editPlate, onValueChange = { editPlate = it }, label = "License Plate", placeholder = "Enter license plate")
                 Spacer(modifier = Modifier.height(8.dp))
-                CockpitTextField(value = editModel, onValueChange = { editModel = it }, label = "Vehicle Model", placeholder = "e.g. Mahindra Treo EV")
+                CockpitTextField(value = editModel, onValueChange = { editModel = it }, label = "Vehicle Model", placeholder = "Enter vehicle model")
                 Spacer(modifier = Modifier.height(8.dp))
-                CockpitTextField(value = editRc, onValueChange = { editRc = it }, label = "RC Number", placeholder = "e.g. DL-01-2025-RC88341")
+                CockpitTextField(value = editRc, onValueChange = { editRc = it }, label = "RC Number", placeholder = "Enter RC number")
                 Spacer(modifier = Modifier.height(8.dp))
-                CockpitTextField(value = editPermit, onValueChange = { editPermit = it }, label = "Commercial Permit", placeholder = "e.g. AITP-DEL-2026-99124")
+                CockpitTextField(value = editPermit, onValueChange = { editPermit = it }, label = "Commercial Permit", placeholder = "Enter permit number (optional)")
                 Spacer(modifier = Modifier.height(14.dp))
                 CockpitButton(
-                    text = if (isSaving) "Saving to Supabase..." else "Save Vehicle Details",
-                    enabled = !isSaving && editPlate.isNotBlank(),
+                    text = if (isSaving) "Saving..." else "Save Vehicle Details",
+                    enabled = !isSaving && editPlate.isNotBlank() && editModel.isNotBlank() && editRc.isNotBlank(),
                     onClick = {
                         isSaving = true
+                        statusMessage = null
+                        isStatusError = false
                         scope.launch {
                             val res = DriverRepository.updateActiveVehicle(
                                 plate = editPlate.trim(),
@@ -693,10 +738,16 @@ fun VehicleRcStatusScreen(onNavigate: (String) -> Unit) {
                             )
                             isSaving = false
                             if (res.isSuccess) {
+                                val msg = res.getOrNull()?.takeIf { it.isNotBlank() } ?: "Registered for Admin Fleet Verification"
                                 isEditing = false
-                                DriverDialogController.showToast("Vehicle details updated in database!")
+                                statusMessage = msg
+                                isStatusError = false
+                                DriverDialogController.showToast(msg)
                             } else {
-                                DriverDialogController.showToast("Update failed: ${res.exceptionOrNull()?.message}")
+                                val err = res.exceptionOrNull()?.message ?: "Could not save vehicle details."
+                                statusMessage = "Update failed: $err"
+                                isStatusError = true
+                                DriverDialogController.showToast("Update failed: $err")
                             }
                         }
                     },

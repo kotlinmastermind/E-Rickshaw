@@ -21,6 +21,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.vaisentra.mobility.rider.components.*
+import com.vaisentra.mobility.rider.data.NetworkClient
+import com.vaisentra.mobility.rider.data.RidePaymentStatusDto
 import com.vaisentra.mobility.rider.data.RiderRepository
 import com.vaisentra.mobility.rider.theme.*
 import kotlinx.coroutines.Dispatchers
@@ -28,31 +30,80 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.Locale
 
+private var pendingTipRideId: String? = null
+private var pendingTipDriverName: String? = null
+
 // Screen 36: Ride Completed & Digital Receipt
 @Composable
 fun RideReceiptScreen(onNavigate: (String) -> Unit) {
     val receipt by RiderRepository.rideReceipt.collectAsState()
     val context = LocalContext.current
     val activeRide by RiderRepository.activeRide.collectAsState()
+    val lastCompletedRide by RiderRepository.lastCompletedRide.collectAsState()
     val ridePayState by RiderRepository.ridePaymentState.collectAsState()
 
-    LaunchedEffect(activeRide?.id) {
+    val rideId = activeRide?.id?.takeIf { it.isNotBlank() }
+        ?: lastCompletedRide?.id?.takeIf { it.isNotBlank() }
+        ?: receipt?.rideId?.takeIf { it.isNotBlank() }
+
+    var paymentStatusDto by remember(rideId) { mutableStateOf<RidePaymentStatusDto?>(null) }
+
+    LaunchedEffect(rideId) {
         RiderRepository.restoreCheckoutStates()
-        val rideId = activeRide?.id?.takeIf { it.isNotBlank() }
         if (rideId != null) {
             RiderRepository.fetchRideReceipt(rideId)
+            try {
+                val statusRes = withContext(Dispatchers.IO) {
+                    NetworkClient.apiService.getRidePaymentStatus(rideId)
+                }
+                if (statusRes.isSuccessful) {
+                    paymentStatusDto = statusRes.body()
+                }
+            } catch (_: Exception) {
+            }
         }
     }
 
-    val total = receipt?.totalAmountRupees ?: 0.0
+    LaunchedEffect(rideId, ridePayState) {
+        if (rideId != null && ridePayState is RiderRepository.RidePaymentState.Success) {
+            try {
+                val statusRes = withContext(Dispatchers.IO) {
+                    NetworkClient.apiService.getRidePaymentStatus(rideId)
+                }
+                if (statusRes.isSuccessful) {
+                    paymentStatusDto = statusRes.body()
+                }
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    val total = receipt?.totalAmountRupees
+        ?: (activeRide?.totalFareCents ?: lastCompletedRide?.totalFareCents)?.let { it / 100.0 }
+        ?: 0.0
     val baseFare = receipt?.baseFare ?: 0.0
     val distanceCharge = receipt?.distanceCharge ?: 0.0
     val timeCharge = receipt?.timeCharge ?: 0.0
     val taxAmount = receipt?.taxAmount ?: 0.0
     val discountAmount = receipt?.discountAmount ?: 0.0
-    val method = receipt?.paymentMethod ?: "UPI"
+    val method = (receipt?.paymentMethod?.takeIf { it.isNotBlank() }
+        ?: activeRide?.paymentMethod?.takeIf { it.isNotBlank() }
+        ?: lastCompletedRide?.paymentMethod?.takeIf { it.isNotBlank() }
+        ?: "UPI").trim().uppercase(Locale.US)
     val distanceKm = receipt?.distanceKm ?: 0.0
     val durationMin = receipt?.durationMinutes ?: 0.0
+
+    val backendStatus = (paymentStatusDto?.status?.takeIf { it.isNotBlank() }
+        ?: receipt?.paymentStatus?.takeIf { it.isNotBlank() }
+        ?: activeRide?.paymentStatus?.takeIf { it.isNotBlank() }
+        ?: lastCompletedRide?.paymentStatus?.takeIf { it.isNotBlank() }
+        ?: "").trim().uppercase(Locale.US)
+    val settledStatuses = setOf("CAPTURED", "PAID", "SETTLED", "SUCCESS", "ALREADY_PROCESSED")
+    val isBackendSettled = backendStatus in settledStatuses || paymentStatusDto?.gatewayVerified == true
+    val isLocalPaymentSuccess = (ridePayState as? RiderRepository.RidePaymentState.Success)?.let {
+        it.rideId == null || rideId == null || it.rideId == rideId
+    } == true
+    val isSettled = isBackendSettled || isLocalPaymentSuccess
 
     Column(
         modifier = Modifier
@@ -66,8 +117,13 @@ fun RideReceiptScreen(onNavigate: (String) -> Unit) {
         Spacer(modifier = Modifier.height(16.dp))
 
         val (badgeText, badgeColor, cardBorderColor) = when {
-            receipt == null && activeRide?.id.isNullOrBlank() -> Triple("NO ACTIVE RIDE", TextMuted, BorderSubtle)
-            ridePayState is RiderRepository.RidePaymentState.Success -> Triple("PAID IN FULL ✓", EmeraldGreen, EmeraldGreen)
+            receipt == null && rideId.isNullOrBlank() -> Triple("NO ACTIVE RIDE", TextMuted, BorderSubtle)
+            isSettled -> Triple(
+                if (method == "CASH") "CASH COLLECTED ✓" else "PAID IN FULL ✓",
+                EmeraldGreen,
+                EmeraldGreen
+            )
+            method == "CASH" -> Triple("CASH DUE ON DROP", AmberGold, BorderSubtle)
             ridePayState is RiderRepository.RidePaymentState.Error -> Triple("PAYMENT FAILED", CrimsonRed, CrimsonRed)
             ridePayState is RiderRepository.RidePaymentState.AuthorizedPending ||
                 ridePayState is RiderRepository.RidePaymentState.ReconciliationRequired ||
@@ -77,6 +133,15 @@ fun RideReceiptScreen(onNavigate: (String) -> Unit) {
             else -> Triple("NO RECEIPT", TextMuted, BorderSubtle)
         }
 
+        val amountHeaderText = when {
+            method == "CASH" && isSettled -> "Cash Collected by Pilot"
+            method == "CASH" -> "Cash Due to Pilot"
+            method == "WALLET" && isSettled -> "Amount Paid via WALLET"
+            method == "WALLET" -> "Amount Due via WALLET"
+            isSettled -> "Paid via Razorpay"
+            else -> "Amount Due via $method"
+        }
+
         NeoCard(borderColor = cardBorderColor) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -84,7 +149,7 @@ fun RideReceiptScreen(onNavigate: (String) -> Unit) {
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = "Amount Paid via $method",
+                    text = amountHeaderText,
                     color = TextMuted,
                     fontSize = 12.sp,
                     modifier = Modifier.weight(1f),
@@ -134,7 +199,7 @@ fun RideReceiptScreen(onNavigate: (String) -> Unit) {
             }
         }
 
-        if (method != "WALLET" && total > 0) {
+        if (method != "WALLET" && method != "CASH" && total > 0 && !isSettled) {
             Spacer(modifier = Modifier.height(14.dp))
             when (val rState = ridePayState) {
                 is RiderRepository.RidePaymentState.CreatingOrder -> {
@@ -148,9 +213,6 @@ fun RideReceiptScreen(onNavigate: (String) -> Unit) {
                 }
                 is RiderRepository.RidePaymentState.ReconciliationRequired -> {
                     Text("⚠️ ${rState.message}", color = AmberGold, fontSize = 12.sp)
-                }
-                is RiderRepository.RidePaymentState.Success -> {
-                    Text("✓ ${rState.message}", color = EmeraldGreen, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                 }
                 is RiderRepository.RidePaymentState.Error -> {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -172,7 +234,7 @@ fun RideReceiptScreen(onNavigate: (String) -> Unit) {
                 text = "Pay ₹${"%.2f".format(total)} via Razorpay",
                 onClick = {
                     (context as? android.app.Activity)?.let { activity ->
-                        val targetRideId = receipt?.rideId ?: activeRide?.id.orEmpty()
+                        val targetRideId = rideId.orEmpty()
                         if (targetRideId.isNotBlank()) {
                             RiderRepository.launchRidePaymentCheckout(activity, targetRideId)
                         } else {
@@ -183,6 +245,14 @@ fun RideReceiptScreen(onNavigate: (String) -> Unit) {
                 backgroundColor = AmberGold,
                 textColor = CanvasBlack,
                 icon = "💳"
+            )
+        } else if (method != "WALLET" && method != "CASH" && total > 0 && isSettled) {
+            Spacer(modifier = Modifier.height(14.dp))
+            Text(
+                text = "✓ Paid via Razorpay",
+                color = EmeraldGreen,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Bold
             )
         }
 
@@ -210,7 +280,14 @@ fun RideReceiptScreen(onNavigate: (String) -> Unit) {
 @Composable
 fun DriverRatingScreen(onNavigate: (String) -> Unit) {
     val activeRide by RiderRepository.activeRide.collectAsState()
-    val driverName = activeRide?.driverName ?: activeRide?.driver?.name ?: "your Pilot"
+    val lastCompletedRide by RiderRepository.lastCompletedRide.collectAsState()
+    val receipt by RiderRepository.rideReceipt.collectAsState()
+    val driverName = activeRide?.driverName
+        ?: activeRide?.driver?.name
+        ?: lastCompletedRide?.driverName
+        ?: lastCompletedRide?.driver?.name
+        ?: receipt?.driverName
+        ?: "your Pilot"
     var rating by remember { mutableIntStateOf(5) }
     val compliments = listOf("⚡ Smooth Driving", "🧼 Spotless EV", "🧭 Expert Route", "🙏 Polite Chauffeur")
     val selectedCompliments = remember { mutableStateListOf<String>() }
@@ -275,6 +352,8 @@ fun DriverRatingScreen(onNavigate: (String) -> Unit) {
             enabled = !isSubmittingRating,
             onClick = {
                 val rideId = RiderRepository.activeRide.value?.id?.takeIf { it.isNotBlank() }
+                    ?: RiderRepository.lastCompletedRide.value?.id?.takeIf { it.isNotBlank() }
+                    ?: RiderRepository.rideReceipt.value?.rideId?.takeIf { it.isNotBlank() }
                 if (rideId == null) {
                     ratingError = "Missing ride identifier for rating."
                     DialogController.showToast("Missing ride identifier for rating.")
@@ -288,6 +367,9 @@ fun DriverRatingScreen(onNavigate: (String) -> Unit) {
                     }
                     isSubmittingRating = false
                     if (res.isSuccess) {
+                        pendingTipRideId = rideId
+                        pendingTipDriverName = driverName
+                        RiderRepository.clearCompletedRide()
                         DialogController.showToast("Rating submitted to pilot ledger!")
                         onNavigate("tip_driver")
                     } else {
@@ -299,6 +381,18 @@ fun DriverRatingScreen(onNavigate: (String) -> Unit) {
             },
             backgroundColor = SapphirePrimary
         )
+        Spacer(modifier = Modifier.height(10.dp))
+        TextButton(
+            onClick = {
+                pendingTipRideId = null
+                pendingTipDriverName = null
+                RiderRepository.clearCompletedRide()
+                onNavigate("map_home")
+            },
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Text(text = "Skip & Return Home", color = TextMuted, fontSize = 13.sp)
+        }
     }
 }
 
@@ -358,13 +452,24 @@ fun DriverTipScreen(onNavigate: (String) -> Unit) {
             enabled = !isSubmittingTip,
             onClick = {
                 val activeRide = RiderRepository.activeRide.value
+                val lastCompleted = RiderRepository.lastCompletedRide.value
+                val rideReceipt = RiderRepository.rideReceipt.value
                 val rideId = activeRide?.id?.takeIf { it.isNotBlank() }
+                    ?: lastCompleted?.id?.takeIf { it.isNotBlank() }
+                    ?: rideReceipt?.rideId?.takeIf { it.isNotBlank() }
+                    ?: pendingTipRideId?.takeIf { it.isNotBlank() }
                 if (rideId == null) {
                     tipError = "Missing ride identifier for tip."
                     DialogController.showToast("Missing ride identifier for tip.")
                     return@NeoButton
                 }
-                val driverName = activeRide.driverName ?: activeRide.driver?.name ?: "Pilot"
+                val driverName = activeRide?.driverName
+                    ?: activeRide?.driver?.name
+                    ?: lastCompleted?.driverName
+                    ?: lastCompleted?.driver?.name
+                    ?: rideReceipt?.driverName
+                    ?: pendingTipDriverName
+                    ?: "Pilot"
                 isSubmittingTip = true
                 tipError = null
                 tipScope.launch {
@@ -373,6 +478,9 @@ fun DriverTipScreen(onNavigate: (String) -> Unit) {
                     }
                     isSubmittingTip = false
                     if (res.isSuccess) {
+                        pendingTipRideId = null
+                        pendingTipDriverName = null
+                        RiderRepository.clearCompletedRide()
                         DialogController.showToast("₹$tipAmt tip credited to $driverName!")
                         onNavigate("past_trips")
                     } else {
@@ -384,6 +492,18 @@ fun DriverTipScreen(onNavigate: (String) -> Unit) {
             },
             icon = "💵"
         )
+        Spacer(modifier = Modifier.height(10.dp))
+        TextButton(
+            onClick = {
+                pendingTipRideId = null
+                pendingTipDriverName = null
+                RiderRepository.clearCompletedRide()
+                onNavigate("map_home")
+            },
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Text(text = "Skip Tip & Return Home", color = TextMuted, fontSize = 13.sp)
+        }
     }
 }
 
@@ -460,7 +580,12 @@ fun GstInvoiceScreen(onNavigate: (String) -> Unit) {
     var isDownloading by remember { mutableStateOf(false) }
 
     val activeRide by RiderRepository.activeRide.collectAsState()
-    val rideId = activeRide?.id ?: "ride-latest"
+    val lastCompletedRide by RiderRepository.lastCompletedRide.collectAsState()
+    val receipt by RiderRepository.rideReceipt.collectAsState()
+    val rideId = activeRide?.id?.takeIf { it.isNotBlank() }
+        ?: lastCompletedRide?.id?.takeIf { it.isNotBlank() }
+        ?: receipt?.rideId?.takeIf { it.isNotBlank() }
+        ?: "ride-latest"
 
     LaunchedEffect(rideId) {
         invoiceData = RiderRepository.fetchTaxInvoice(rideId)

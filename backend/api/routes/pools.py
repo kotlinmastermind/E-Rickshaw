@@ -4,7 +4,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 from backend.infrastructure.database.session import get_db
 from backend.api.deps import get_current_user
-from backend.domain.models import User, PooledBooking, PooledTrip, DriverProfile, Ride
+from backend.domain.models import User, CustomerProfile, PooledBooking, PooledTrip, DriverProfile, Ride
 from sqlalchemy import select
 from backend.application.services.pool_service import PoolService
 
@@ -139,28 +139,83 @@ async def get_active_pool(
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db)
 ):
-    from backend.domain.models import PooledBooking, PooledTrip
+    role = (current_user.role or "").lower()
+    service = PoolService(db)
+    empty_response = {
+        "id": "pool-empty",
+        "trip_id": "pool-empty",
+        "status": "NO_ACTIVE_POOL",
+        "route_name": "No active eco-pool",
+        "co_passengers": [],
+        "per_seat_fare_rupees": 0.0,
+    }
+    active_trip_statuses = ["OPEN", "FULL", "ACTIVE", "ACTIVE_BOARDING", "IN_TRANSIT"]
+
+    if role == "driver":
+        driver = (
+            await db.execute(
+                select(DriverProfile).where(DriverProfile.user_id == current_user.id)
+            )
+        ).scalar_one_or_none()
+        if not driver:
+            return empty_response
+
+        trip = (
+            await db.execute(
+                select(PooledTrip)
+                .where(
+                    PooledTrip.driver_id == driver.id,
+                    PooledTrip.status.in_(active_trip_statuses),
+                )
+                .order_by(PooledTrip.created_at.desc())
+            )
+        ).scalars().first()
+        if not trip:
+            trip = (
+                await db.execute(
+                    select(PooledTrip)
+                    .join(Ride, Ride.pooled_trip_id == PooledTrip.id)
+                    .where(
+                        Ride.assigned_driver_id == driver.id,
+                        Ride.status.in_(["ASSIGNED", "ARRIVED", "IN_PROGRESS", "PAUSED"]),
+                        PooledTrip.status.in_(active_trip_statuses),
+                    )
+                    .order_by(PooledTrip.created_at.desc())
+                )
+            ).scalars().first()
+        if not trip:
+            return empty_response
+
+        details = await service.get_pooled_trip_details(trip.id, current_user)
+        details["id"] = details["trip_id"]
+        return details
+
+    customer = (
+        await db.execute(
+            select(CustomerProfile).where(CustomerProfile.user_id == current_user.id)
+        )
+    ).scalar_one_or_none()
+    if not customer:
+        return empty_response
+
     stmt = (
         select(PooledBooking)
+        .join(PooledTrip, PooledTrip.id == PooledBooking.pooled_trip_id)
         .where(
-            PooledBooking.customer_id == current_user.id,
-            PooledBooking.status.in_(["CONFIRMED", "ACTIVE_BOARDING", "IN_TRANSIT"])
+            PooledBooking.customer_id == customer.id,
+            PooledBooking.booking_status.in_(["CONFIRMED", "BOARDED", "ACTIVE_BOARDING", "IN_TRANSIT"]),
+            PooledTrip.status.in_(active_trip_statuses),
         )
         .order_by(PooledBooking.created_at.desc())
     )
     res = await db.execute(stmt)
     booking = res.scalars().first()
     if not booking:
-        return {
-            "id": "pool-empty",
-            "trip_id": "pool-empty",
-            "status": "NO_ACTIVE_POOL",
-            "route_name": "No active eco-pool",
-            "co_passengers": [],
-            "per_seat_fare_rupees": 0.0
-        }
-    service = PoolService(db)
-    return await service.get_pooled_trip_details(booking.pooled_trip_id, current_user)
+        return empty_response
+
+    details = await service.get_pooled_trip_details(booking.pooled_trip_id, current_user)
+    details["id"] = details["trip_id"]
+    return details
 
 @router.get("/{trip_id}", status_code=status.HTTP_200_OK)
 async def get_pool_trip(

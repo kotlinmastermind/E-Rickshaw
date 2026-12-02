@@ -2102,7 +2102,7 @@
     <!-- Global Modal: Driver Approval / KYC Review -->
     <div id="modal-kyc-review"
         class="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm hidden p-4">
-        <div class="glass-panel w-full max-w-lg rounded-2xl border border-border p-6 shadow-2xl space-y-4">
+        <div class="glass-panel w-full max-w-lg max-h-[90vh] overflow-y-auto rounded-2xl border border-border p-6 shadow-2xl space-y-4">
             <div class="flex items-center justify-between border-b border-border pb-3">
                 <h3 class="text-base font-bold text-white flex items-center gap-2">
                     <i data-lucide="file-check" class="w-5 h-5 text-cyan-glow"></i> Review Pilot Documents & KYC
@@ -2130,6 +2130,12 @@
                         <h4 class="text-xs font-bold text-white">Assigned Vehicle Inspection</h4>
                         <div id="modal-kyc-inspections" class="space-y-2">
                             <div class="p-3 rounded-xl bg-surface border border-border text-slate-400">Loading persisted inspection records...</div>
+                        </div>
+                    </div>
+                    <div class="border-t border-border pt-3 space-y-2">
+                        <h4 class="text-xs font-bold text-white">Registered / Assigned Vehicles (Fleet Activation)</h4>
+                        <div id="modal-kyc-fleet-vehicles" class="space-y-2">
+                            <div class="p-3 rounded-xl bg-surface border border-border text-slate-400">Loading fleet vehicle records...</div>
                         </div>
                     </div>
                 </div>
@@ -4942,7 +4948,7 @@
             left.append(label, meta);
             const badge = document.createElement('span');
             badge.className = 'text-[10px] font-bold font-mono whitespace-nowrap ' +
-                (status === 'VERIFIED' || status === 'APPROVED' ? 'text-emerald-glow' :
+                (status === 'VERIFIED' || status === 'APPROVED' || status === 'ACTIVE' ? 'text-emerald-glow' :
                     status === 'REJECTED' ? 'text-crimson-glow' : 'text-amber-glow');
             badge.textContent = status || 'MISSING';
             row.append(left, badge);
@@ -4953,16 +4959,20 @@
         async function loadDriverKycDetails(driverId) {
             const docsContainer = document.getElementById('modal-kyc-documents');
             const inspectionsContainer = document.getElementById('modal-kyc-inspections');
+            const fleetVehiclesContainer = document.getElementById('modal-kyc-fleet-vehicles');
             docsContainer.replaceChildren();
             inspectionsContainer.replaceChildren();
+            if (fleetVehiclesContainer) fleetVehiclesContainer.replaceChildren();
             docsContainer.textContent = 'Loading persisted driver documents...';
             inspectionsContainer.textContent = 'Loading persisted vehicle inspections...';
+            if (fleetVehiclesContainer) fleetVehiclesContainer.textContent = 'Loading fleet vehicle records...';
             try {
                 const headers = {};
                 if (STATE.adminToken) headers['Authorization'] = 'Bearer ' + STATE.adminToken;
-                const [docsResponse, inspectionsResponse] = await Promise.all([
+                const [docsResponse, inspectionsResponse, fleetVehiclesResponse] = await Promise.all([
                     fetch('/api/v1/admin/drivers/' + encodeURIComponent(driverId) + '/documents', { headers }),
-                    fetch('/api/v1/drivers/vehicle-inspections/admin/driver/' + encodeURIComponent(driverId), { headers })
+                    fetch('/api/v1/drivers/vehicle-inspections/admin/driver/' + encodeURIComponent(driverId), { headers }),
+                    fetch('/api/v1/admin/fleet/vehicles?page_size=100', { headers })
                 ]);
                 const docsPayload = docsResponse.ok ? await docsResponse.json() : [];
                 const inspectionsPayload = inspectionsResponse.ok ? await inspectionsResponse.json() : { inspections: [] };
@@ -5047,9 +5057,151 @@
                         row.querySelector('div').appendChild(actions);
                     }
                 });
+
+                if (fleetVehiclesContainer) {
+                    fleetVehiclesContainer.replaceChildren();
+                    const fleetPayload = await fleetVehiclesResponse.json().catch(() => ({}));
+                    if (!fleetVehiclesResponse.ok) {
+                        const errMsg = fleetPayload.detail || 'Fleet vehicles could not be loaded.';
+                        const errBox = document.createElement('div');
+                        errBox.className = 'text-xs text-crimson-glow p-3 rounded-xl bg-crimson-dim border border-crimson-glow/30';
+                        errBox.textContent = errMsg;
+                        fleetVehiclesContainer.appendChild(errBox);
+                        showToast(errMsg, 'error');
+                    } else {
+                        const allVehicles = Array.isArray(fleetPayload.items)
+                            ? fleetPayload.items
+                            : (Array.isArray(fleetPayload) ? fleetPayload : []);
+                        const matchingVehicles = allVehicles
+                            .filter(v => {
+                                const assignedDriverId = v.assigned_driver_id || (v.active_driver && v.active_driver.driver_id) || null;
+                                return assignedDriverId === driverId || (!assignedDriverId && !v.is_active);
+                            })
+                            .sort((a, b) => {
+                                const aAssigned = (a.assigned_driver_id || (a.active_driver && a.active_driver.driver_id)) === driverId ? 0 : 1;
+                                const bAssigned = (b.assigned_driver_id || (b.active_driver && b.active_driver.driver_id)) === driverId ? 0 : 1;
+                                return aAssigned - bAssigned;
+                            });
+
+                        if (matchingVehicles.length === 0) {
+                            const empty = document.createElement('div');
+                            empty.className = 'text-xs text-slate-400 p-3 rounded-xl bg-surface border border-border';
+                            empty.textContent = 'No assigned or pending fleet vehicles found for this pilot.';
+                            fleetVehiclesContainer.appendChild(empty);
+                        } else {
+                            matchingVehicles.forEach(vehicle => {
+                                const assignedDriverId = vehicle.assigned_driver_id || (vehicle.active_driver && vehicle.active_driver.driver_id) || null;
+                                const isAssignedToThisDriver = assignedDriverId === driverId;
+                                const isActive = Boolean(vehicle.is_active);
+                                const title = ([vehicle.make, vehicle.model].filter(Boolean).join(' ') || 'Vehicle') +
+                                    ' · ' + (vehicle.license_plate || 'Plate unavailable');
+                                const detail = 'Year: ' + (vehicle.year || 'N/A') +
+                                    ' · RC: ' + (vehicle.rc_number || 'N/A') +
+                                    ' · ' + (isAssignedToThisDriver ? 'Assigned to this pilot' : 'Unassigned / Pending Verification') +
+                                    (vehicle.doc_status ? ' · Docs: ' + vehicle.doc_status : '');
+                                const row = renderKycRecordRow(
+                                    fleetVehiclesContainer,
+                                    title,
+                                    isActive ? 'ACTIVE' : 'PENDING_VERIFICATION',
+                                    detail
+                                );
+                                const actions = document.createElement('div');
+                                actions.className = 'flex gap-2 mt-2';
+                                if (!isActive || !isAssignedToThisDriver) {
+                                    const activateBtn = document.createElement('button');
+                                    activateBtn.type = 'button';
+                                    activateBtn.className = 'px-2 py-1 rounded bg-emerald-glow text-black text-[10px] font-bold hover:opacity-90 disabled:opacity-50';
+                                    activateBtn.textContent = 'Activate & Assign';
+                                    activateBtn.addEventListener('click', () => activateAndAssignFleetVehicle(vehicle.id, driverId, activateBtn));
+                                    actions.appendChild(activateBtn);
+                                }
+                                if (isActive) {
+                                    const deactivateBtn = document.createElement('button');
+                                    deactivateBtn.type = 'button';
+                                    deactivateBtn.className = 'px-2 py-1 rounded bg-crimson-dim text-crimson-glow text-[10px] font-bold hover:opacity-90 disabled:opacity-50';
+                                    deactivateBtn.textContent = 'Deactivate';
+                                    deactivateBtn.addEventListener('click', () => deactivateFleetVehicle(vehicle.id, driverId, deactivateBtn));
+                                    actions.appendChild(deactivateBtn);
+                                }
+                                if (actions.childElementCount > 0) {
+                                    row.querySelector('div').appendChild(actions);
+                                }
+                            });
+                        }
+                    }
+                }
             } catch (error) {
                 docsContainer.textContent = error.message || 'Driver KYC records could not be loaded.';
                 inspectionsContainer.textContent = 'Inspection records unavailable.';
+                if (fleetVehiclesContainer) fleetVehiclesContainer.textContent = 'Fleet vehicle records unavailable.';
+            }
+        }
+
+        async function activateAndAssignFleetVehicle(vehicleId, driverId, buttonEl) {
+            if (!vehicleId || !driverId) return;
+            if (buttonEl) buttonEl.disabled = true;
+            try {
+                const headers = { 'Content-Type': 'application/json' };
+                if (STATE.adminToken) headers['Authorization'] = 'Bearer ' + STATE.adminToken;
+
+                const patchRes = await fetch('/api/v1/admin/fleet/vehicles/' + encodeURIComponent(vehicleId), {
+                    method: 'PATCH',
+                    headers,
+                    body: JSON.stringify({ is_active: true })
+                });
+                const patchPayload = await patchRes.json().catch(() => ({}));
+                if (!patchRes.ok) {
+                    throw new Error(patchPayload.detail || 'Failed to activate vehicle.');
+                }
+
+                const assignRes = await fetch('/api/v1/admin/fleet/vehicles/' + encodeURIComponent(vehicleId) + '/assign', {
+                    method: 'POST',
+                    headers,
+                    body: JSON.stringify({ driver_id: driverId })
+                });
+                const assignPayload = await assignRes.json().catch(() => ({}));
+                if (!assignRes.ok) {
+                    throw new Error(assignPayload.detail || 'Vehicle activated, but assignment to pilot failed.');
+                }
+
+                showToast('Vehicle activated and assigned to pilot.');
+                await loadDriverKycDetails(driverId);
+                if (typeof loadInitialData === 'function') {
+                    await loadInitialData();
+                }
+            } catch (error) {
+                showToast(error.message || 'Failed to activate and assign vehicle.', 'error');
+            } finally {
+                if (buttonEl) buttonEl.disabled = false;
+            }
+        }
+
+        async function deactivateFleetVehicle(vehicleId, driverId, buttonEl) {
+            if (!vehicleId || !driverId) return;
+            if (buttonEl) buttonEl.disabled = true;
+            try {
+                const headers = { 'Content-Type': 'application/json' };
+                if (STATE.adminToken) headers['Authorization'] = 'Bearer ' + STATE.adminToken;
+
+                const patchRes = await fetch('/api/v1/admin/fleet/vehicles/' + encodeURIComponent(vehicleId), {
+                    method: 'PATCH',
+                    headers,
+                    body: JSON.stringify({ is_active: false })
+                });
+                const patchPayload = await patchRes.json().catch(() => ({}));
+                if (!patchRes.ok) {
+                    throw new Error(patchPayload.detail || 'Failed to deactivate vehicle.');
+                }
+
+                showToast('Vehicle deactivated.');
+                await loadDriverKycDetails(driverId);
+                if (typeof loadInitialData === 'function') {
+                    await loadInitialData();
+                }
+            } catch (error) {
+                showToast(error.message || 'Failed to deactivate vehicle.', 'error');
+            } finally {
+                if (buttonEl) buttonEl.disabled = false;
             }
         }
 
@@ -5197,10 +5349,11 @@
                 if (res.ok) {
                     showToast(`Broadcast successfully delivered to ${targetRole} users!`);
                 } else {
-                    showToast('Broadcast queued for dispatch');
+                    const err = await res.json().catch(() => ({}));
+                    showToast(err.detail || err.message || 'Broadcast dispatch failed', 'error');
                 }
             } catch (e) {
-                showToast('Broadcast dispatched');
+                showToast(e.message || 'Network error while dispatching broadcast', 'error');
             }
         }
 
@@ -7499,10 +7652,11 @@
                     if (elTime) elTime.innerText = new Date().toLocaleTimeString();
                     await loadAuditLogsData();
                 } else {
-                    showToast('Backup process queued in background');
+                    const err = await res.json().catch(() => ({}));
+                    showToast(err.detail || err.message || 'Database backup failed', 'error');
                 }
             } catch (err) {
-                showToast('Cloud backup triggered');
+                showToast(err.message || 'Network error while triggering database backup', 'error');
             }
         }
         async function loadGiftCards() {

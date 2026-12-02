@@ -92,32 +92,37 @@ object RiderWebSocketClient {
                     val eventType = json.optString("event_type")
                         .ifBlank { json.optString("type") }
                         .ifBlank { json.optString("event") }
+                        .trim()
+                        .uppercase()
                     val payload = json.optJSONObject("payload") ?: json
 
                     when (eventType) {
                         "STATUS_UPDATE", "RIDE_UPDATE", "RIDE_STATE_SNAPSHOT",
                         "RIDE_ACCEPTED", "DRIVER_ARRIVED", "TRIP_STARTED",
                         "TRIP_PAUSED", "TRIP_RESUMED", "TRIP_COMPLETED",
-                        "RIDE_CANCELLED", "RIDE_EXPIRED" -> {
+                        "RIDE_COMPLETED", "RIDE_CANCELLED", "RIDE_EXPIRED" -> {
                             val eventRideId = payload.optString("ride_id")
                                 .ifBlank { json.optString("ride_id") }
                             if (eventRideId != rideId) return
 
-                            val status = payload.optString("status").ifBlank {
-                                json.optString("status")
-                            }.ifBlank {
-                                when (eventType) {
-                                    "RIDE_ACCEPTED" -> "ASSIGNED"
-                                    "DRIVER_ARRIVED" -> "ARRIVED"
-                                    "TRIP_STARTED", "TRIP_RESUMED" -> "IN_PROGRESS"
-                                    "TRIP_PAUSED" -> "PAUSED"
-                                    "TRIP_COMPLETED" -> "COMPLETED"
-                                    "RIDE_CANCELLED" -> "CANCELLED"
-                                    "RIDE_EXPIRED" -> "EXPIRED"
-                                    else -> ""
-                                }
+                            val mappedEventStatus = when (eventType) {
+                                "RIDE_ACCEPTED" -> "ASSIGNED"
+                                "DRIVER_ARRIVED" -> "ARRIVED"
+                                "TRIP_STARTED", "TRIP_RESUMED" -> "IN_PROGRESS"
+                                "TRIP_PAUSED" -> "PAUSED"
+                                "TRIP_COMPLETED", "RIDE_COMPLETED" -> "COMPLETED"
+                                "RIDE_CANCELLED" -> "CANCELLED"
+                                "RIDE_EXPIRED" -> "EXPIRED"
+                                else -> ""
                             }
-                            if (status.isNotBlank()) RiderRepository.updateActiveRideStatus(status)
+                            val status = payload.optString("status")
+                                .ifBlank { json.optString("status") }
+                                .trim()
+                                .uppercase()
+                                .ifBlank { mappedEventStatus }
+                            if (status.isNotBlank()) {
+                                RiderRepository.updateActiveRideStatus(rideId, status)
+                            }
                         }
                         "DRIVER_LOCATION_UPDATE" -> {
                             // A ride channel may carry many event types; accept location only

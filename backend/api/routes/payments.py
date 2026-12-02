@@ -36,6 +36,7 @@ class PaymentIntentRequest(BaseModel):
 
 class CashCollectRequest(BaseModel):
     ride_id: str
+    amount_tendered_cents: Optional[int] = None
 
 class TokenizeCardRequest(BaseModel):
     card_number: str

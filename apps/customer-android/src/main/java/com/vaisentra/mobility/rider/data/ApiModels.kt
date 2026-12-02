@@ -180,6 +180,10 @@ data class ActiveRideDto(
     @SerializedName("driver_lng") val driverLng: Double? = null,
     @SerializedName("pickup_latitude") val pickupLatitude: Double? = null,
     @SerializedName("pickup_longitude") val pickupLongitude: Double? = null,
+    @SerializedName("destination_latitude") val destinationLatitude: Double? = null,
+    @SerializedName("destination_longitude") val destinationLongitude: Double? = null,
+    @SerializedName("payment_method") val paymentMethod: String? = null,
+    @SerializedName("payment_status") val paymentStatus: String? = null,
     @SerializedName("flight_number") val flightNumber: String? = null,
     @SerializedName("speed_kmh") val speedKmh: Double? = null,
     @SerializedName("created_at") val createdAt: String? = null
@@ -196,7 +200,9 @@ data class AssignedDriverNestedDto(
     @SerializedName("name") val name: String? = null,
     @SerializedName("phone") val phone: String? = null,
     @SerializedName("license_number") val licenseNumber: String? = null,
-    @SerializedName("rating") val rating: Double? = null
+    @SerializedName("rating") val rating: Double? = null,
+    @SerializedName("vehicle_plate") val vehiclePlate: String? = null,
+    @SerializedName("vehicle_model") val vehicleModel: String? = null
 )
 
 data class RideReceiptDto(
@@ -212,6 +218,7 @@ data class RideReceiptDto(
     @SerializedName("duration_minutes") val durationMinutes: Double = 0.0,
     @SerializedName("completed_at", alternate = ["date"]) val completedAt: String = "",
     @SerializedName("payment_method") val paymentMethod: String? = null,
+    @SerializedName("payment_status") val paymentStatus: String? = null,
     @SerializedName("driver_name", alternate = ["chauffeur_name"]) val driverName: String? = null,
     @SerializedName("vehicle_model") val vehicleModel: String? = null,
     @SerializedName("license_plate") val licensePlate: String? = null
@@ -227,23 +234,25 @@ data class PoolBookingRequest(
     @SerializedName("pickup_longitude") val pickupLongitude: Double,
     @SerializedName("destination_latitude") val destinationLatitude: Double,
     @SerializedName("destination_longitude") val destinationLongitude: Double,
-    @SerializedName("seats_reserved") val seatsReserved: Int = 1
+    @SerializedName("seats_reserved") val seatsReserved: Int = 1,
+    @SerializedName("fallback_policy") val fallbackPolicy: String = "CREATE_NEW_POOL"
 )
 
 data class PoolTripDto(
-    @SerializedName("id") val id: String,
-    @SerializedName("corridor_name") val corridorName: String = "Anand Vihar - Connaught Place Metro Express",
-    @SerializedName("occupied_seats") val occupiedSeats: Int = 2,
-    @SerializedName("max_seats") val maxSeats: Int = 4,
-    @SerializedName("status") val status: String = "ACTIVE_BOARDING",
-    @SerializedName("per_seat_fare_rupees") val perSeatFareRupees: Double = 35.0
+    @SerializedName("id", alternate = ["pooled_trip_id", "trip_id"]) val id: String = "",
+    @SerializedName("ride_id") val rideId: String? = null,
+    @SerializedName("corridor_name") val corridorName: String = "",
+    @SerializedName("occupied_seats") val occupiedSeats: Int = 0,
+    @SerializedName("max_seats") val maxSeats: Int = 0,
+    @SerializedName("status") val status: String = "",
+    @SerializedName("per_seat_fare_rupees") val perSeatFareRupees: Double = 0.0
 )
 
 data class PoolMessageDto(
-    @SerializedName("id") val id: String,
-    @SerializedName("sender_name") val senderName: String,
-    @SerializedName("message") val message: String,
-    @SerializedName("timestamp") val timestamp: String
+    @SerializedName("id") val id: String = "",
+    @SerializedName("sender_name", alternate = ["sender"]) val senderName: String = "",
+    @SerializedName("message") val message: String = "",
+    @SerializedName("timestamp", alternate = ["created_at"]) val timestamp: String = ""
 )
 
 // --- Wallet & Fintech (Supabase: wallets, wallet_transactions, payments) ---
@@ -453,9 +462,9 @@ data class SharedEstimateResponseDto(
 data class FareRuleDto(
     @SerializedName("id") val id: String,
     @SerializedName("category_id") val categoryId: String,
-    @SerializedName("base_fare_rupees") val baseFareRupees: Int,
-    @SerializedName("per_km_rupees") val perKmRupees: Int,
-    @SerializedName("minimum_fare_rupees") val minimumFareRupees: Int,
+    @SerializedName("base_fare_rupees") val baseFareRupees: Double,
+    @SerializedName("per_km_rupees") val perKmRupees: Double,
+    @SerializedName("minimum_fare_rupees") val minimumFareRupees: Double,
     @SerializedName("is_active") val isActive: Boolean = true
 )
 

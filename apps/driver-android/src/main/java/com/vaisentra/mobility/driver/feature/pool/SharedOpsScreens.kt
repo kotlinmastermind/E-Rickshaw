@@ -33,6 +33,8 @@ fun PoolManifestScreen(
 ) {
     val rideId by DriverRepository.currentRideId.collectAsState()
     val sharedTrip by DriverRepository.sharedPoolTrip.collectAsState()
+    val scope = rememberCoroutineScope()
+    var pendingBookingId by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(rideId) {
         if (rideId.isNotBlank()) {
@@ -42,7 +44,8 @@ fun PoolManifestScreen(
 
     val manifest = sharedTrip?.manifest.orEmpty()
     val totalPoolEarningsRupees = (sharedTrip?.financialSummary?.totalDriverEarningsCents ?: 0L) / 100.0
-    val occupiedSeats = sharedTrip?.reservedSeats ?: 0
+    val currentOccupancy = sharedTrip?.currentOccupancy ?: 0
+    val reservedSeats = sharedTrip?.reservedSeats ?: 0
     val maxSeats = sharedTrip?.maxSeats ?: 4
 
     Column(
@@ -73,7 +76,20 @@ fun PoolManifestScreen(
                             Text("₹${"%.2f".format(totalPoolEarningsRupees)} / trip", color = EmeraldPrimary, fontSize = 24.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                         Spacer(Modifier.width(8.dp))
-                        CockpitBadge("$occupiedSeats / $maxSeats SEATS OCCUPIED", ElectricCyan)
+                        Column(horizontalAlignment = Alignment.End) {
+                            CockpitBadge(
+                                text = "$currentOccupancy / $maxSeats SEATS OCCUPIED",
+                                backgroundColor = ElectricCyan.copy(alpha = 0.18f),
+                                textColor = ElectricCyan
+                            )
+                            Spacer(Modifier.height(4.dp))
+                            Text(
+                                text = "$reservedSeats reserved",
+                                color = CockpitTextMuted,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Medium
+                            )
+                        }
                     }
                 }
             }
@@ -94,7 +110,12 @@ fun PoolManifestScreen(
                     key = { entry -> entry.bookingId ?: entry.rideId ?: entry.hashCode().toString() }
                 ) { entry ->
                     val fareRupees = (entry.driverEarningsCents ?: entry.allocatedFareCents ?: 0L) / 100.0
-                    val isBoarded = entry.bookingStatus in listOf("IN_TRANSIT", "ACTIVE_BOARDING", "COMPLETED")
+                    val normalizedStatus = entry.bookingStatus.trim().uppercase()
+                    val statusColor = when (normalizedStatus) {
+                        "BOARDED", "COMPLETED" -> EmeraldPrimary
+                        "NO_SHOW", "CANCELLED" -> CrimsonAlert
+                        else -> AmberWarning
+                    }
                     CockpitCard {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -110,10 +131,40 @@ fun PoolManifestScreen(
                                 Text("₹${"%.2f".format(fareRupees)}", color = EmeraldPrimary, fontWeight = FontWeight.Bold, fontSize = 14.sp)
                                 Spacer(Modifier.height(4.dp))
                                 CockpitBadge(
-                                    entry.bookingStatus,
-                                    if (isBoarded) EmeraldPrimary else AmberWarning
+                                    text = normalizedStatus,
+                                    backgroundColor = statusColor.copy(alpha = 0.18f),
+                                    textColor = statusColor
                                 )
                             }
+                        }
+                        val bookingId = entry.bookingId?.takeIf { it.isNotBlank() }
+                        val nextEvent = when (normalizedStatus) {
+                            "CONFIRMED" -> "BOARDED"
+                            "BOARDED" -> "ALIGHTED"
+                            else -> null
+                        }
+                        if (bookingId != null && nextEvent != null) {
+                            Spacer(Modifier.height(10.dp))
+                            CockpitButton(
+                                text = when {
+                                    pendingBookingId == bookingId -> "Updating..."
+                                    nextEvent == "BOARDED" -> "Mark Passenger Boarded"
+                                    else -> "Mark Passenger Alighted"
+                                },
+                                enabled = pendingBookingId == null,
+                                onClick = {
+                                    pendingBookingId = bookingId
+                                    scope.launch {
+                                        val res = DriverRepository.updatePoolOccupancy(bookingId, rideId, nextEvent)
+                                        pendingBookingId = null
+                                        if (res.isSuccess) {
+                                            onShowToast(if (nextEvent == "BOARDED") "Passenger marked BOARDED" else "Passenger marked ALIGHTED")
+                                        } else {
+                                            onShowToast(res.exceptionOrNull()?.message ?: "Failed to update occupancy")
+                                        }
+                                    }
+                                }
+                            )
                         }
                     }
                 }

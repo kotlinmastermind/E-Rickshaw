@@ -283,6 +283,12 @@ interface DriverApiService {
     @GET("api/v1/pools/ride/{ride_id}")
     suspend fun getSharedTripForRide(@Path("ride_id") rideId: String): Response<SharedPoolTripDto>
 
+    @POST("api/v1/pools/bookings/{booking_id}/occupancy")
+    suspend fun updatePoolOccupancy(
+        @Path("booking_id") bookingId: String,
+        @Body body: Map<String, String>
+    ): Response<Map<String, Any>>
+
     @POST("api/v1/pools/{trip_id}/messages")
     suspend fun sendPoolMessage(@Path("trip_id") tripId: String, @Body body: ChatMessagePayloadRequest): Response<Map<String, Any>>
 

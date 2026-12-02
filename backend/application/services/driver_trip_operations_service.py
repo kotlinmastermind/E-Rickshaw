@@ -1,4 +1,5 @@
 import json
+import logging
 import math
 from datetime import datetime, timezone, timedelta
 from typing import Any, Dict, List, Optional
@@ -15,6 +16,8 @@ from backend.domain.models import (
 from backend.domain.models.models import utc_now
 from backend.application.services.fare_service import FareService
 from backend.domain.state_machine.ride_state_machine import RideStateMachine
+
+logger = logging.getLogger(__name__)
 
 OFFER_SECONDS = 25
 NO_SHOW_GRACE_MINUTES = 5
@@ -316,6 +319,26 @@ class DriverTripOperationsService:
             availability.is_busy = False
             availability.updated_at = now
         await self.db.commit()
+        try:
+            from backend.api.routes.ws import ws_manager
+            await ws_manager.broadcast_ride_update(
+                ride.id,
+                {
+                    "event_type": "RIDE_CANCELLED",
+                    "event": "RIDE_CANCELLED",
+                    "type": "RIDE_CANCELLED",
+                    "ride_id": ride.id,
+                    "status": "CANCELLED",
+                    "reason": "NO_SHOW",
+                    "payload": {
+                        "ride_id": ride.id,
+                        "status": "CANCELLED",
+                        "reason": "NO_SHOW",
+                    },
+                },
+            )
+        except Exception as ws_err:
+            logger.warning(f"Failed to broadcast no-show cancellation for ride {ride.id}: {ws_err}")
         return {"ride_id": ride.id, "status": ride.status, "no_show_recorded_at": now.isoformat(), "fee_applied": False, "message": "No-show recorded with arrival time and driver evidence note. No fee is applied without a configured policy."}
 
     async def submit_completion_checklist(self, ride_id: str, user_id: str, checklist: Dict[str, bool]) -> Dict[str, Any]:

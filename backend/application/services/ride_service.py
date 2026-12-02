@@ -461,12 +461,16 @@ class RideService:
         # Realtime message is a wake-up hint only; API polling returns eligible offers.
         try:
             from backend.api.routes.ws import ws_manager
-            dispatch_ws = {"type": "DISPATCH_REFRESH", "timestamp": ride.requested_at.isoformat()}
+            dispatch_ws = {
+                "event": "DISPATCH_REFRESH",
+                "type": "DISPATCH_REFRESH",
+                "ride_id": ride.id,
+                "timestamp": ride.requested_at.isoformat(),
+            }
             for did, uid in scoped_rows:
-                for target_key in (uid, did):
-                    if target_key and target_key in ws_manager.driver_channels:
-                        await ws_manager.dispatch_to_driver(target_key, dispatch_ws)
-                        break
+                target_id = did or uid
+                if target_id:
+                    await ws_manager.publish_to_driver(target_id, dispatch_ws)
         except Exception:
             pass
 

@@ -9,7 +9,10 @@ from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
 from backend.infrastructure.database.session import get_db
 from backend.api.deps import get_current_user, get_current_customer, get_current_driver
-from backend.domain.models import User, Ride, DriverProfile, DriverLocation, RideStop, CustomerProfile, DriverSafetyPreferences
+from backend.domain.models import (
+    User, Ride, DriverProfile, DriverLocation, RideStop, CustomerProfile,
+    DriverSafetyPreferences, Vehicle, DriverVehicleAssignment, Payment,
+)
 from backend.application.services.ride_service import RideService
 from backend.application.services.dispatch_advanced_service import DispatchAdvancedService
 from backend.application.services.booking_advanced_service import BookingAdvancedService
@@ -813,7 +816,8 @@ async def get_current_active_ride(
             .join(DriverProfile, Ride.assigned_driver_id == DriverProfile.id)
             .options(
                 joinedload(Ride.driver).joinedload(DriverProfile.user),
-                joinedload(Ride.customer).joinedload(CustomerProfile.user)
+                joinedload(Ride.customer).joinedload(CustomerProfile.user),
+                joinedload(Ride.payment),
             )
             .where(
                 and_(
@@ -830,7 +834,8 @@ async def get_current_active_ride(
             .join(CustomerProfile, Ride.customer_id == CustomerProfile.id)
             .options(
                 joinedload(Ride.driver).joinedload(DriverProfile.user),
-                joinedload(Ride.customer).joinedload(CustomerProfile.user)
+                joinedload(Ride.customer).joinedload(CustomerProfile.user),
+                joinedload(Ride.payment),
             )
             .where(
                 and_(
@@ -847,6 +852,29 @@ async def get_current_active_ride(
     if not ride:
         return {"active_ride": None}
 
+    vehicle_plate = ride.vehicle_plate_override or None
+    vehicle_model = ride.vehicle_model_override or None
+    vehicle_obj = None
+    if ride.vehicle_id:
+        vehicle_obj = await db.get(Vehicle, ride.vehicle_id)
+    if vehicle_obj is None and ride.assigned_driver_id:
+        veh_stmt = (
+            select(Vehicle)
+            .join(DriverVehicleAssignment, DriverVehicleAssignment.vehicle_id == Vehicle.id)
+            .where(
+                DriverVehicleAssignment.driver_id == ride.assigned_driver_id,
+                DriverVehicleAssignment.is_active.is_(True),
+            )
+            .order_by(DriverVehicleAssignment.assigned_at.desc())
+            .limit(1)
+        )
+        vehicle_obj = (await db.execute(veh_stmt)).scalar_one_or_none()
+    if vehicle_obj is not None:
+        vehicle_plate = vehicle_obj.license_plate or vehicle_plate
+        model_parts = " ".join(part for part in (vehicle_obj.make, vehicle_obj.model) if part).strip()
+        if model_parts:
+            vehicle_model = model_parts
+
     driver_info = None
     if ride.driver:
         drv = ride.driver
@@ -857,7 +885,9 @@ async def get_current_active_ride(
             "phone": u.phone_number if (u and u.phone_number) else "",
             "license_number": drv.license_number,
             "rating": drv.rating_average if drv.rating_count else None,
-            "total_trips": drv.total_trips
+            "total_trips": drv.total_trips,
+            "vehicle_plate": vehicle_plate,
+            "vehicle_model": vehicle_model,
         }
 
     passenger_info = None
@@ -870,6 +900,8 @@ async def get_current_active_ride(
             "phone": u_cust.phone_number if (u_cust and u_cust.phone_number) else "",
             "rating": cust_profile.rating_average if cust_profile.rating_count else None
         }
+
+    payment_status = ride.payment.status if ride.payment else None
 
     active_ride = {
         "id": ride.id,
@@ -885,8 +917,14 @@ async def get_current_active_ride(
         "estimated_fare_cents": ride.estimated_fare_cents,
         "final_fare_cents": ride.final_fare_cents,
         "payment_method": ride.payment_method,
+        "payment_status": payment_status,
         "assigned_driver_id": ride.assigned_driver_id,
         "driver": driver_info,
+        "driver_name": driver_info["name"] if driver_info else None,
+        "driver_phone": (driver_info["phone"] or None) if driver_info else None,
+        "driver_rating": driver_info["rating"] if driver_info else None,
+        "vehicle_plate": vehicle_plate,
+        "vehicle_model": vehicle_model,
         "passenger": passenger_info,
         "customer": passenger_info,
         "customer_name": passenger_info["name"] if passenger_info else None,
@@ -1503,7 +1541,42 @@ async def get_ride_completion_receipt(
 ):
     from backend.application.services.tracking_advanced_service import TrackingAdvancedService
     service = TrackingAdvancedService(db)
-    return await service.get_completion_receipt(ride_id, current_user=user)
+    receipt = await service.get_completion_receipt(ride_id, current_user=user)
+    payment_status = (
+        await db.execute(
+            select(Payment.status)
+            .where(Payment.ride_id == ride_id)
+            .order_by(Payment.created_at.desc())
+            .limit(1)
+        )
+    ).scalar_one_or_none()
+    receipt["payment_status"] = payment_status
+    if receipt.get("vehicle_model") is None or receipt.get("license_plate") is None:
+        assigned_driver_id = (
+            await db.execute(
+                select(Ride.assigned_driver_id).where(Ride.id == ride_id)
+            )
+        ).scalar_one_or_none()
+        if assigned_driver_id:
+            veh = (
+                await db.execute(
+                    select(Vehicle)
+                    .join(DriverVehicleAssignment, DriverVehicleAssignment.vehicle_id == Vehicle.id)
+                    .where(
+                        DriverVehicleAssignment.driver_id == assigned_driver_id,
+                        DriverVehicleAssignment.is_active.is_(True),
+                    )
+                    .order_by(DriverVehicleAssignment.assigned_at.desc())
+                    .limit(1)
+                )
+            ).scalar_one_or_none()
+            if veh:
+                if receipt.get("vehicle_model") is None:
+                    model_parts = " ".join(p for p in (veh.make, veh.model) if p).strip()
+                    receipt["vehicle_model"] = model_parts or None
+                if receipt.get("license_plate") is None:
+                    receipt["license_plate"] = veh.license_plate or None
+    return receipt
 
 @router.post("/{ride_id}/lost-item")
 @router.post("/{ride_id}/lost-property")

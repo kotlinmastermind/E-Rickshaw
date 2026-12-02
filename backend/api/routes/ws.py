@@ -303,13 +303,23 @@ class ConnectionManager:
                             continue
                         try:
                             payload = json.loads(raw_data) if isinstance(raw_data, str) else raw_data
+                            if isinstance(payload, dict) and payload.get("_origin_worker") == self._worker_id:
+                                continue
                             # Validate payload structure before forwarding
-                            if isinstance(payload, dict) and payload.get("event") == "DISPATCH_OFFER":
-                                if "ride_id" in payload:
-                                    await websocket.send_json(payload)
+                            if isinstance(payload, dict):
+                                event_name = payload.get("event") or payload.get("type")
+                                if event_name == "DISPATCH_OFFER" and "ride_id" in payload:
+                                    outbound = {k: v for k, v in payload.items() if k != "_origin_worker"}
+                                    await websocket.send_json(outbound)
                                     logger.info(
-                                        f"Forwarded PubSub DISPATCH_OFFER for ride {payload.get('ride_id')} "
+                                        f"Forwarded PubSub DISPATCH_OFFER for ride {outbound.get('ride_id')} "
                                         f"to driver {driver_id}"
+                                    )
+                                elif event_name == "DISPATCH_REFRESH":
+                                    outbound = {k: v for k, v in payload.items() if k != "_origin_worker"}
+                                    await websocket.send_json(outbound)
+                                    logger.info(
+                                        f"Forwarded PubSub DISPATCH_REFRESH to driver {driver_id}"
                                     )
                         except (json.JSONDecodeError, ValueError) as json_err:
                             logger.warning(f"Malformed dispatch payload on {channels}: {json_err}")
@@ -368,6 +378,16 @@ class ConnectionManager:
                     dead_sockets.add(ws)
             for ws in dead_sockets:
                 self.driver_channels[driver_id].discard(ws)
+
+    async def publish_to_driver(self, driver_id: str, payload: dict):
+        """Delivers to local driver sockets and publishes to Redis Pub/Sub for other workers."""
+        await self.dispatch_to_driver(driver_id, payload)
+        try:
+            pubsub_msg = dict(payload)
+            pubsub_msg["_origin_worker"] = self._worker_id
+            await redis_client.publish(f"driver:dispatch:{driver_id}", pubsub_msg)
+        except Exception as pub_err:
+            logger.debug(f"Redis publish failed for driver {driver_id}: {pub_err}")
 
     async def connect_admin(self, websocket: WebSocket):
         await websocket.accept()

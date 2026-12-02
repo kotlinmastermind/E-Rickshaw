@@ -1,11 +1,14 @@
 import asyncio
+import json
+import logging
 import math
+import os
 import uuid
 import secrets
 from datetime import datetime, timezone, timedelta
 from typing import Dict, Any, List, Optional, Tuple
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select, update
+from sqlalchemy import select, update, and_
 from fastapi import HTTPException, status
 
 from backend.domain.models import (
@@ -16,6 +19,8 @@ from backend.domain.models import (
 )
 from backend.application.services.fare_service import FareService
 from backend.integrations.maps.provider import get_maps_provider
+
+logger = logging.getLogger("backend.pools")
 
 class PoolService:
     def __init__(self, db: AsyncSession):
@@ -493,10 +498,35 @@ class PoolService:
         self.db.add(audit_log)
 
         await self.db.commit()
+        await self.db.refresh(ride)
         await self.db.refresh(booking)
         await self.db.refresh(pooled_trip)
 
+        # Trigger driver dispatch if the pooled trip does not already have an assigned driver
+        existing_driver_id = pooled_trip.driver_id
+        if not existing_driver_id:
+            existing_driver_id = (
+                await self.db.execute(
+                    select(Ride.assigned_driver_id)
+                    .where(
+                        Ride.pooled_trip_id == pooled_trip.id,
+                        Ride.assigned_driver_id.is_not(None),
+                        Ride.status.in_(["ASSIGNED", "ARRIVED", "IN_PROGRESS", "PAUSED"]),
+                    )
+                    .limit(1)
+                )
+            ).scalar_one_or_none()
+
+        if existing_driver_id is None:
+            await self._notify_drivers_for_dispatch(ride)
+            if not os.environ.get("TESTING"):
+                try:
+                    asyncio.create_task(self._background_dispatch(ride.id))
+                except RuntimeError:
+                    pass
+
         return {
+            "id": pooled_trip.id,
             "ride_id": ride.id,
             "pooled_trip_id": pooled_trip.id,
             "booking_id": booking.id,
@@ -509,6 +539,7 @@ class PoolService:
             "discount_cents": booking.discount_cents,
             "pickup_eta_minutes": booking.pickup_eta_minutes,
             "start_otp": start_otp,
+            "status": pooled_trip.status,
             "trip_status": pooled_trip.status,
             "shared_fare_explanation": {
                 "solo_fare_per_seat_cents": solo_per_seat_cents,
@@ -520,6 +551,87 @@ class PoolService:
                 "conservation_verified": booking.allocated_fare_cents == booking.driver_earnings_cents + booking.platform_commission_cents,
             }
         }
+
+    async def _notify_drivers_for_dispatch(self, ride: Ride) -> None:
+        """Persist dispatch wake-up notices and send WebSocket hints to nearby online drivers."""
+        scoped_rows: List[Tuple[str, str]] = []
+        try:
+            from backend.domain.models import (
+                DriverAvailability, DriverServiceAreaAssignment, Notification
+            )
+            from backend.application.services.h3_geospatial_service import h3_service
+            from backend.application.services.live_location_service import LiveLocationService
+
+            nearby_driver_ids: List[str] = []
+            pickup_cell = h3_service.get_h3_cell(ride.pickup_latitude, ride.pickup_longitude)
+            if pickup_cell:
+                target_cells = h3_service.get_h3_disk(pickup_cell, k=3)
+                nearby_driver_ids = list(await LiveLocationService(self.db).get_drivers_in_cells(target_cells))
+
+            def _scoped_query(filter_driver_ids: Optional[List[str]] = None):
+                stmt = (
+                    select(DriverProfile.id, DriverProfile.user_id)
+                    .join(DriverAvailability, DriverAvailability.driver_id == DriverProfile.id)
+                )
+                if ride.service_area_id:
+                    stmt = stmt.join(
+                        DriverServiceAreaAssignment,
+                        and_(
+                            DriverServiceAreaAssignment.driver_id == DriverProfile.id,
+                            DriverServiceAreaAssignment.service_area_id == ride.service_area_id,
+                            DriverServiceAreaAssignment.is_active.is_(True),
+                        ),
+                    )
+                stmt = stmt.where(DriverAvailability.is_online.is_(True))
+                if filter_driver_ids is not None:
+                    stmt = stmt.where(DriverProfile.id.in_(filter_driver_ids))
+                return stmt.distinct()
+
+            if nearby_driver_ids:
+                scoped_rows = list((await self.db.execute(_scoped_query(nearby_driver_ids))).all())
+            if not scoped_rows:
+                scoped_rows = list((await self.db.execute(_scoped_query(None))).all())
+
+            scoped_user_ids = sorted({uid for _, uid in scoped_rows if uid})
+            for driver_user_id in scoped_user_ids:
+                self.db.add(Notification(
+                    user_id=driver_user_id,
+                    title="New dispatch activity",
+                    body="Open the driver app to check for matching offers.",
+                    event_type="DISPATCH_REFRESH",
+                    data_json=json.dumps({"type": "DISPATCH_REFRESH"}),
+                    dedupe_key=f"dispatch-refresh:{ride.id}:{driver_user_id}",
+                    delivery_status="QUEUED",
+                ))
+            if scoped_user_ids:
+                await self.db.commit()
+        except Exception as exc:
+            logger.warning("Failed to queue pool dispatch refresh notices for ride %s: %s", ride.id, exc)
+            await self.db.rollback()
+
+        try:
+            from backend.api.routes.ws import ws_manager
+            ts = ride.requested_at.isoformat() if ride.requested_at else datetime.now(timezone.utc).isoformat()
+            dispatch_ws = {"type": "DISPATCH_REFRESH", "timestamp": ts}
+            for did, uid in scoped_rows:
+                for target_key in (uid, did):
+                    if target_key and target_key in ws_manager.driver_channels:
+                        await ws_manager.dispatch_to_driver(target_key, dispatch_ws)
+                        break
+        except Exception:
+            pass
+
+    @staticmethod
+    async def _background_dispatch(ride_id: str) -> None:
+        """Invokes SmartDispatchService in an isolated async database session."""
+        try:
+            from backend.infrastructure.database.session import async_session_maker
+            from backend.application.services.smart_dispatch_service import SmartDispatchService
+            async with async_session_maker() as session:
+                svc = SmartDispatchService(session)
+                await svc.search_and_dispatch(ride_id)
+        except Exception as exc:
+            logger.warning("Background pool dispatch failed for ride %s: %s", ride_id, exc)
 
     async def update_passenger_occupancy(
         self,

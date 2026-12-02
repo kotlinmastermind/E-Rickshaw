@@ -318,7 +318,8 @@ data class DispatchOfferDto(
 }
 
 data class CashCollectRequest(
-    @SerializedName("ride_id") val rideId: String
+    @SerializedName("ride_id") val rideId: String,
+    @SerializedName("amount_tendered_cents") val amountTenderedCents: Long? = null
 )
 
 // --- Financials, Payouts & Ledger ---
@@ -631,6 +632,7 @@ data class SharedPoolTripDto(
     @SerializedName("status") val status: String = "",
     @SerializedName("max_seats") val maxSeats: Int = 4,
     @SerializedName("reserved_seats") val reservedSeats: Int = 0,
+    @SerializedName("current_occupancy") val currentOccupancy: Int = 0,
     @SerializedName("manifest") val manifest: List<PoolManifestEntryDto> = emptyList(),
     @SerializedName("stops") val stops: List<PoolStopDto> = emptyList(),
     @SerializedName("financial_summary") val financialSummary: PoolFinancialSummaryDto? = null
