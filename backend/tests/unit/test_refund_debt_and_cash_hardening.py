@@ -533,11 +533,18 @@ async def test_cash_ride_concurrency_and_commission_deduction(db_session):
 
 
 @pytest.mark.asyncio
-async def test_pending_driver_cannot_go_online_or_operate():
+async def test_pending_driver_cannot_go_online_or_operate(monkeypatch):
     """
     Priority 7 Requirement:
     Ensure onboarding exceptions do NOT permit pending drivers to become online / available.
     """
+    from unittest.mock import AsyncMock
+    from backend.application.services import auth_service
+
+    provider = AsyncMock()
+    provider.verify_otp = AsyncMock(return_value=True)
+    monkeypatch.setattr(auth_service, "get_sms_provider", lambda: provider)
+
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as client:
         # Signup a new pending driver
@@ -550,7 +557,15 @@ async def test_pending_driver_cannot_go_online_or_operate():
             "vehicle_type": "SEDAN"
         })
         assert signup_res.status_code == 200
-        token = signup_res.json()["access_token"]
+        assert signup_res.json()["phone_verification_required"] is True
+
+        verify_res = await client.post("/api/v1/auth/otp/verify", json={
+            "phone_number": phone,
+            "otp_code": "123456",
+            "role": "driver"
+        })
+        assert verify_res.status_code == 200, verify_res.text
+        token = verify_res.json()["access_token"]
         headers = {"Authorization": f"Bearer {token}"}
 
         # 1. GET /availability is allowed for viewing read-only onboarding status

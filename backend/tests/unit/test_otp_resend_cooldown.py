@@ -183,3 +183,68 @@ async def test_otp_per_phone_rate_limit_and_trunk_normalization(db_session, monk
         assert r2.status_code == 200
         assert r3.status_code == 429
         assert "Retry-After" in r3.headers
+
+
+@pytest.mark.asyncio
+async def test_android_otp_send_route_honors_idempotency_key_for_driver_role(db_session, monkeypatch):
+    provider = AsyncMock()
+    provider.send_verification_otp = AsyncMock(return_value={"success": True, "status": "pending"})
+    monkeypatch.setattr(auth_service, "get_sms_provider", lambda: provider)
+
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as ac:
+        headers = {"Idempotency-Key": "otp_driver_android-test-001"}
+        payload = {"phone_number": "+919876500019", "role": "driver"}
+
+        first = await ac.post("/api/v1/auth/otp/send", json=payload, headers=headers)
+        assert first.status_code == 200, first.text
+
+        retry = await ac.post("/api/v1/auth/otp/send", json=payload, headers=headers)
+        assert retry.status_code == 200, retry.text
+        assert retry.json() == first.json()
+
+    provider.send_verification_otp.assert_awaited_once_with("+919876500019")
+
+
+@pytest.mark.asyncio
+async def test_driver_otp_response_restores_document_onboarding_after_process_restart(db_session, monkeypatch):
+    suffix = "8" + str(__import__("uuid").uuid4().int % 1000000000).zfill(9)
+    phone = "+91" + suffix
+    category = __import__("backend.domain.models", fromlist=["VehicleCategory"]).VehicleCategory(
+        code="OTP_RESTART_" + suffix,
+        name="OTP Restart Test Category",
+        is_active=True,
+    )
+    db_session.add(category)
+    await db_session.flush()
+
+    service = AuthService(db_session)
+    registration = await service.register_driver_account(
+        phone_number=phone,
+        full_name="OTP Restart Driver",
+        password="SecurePassword123!",
+        license_number="DL-OTP-" + suffix,
+        vehicle_type=category.code,
+    )
+    assert "access_token" not in registration
+
+    with pytest.raises(HTTPException) as login_error:
+        await AuthService(db_session).unified_login_authentication(
+            login_type="PASSWORD",
+            identifier=phone,
+            password="SecurePassword123!",
+        )
+    assert login_error.value.status_code == 403
+    assert login_error.value.headers["X-Error-Code"] == "DRIVER_PHONE_NOT_VERIFIED"
+
+    provider = AsyncMock()
+    provider.verify_otp = AsyncMock(return_value=True)
+    monkeypatch.setattr(auth_service, "get_sms_provider", lambda: provider)
+
+    # A new service instance models a fresh app/backend request; onboarding comes from DB, not Android memory.
+    verified = await AuthService(db_session).verify_otp(phone, "123456", role="driver")
+
+    assert verified["requires_driver_onboarding"] is True
+    assert verified["is_new_user"] is False
+    assert verified["access_token"]
+    provider.verify_otp.assert_awaited_once_with(phone, "123456")

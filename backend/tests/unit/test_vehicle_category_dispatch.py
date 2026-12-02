@@ -522,7 +522,8 @@ async def test_driver_registration_binds_dynamic_category(db_session):
         vehicle_type=cat_bike.code
     )
 
-    assert "access_token" in reg_res
+    assert "access_token" not in reg_res
+    assert reg_res["phone_verification_required"] is True
     assert reg_res["vehicle"] is None
     user_id = reg_res["user"]["id"]
 

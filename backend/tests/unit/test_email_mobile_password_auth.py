@@ -50,7 +50,13 @@ async def test_customer_signup_and_login_with_email_and_mobile(db_session):
         assert bad_pw_res.status_code == 401
 
 @pytest.mark.asyncio
-async def test_driver_signup_and_login_with_mobile(db_session):
+async def test_driver_signup_and_login_with_mobile(db_session, monkeypatch):
+    from backend.application.services import auth_service
+
+    provider = AsyncMock()
+    provider.verify_otp = AsyncMock(return_value=True)
+    monkeypatch.setattr(auth_service, "get_sms_provider", lambda: provider)
+
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as ac:
         driver_phone = "+919999888877"
@@ -67,8 +73,26 @@ async def test_driver_signup_and_login_with_mobile(db_session):
         })
         assert signup_res.status_code == 200, signup_res.text
         data = signup_res.json()
-        assert "access_token" in data
+        assert "access_token" not in data
+        assert data["phone_verification_required"] is True
         assert data["user"]["role"] == "driver"
+
+        # Password login is blocked until driver phone is verified with OTP
+        blocked_login_res = await ac.post("/api/v1/auth/login", json={
+            "identifier": "9999888877",
+            "password": "PilotPassword2026"
+        })
+        assert blocked_login_res.status_code == 403
+        assert blocked_login_res.headers.get("X-Error-Code") == "DRIVER_PHONE_NOT_VERIFIED"
+
+        # Verify mobile via OTP
+        otp_verify_res = await ac.post("/api/v1/auth/otp/verify", json={
+            "phone_number": driver_phone,
+            "otp_code": "123456",
+            "role": "driver"
+        })
+        assert otp_verify_res.status_code == 200, otp_verify_res.text
+        assert otp_verify_res.json()["requires_driver_onboarding"] is True
 
         # Login using mobile
         login_res = await ac.post("/api/v1/auth/login", json={

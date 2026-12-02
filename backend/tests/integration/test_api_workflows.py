@@ -44,7 +44,14 @@ async def test_vehicle_categories_and_location():
         assert len(formatted_addr) > 5
 
 @pytest.mark.asyncio
-async def test_full_auth_and_ride_lifecycle_with_concurrency(db_session):
+async def test_full_auth_and_ride_lifecycle_with_concurrency(db_session, monkeypatch):
+    from unittest.mock import AsyncMock
+    from backend.application.services import auth_service
+
+    provider = AsyncMock()
+    provider.verify_otp = AsyncMock(return_value=True)
+    monkeypatch.setattr(auth_service, "get_sms_provider", lambda: provider)
+
     transport = ASGITransport(app=app)
 
     async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
@@ -60,7 +67,7 @@ async def test_full_auth_and_ride_lifecycle_with_concurrency(db_session):
         cust_token = cust_signup.json()["access_token"]
         cust_headers = {"Authorization": f"Bearer {cust_token}"}
 
-        # 2. Driver 1 Auth (Password-based)
+        # 2. Driver 1 Auth (Registration -> OTP verification)
         drv1_phone = "+919876500001"
         drv1_signup = await client.post("/api/v1/auth/signup/driver", json={
             "full_name": "Driver One",
@@ -73,10 +80,17 @@ async def test_full_auth_and_ride_lifecycle_with_concurrency(db_session):
             "vehicle_no": "DL-01-AA-0001"
         })
         assert drv1_signup.status_code == 200, drv1_signup.text
-        drv1_token = drv1_signup.json()["access_token"]
+        assert drv1_signup.json()["phone_verification_required"] is True
+        drv1_verify = await client.post("/api/v1/auth/otp/verify", json={
+            "phone_number": drv1_phone,
+            "otp_code": "123456",
+            "role": "driver"
+        })
+        assert drv1_verify.status_code == 200, drv1_verify.text
+        drv1_token = drv1_verify.json()["access_token"]
         drv1_headers = {"Authorization": f"Bearer {drv1_token}"}
 
-        # 3. Driver 2 Auth (Password-based, for concurrency test)
+        # 3. Driver 2 Auth (Registration -> OTP verification, for concurrency test)
         drv2_phone = "+919876500002"
         drv2_signup = await client.post("/api/v1/auth/signup/driver", json={
             "full_name": "Driver Two",
@@ -89,7 +103,14 @@ async def test_full_auth_and_ride_lifecycle_with_concurrency(db_session):
             "vehicle_no": "DL-01-AA-0002"
         })
         assert drv2_signup.status_code == 200, drv2_signup.text
-        drv2_token = drv2_signup.json()["access_token"]
+        assert drv2_signup.json()["phone_verification_required"] is True
+        drv2_verify = await client.post("/api/v1/auth/otp/verify", json={
+            "phone_number": drv2_phone,
+            "otp_code": "123456",
+            "role": "driver"
+        })
+        assert drv2_verify.status_code == 200, drv2_verify.text
+        drv2_token = drv2_verify.json()["access_token"]
         drv2_headers = {"Authorization": f"Bearer {drv2_token}"}
 
         # Approve Driver 2 via Admin so they are eligible to accept

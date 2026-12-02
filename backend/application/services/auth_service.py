@@ -194,6 +194,7 @@ class AuthService:
         user = res.scalars().first()
 
         is_new_user = False
+        requires_driver_onboarding = False
 
         if not user:
             if target_role == "driver":
@@ -239,6 +240,16 @@ class AuthService:
             if full_name and full_name.strip() and user.full_name in ("Valued Customer", "Driver Partner", None, ""):
                 user.full_name = full_name.strip()
 
+        if target_role == "driver":
+            driver_profile_res = await self.db.execute(
+                select(DriverProfile).where(DriverProfile.user_id == user.id)
+            )
+            driver_profile = driver_profile_res.scalar_one_or_none()
+            requires_driver_onboarding = bool(
+                driver_profile
+                and (driver_profile.onboarding_step or "").strip().upper() == "DOCUMENTS_PENDING"
+            )
+
         # Clear lockout tier upon successful verification
         try:
             await reset_account_lockout(norm_phone, db=self.db)
@@ -256,6 +267,7 @@ class AuthService:
             "token_type": "bearer",
             "expires_in": settings.ACCESS_TOKEN_EXPIRE_MINUTES * 60,
             "is_new_user": is_new_user,
+            "requires_driver_onboarding": requires_driver_onboarding,
             "user": {
                 "id": user.id,
                 "phone_number": user.phone_number,
@@ -685,27 +697,11 @@ class AuthService:
 
         self.db.add(DriverAvailability(driver_id=driver_prof.id, is_online=False, is_busy=False))
 
-        session_id = str(uuid.uuid4())
-        access_token = create_jwt_token(user_id=user.id, role=user.role, session_id=session_id, token_type="access")
-        refresh_token = create_jwt_token(user_id=user.id, role=user.role, session_id=session_id, token_type="refresh")
-        session = Session(
-            id=session_id,
-            user_id=user.id,
-            token_hash=hash_secret(refresh_token),
-            ip_address=ip_address,
-            user_agent=user_agent,
-            is_revoked=False,
-            expires_at=datetime.now(timezone.utc) + timedelta(days=7)
-        )
-        self.db.add(session)
         await self.db.commit()
 
         return {
             "message": "Driver registration submitted. Upload the required documents; vehicle onboarding and assignment are completed through fleet review.",
-            "access_token": access_token,
-            "refresh_token": refresh_token,
-            "token_type": "bearer",
-            "expires_in": settings.ACCESS_TOKEN_EXPIRE_MINUTES * 60,
+            "phone_verification_required": True,
             "user": {
                 "id": user.id,
                 "phone_number": user.phone_number,
@@ -775,6 +771,12 @@ class AuthService:
             raise HTTPException(
                 status_code=400,
                 detail="Unsupported login type. Supported types: OTP, PASSWORD."
+            )
+        if (user.role or "").strip().lower() == "driver" and not user.is_verified:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Verify your mobile number with OTP before signing in with your password.",
+                headers={"X-Error-Code": "DRIVER_PHONE_NOT_VERIFIED"},
             )
         if not password:
             raise HTTPException(status_code=400, detail="Password is required for password login.")

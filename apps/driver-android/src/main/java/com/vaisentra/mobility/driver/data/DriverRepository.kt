@@ -658,12 +658,20 @@ object DriverRepository {
                     vehicleType = vehicleType
                 )
             )
-            val body = res.body()
-            val token = body?.accessToken
-            if (res.isSuccessful && !token.isNullOrBlank()) {
-                DriverNetworkClient.setAuthToken(token, body.refreshToken)
-                launchPostLoginSync()
-                Result.success(true)
+            if (res.isSuccessful) {
+                pendingAuthPhone = normPhone
+                pendingOtpPhone = normPhone
+                val otpResult = requestOtp(normPhone)
+                if (otpResult.isSuccess) {
+                    Result.success(true)
+                } else {
+                    Result.failure(
+                        IllegalStateException(
+                            "Registration was saved, but the verification SMS could not be sent. Return to sign-in and request an OTP. " +
+                                (otpResult.exceptionOrNull()?.message ?: "")
+                        )
+                    )
+                }
             } else {
                 val errMsg = parseApiErrorMessage(
                     res.errorBody()?.string(),
