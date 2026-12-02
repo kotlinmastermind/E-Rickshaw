@@ -237,8 +237,72 @@ jobs:
             :apps:driver-android:lintDevDebug \
             --no-daemon
 
-      # GitHub-hosted Linux runners may not expose KVM. The emulator action then
-      # uses -accel off; Android requires this opt-in for TCG software emulation.
+      - name: Verify Android ProGuard and FCM release config
+        run: |
+          test -f apps/customer-android/proguard-rules.pro
+          test -f apps/driver-android/proguard-rules.pro
+          grep -q "com.razorpay" apps/customer-android/proguard-rules.pro
+
+  android-ui-instrumentation-tests:
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v5
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v5
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+          cache: 'gradle'
+
+      - name: Grant Gradle wrapper execute permission
+        run: chmod +x gradlew
+
+      - name: Verify Mapbox Maven token is configured
+        env:
+          MAPBOX_DOWNLOADS_TOKEN: ${{ secrets.MAPBOX_DOWNLOADS_TOKEN }}
+        run: |
+          if [ -z "$MAPBOX_DOWNLOADS_TOKEN" ]; then
+            echo "::error::Repository secret MAPBOX_DOWNLOADS_TOKEN is required to resolve Mapbox Android SDK artifacts."
+            exit 1
+          fi
+
+      - name: Materialize google-services.json for Android builds
+        env:
+          CUSTOMER_GOOGLE_SERVICES_JSON: ${{ secrets.CUSTOMER_GOOGLE_SERVICES_JSON }}
+          DRIVER_GOOGLE_SERVICES_JSON: ${{ secrets.DRIVER_GOOGLE_SERVICES_JSON }}
+        run: |
+          if [ ! -f apps/customer-android/google-services.json ]; then
+            if [ -n "$CUSTOMER_GOOGLE_SERVICES_JSON" ]; then
+              printf '%s' "$CUSTOMER_GOOGLE_SERVICES_JSON" > apps/customer-android/google-services.json
+            else
+              cp apps/customer-android/google-services.json.example apps/customer-android/google-services.json
+            fi
+          fi
+          if [ ! -f apps/driver-android/google-services.json ]; then
+            if [ -n "$DRIVER_GOOGLE_SERVICES_JSON" ]; then
+              printf '%s' "$DRIVER_GOOGLE_SERVICES_JSON" > apps/driver-android/google-services.json
+            else
+              cp apps/driver-android/google-services.json.example apps/driver-android/google-services.json
+            fi
+          fi
+
+      - name: Assemble Customer and Driver devDebug and androidTest APKs
+        env:
+          MAPBOX_DOWNLOADS_TOKEN: ${{ secrets.MAPBOX_DOWNLOADS_TOKEN }}
+          MAPBOX_PUBLIC_TOKEN: ${{ secrets.MAPBOX_PUBLIC_TOKEN }}
+        run: |
+          ./gradlew \
+            :apps:customer-android:assembleDevDebug \
+            :apps:driver-android:assembleDevDebug \
+            :apps:customer-android:assembleDevDebugAndroidTest \
+            :apps:driver-android:assembleDevDebugAndroidTest \
+            --no-daemon
+
+      # Apple Silicon macos-15 runners provide native Hypervisor.framework (HVF)
+      # acceleration for arm64-v8a emulators, avoiding slow software TCG emulation.
       # reactivecircus/android-emulator-runner@v2 executes each line of `script`
       # in a separate `/usr/bin/sh -c` invocation, so run a single script file.
       - name: Run Customer and Driver Compose UI instrumentation tests
@@ -246,16 +310,16 @@ jobs:
         env:
           MAPBOX_DOWNLOADS_TOKEN: ${{ secrets.MAPBOX_DOWNLOADS_TOKEN }}
           MAPBOX_PUBLIC_TOKEN: ${{ secrets.MAPBOX_PUBLIC_TOKEN }}
-          ANDROID_I_WANT_MY_TCG: "yes"
         with:
           api-level: 34
           target: google_apis
-          arch: x86_64
+          arch: arm64-v8a
+          cores: 4
           ram-size: 3072M
           disk-size: 6G
-          disable-linux-hw-accel: true
-          emulator-boot-timeout: 1200
+          emulator-boot-timeout: 600
           disable-animations: true
+          disable-spellchecker: true
           script: bash .github/scripts/run-android-instrumentation.sh
 
       - name: Upload Android instrumentation diagnostics and reports
@@ -273,9 +337,3 @@ jobs:
             apps/driver-android/build/outputs/apk/androidTest/dev/debug/*.apk
           if-no-files-found: warn
           retention-days: 7
-
-      - name: Verify Android ProGuard and FCM release config
-        run: |
-          test -f apps/customer-android/proguard-rules.pro
-          test -f apps/driver-android/proguard-rules.pro
-          grep -q "com.razorpay" apps/customer-android/proguard-rules.pro

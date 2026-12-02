@@ -20,8 +20,14 @@ collect_android_diagnostics() {
   cat "$DIAG_DIR/device-storage.txt" || true
   echo "Customer APK installation output:"
   cat "$DIAG_DIR/customer-apk-install.txt" 2>/dev/null || true
+  echo "Customer test APK installation output:"
+  cat "$DIAG_DIR/customer-test-apk-install.txt" 2>/dev/null || true
   echo "Driver APK installation output:"
   cat "$DIAG_DIR/driver-apk-install.txt" 2>/dev/null || true
+  echo "Driver test APK installation output:"
+  cat "$DIAG_DIR/driver-test-apk-install.txt" 2>/dev/null || true
+  echo "Tail of logcat:"
+  tail -n 100 "$DIAG_DIR/logcat.txt" 2>/dev/null || true
 }
 
 wait_for_pm_ready() {
@@ -66,32 +72,37 @@ install_apk_with_retry() {
   return "$rc"
 }
 
-run_connected_test_with_install_retry() {
-  local gradle_task="$1"
-  local log_file="$2"
-  local attempt=1
-  local max_attempts=2
-  local rc=1
+compile_pkg_verify() {
+  local pkg="$1"
+  echo "Pre-verifying ART bytecode for $pkg..."
+  adb shell cmd package compile -m verify -f "$pkg" || true
+}
 
-  while [ "$attempt" -le "$max_attempts" ]; do
-    wait_for_pm_ready || true
-    echo "Running $gradle_task (attempt $attempt/$max_attempts)..."
-    set +e
-    ./gradlew "$gradle_task" --no-daemon --stacktrace 2>&1 | tee "$log_file"
-    rc=${PIPESTATUS[0]}
-    set -e
-    if [ "$rc" -eq 0 ]; then
-      return 0
-    fi
-    if [ "$attempt" -lt "$max_attempts" ] && grep -qE "Broken pipe|InstallException|ShellCommandUnresponsiveException|Unable to install" "$log_file"; then
-      echo "::warning::$gradle_task hit transient emulator/install error on attempt $attempt; waiting for PM and retrying..."
-      sleep 10
-      attempt=$((attempt + 1))
-      continue
-    fi
+run_instrumentation_suite() {
+  local label="$1"
+  local runner_component="$2"
+  local log_file="$3"
+
+  echo "Running $label instrumentation tests ($runner_component)..."
+  adb logcat -c || true
+  set +e
+  adb shell am instrument -w "$runner_component" 2>&1 | tee "$log_file"
+  local rc=${PIPESTATUS[0]}
+  set -e
+
+  if [ "$rc" -ne 0 ]; then
+    echo "::error::$label am instrument exited with code $rc."
     return "$rc"
-  done
-  return "$rc"
+  fi
+  if grep -qE "FAILURES!!!|INSTRUMENTATION_FAILED|Process crashed|Error=" "$log_file"; then
+    echo "::error::$label instrumentation tests failed."
+    return 1
+  fi
+  if ! grep -qE "^OK \([0-9]+ tests?\)" "$log_file"; then
+    echo "::error::$label instrumentation output did not report OK summary."
+    return 1
+  fi
+  return 0
 }
 
 CUSTOMER_APK="apps/customer-android/build/outputs/apk/dev/debug/customer-android-dev-debug.apk"
@@ -129,28 +140,40 @@ adb shell df -h /data || true
 
 install_apk_with_retry "Customer target APK" "$CUSTOMER_APK" "$DIAG_DIR/customer-apk-install.txt" || {
   rc=$?
-  echo "::error::Direct Customer APK installation failed (adb exit $rc). See android-instrumentation-diagnostics artifact."
   collect_android_diagnostics
   exit "$rc"
 }
+install_apk_with_retry "Customer test APK" "$CUSTOMER_TEST_APK" "$DIAG_DIR/customer-test-apk-install.txt" || {
+  rc=$?
+  collect_android_diagnostics
+  exit "$rc"
+}
+compile_pkg_verify "com.vaisentra.mobility.rider.dev"
+compile_pkg_verify "com.vaisentra.mobility.rider.dev.test"
 
 install_apk_with_retry "Driver target APK" "$DRIVER_APK" "$DIAG_DIR/driver-apk-install.txt" || {
   rc=$?
-  echo "::error::Direct Driver APK installation failed (adb exit $rc). See android-instrumentation-diagnostics artifact."
+  collect_android_diagnostics
+  exit "$rc"
+}
+install_apk_with_retry "Driver test APK" "$DRIVER_TEST_APK" "$DIAG_DIR/driver-test-apk-install.txt" || {
+  rc=$?
+  collect_android_diagnostics
+  exit "$rc"
+}
+compile_pkg_verify "com.vaisentra.mobility.driver.dev"
+compile_pkg_verify "com.vaisentra.mobility.driver.dev.test"
+
+run_instrumentation_suite "Customer" "com.vaisentra.mobility.rider.dev.test/androidx.test.runner.AndroidJUnitRunner" "$DIAG_DIR/customer-instrument.txt" || {
+  rc=$?
   collect_android_diagnostics
   exit "$rc"
 }
 
-run_connected_test_with_install_retry ":apps:customer-android:connectedDevDebugAndroidTest" "$DIAG_DIR/customer-gradle-test.txt" || {
+run_instrumentation_suite "Driver" "com.vaisentra.mobility.driver.dev.test/androidx.test.runner.AndroidJUnitRunner" "$DIAG_DIR/driver-instrument.txt" || {
   rc=$?
-  echo "::error::Customer instrumentation tests failed. Capturing emulator and Package Manager diagnostics."
   collect_android_diagnostics
   exit "$rc"
 }
 
-run_connected_test_with_install_retry ":apps:driver-android:connectedDevDebugAndroidTest" "$DIAG_DIR/driver-gradle-test.txt" || {
-  rc=$?
-  echo "::error::Driver instrumentation tests failed. Capturing emulator and Package Manager diagnostics."
-  collect_android_diagnostics
-  exit "$rc"
-}
+echo "All Customer and Driver instrumentation tests passed."
