@@ -2545,9 +2545,41 @@ object RiderRepository {
         }
     }
 
+    private val _historicalRecoverableTopups = MutableStateFlow<List<CheckoutSession>>(emptyList())
+    val historicalRecoverableTopups: StateFlow<List<CheckoutSession>> = _historicalRecoverableTopups.asStateFlow()
+
+    private val _pendingBackendTopups = MutableStateFlow<List<PendingWalletTopupOrderDto>>(emptyList())
+    val pendingBackendTopups: StateFlow<List<PendingWalletTopupOrderDto>> = _pendingBackendTopups.asStateFlow()
+
+    fun refreshHistoricalRecoverableTopups(
+        store: CheckoutSessionStore = NetworkClient.checkoutSessionStore,
+        currentUserId: String? = NetworkClient.currentUserId()
+    ) {
+        _historicalRecoverableTopups.value = store.getHistoricalRecoverableSessions(
+            CheckoutFlowType.WALLET_TOPUP,
+            currentUserId
+        )
+    }
+
+    suspend fun fetchPendingWalletTopups(): Result<List<PendingWalletTopupOrderDto>> {
+        return try {
+            val res = NetworkClient.apiService.getPendingWalletTopups()
+            val body = res.body()
+            if (res.isSuccessful && body != null) {
+                _pendingBackendTopups.value = body
+                Result.success(body)
+            } else {
+                Result.failure(IllegalStateException("Pending wallet top-ups unavailable: HTTP ${res.code()}"))
+            }
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
     fun restoreCheckoutStates() {
         val store = NetworkClient.checkoutSessionStore
         val currentUid = NetworkClient.currentUserId()
+        refreshHistoricalRecoverableTopups(store, currentUid)
         val topupSess = store.getLatestRestorableSession(CheckoutFlowType.WALLET_TOPUP, currentUid)
         if (topupSess != null && _topupState.value is TopupState.Idle) {
             _topupState.value = when (topupSess.state) {
@@ -2866,7 +2898,10 @@ object RiderRepository {
         val currentUid = NetworkClient.currentUserId()
         val reconcilable = NetworkClient.checkoutSessionStore.getReconcilableSession(CheckoutFlowType.WALLET_TOPUP, currentUid)
         if (reconcilable == null) {
-            scope.launch { fetchWalletBalance() }
+            scope.launch {
+                fetchPendingWalletTopups()
+                fetchWalletBalance()
+            }
             return
         }
         val intentScopeKey = "WALLET_TOPUP_${reconcilable.userId ?: currentUid ?: "anon"}_${reconcilable.amountCents}"
@@ -2878,6 +2913,143 @@ object RiderRepository {
         )
     }
 
+    /**
+     * Explicitly reconciles a wallet top-up order (including historical TERMINAL_FAILURE checkout
+     * sessions or server-listed unsettled orders) against POST /api/v1/wallets/topup/reconcile
+     * under the currently authenticated Rider account. Never mutates balance locally.
+     */
+    fun reconcileWalletTopupByOrderId(orderId: String) {
+        val cleanOrderId = orderId.trim()
+        if (cleanOrderId.isEmpty()) {
+            _topupState.value = TopupState.Error("Valid Razorpay order ID is required.")
+            return
+        }
+        val store = NetworkClient.checkoutSessionStore
+        val currentUid = NetworkClient.currentUserId()
+        _topupState.value = TopupState.Verifying
+        scope.launch {
+            reconcileWalletTopupByOrderIdInternal(
+                orderId = cleanOrderId,
+                store = store,
+                currentUserId = currentUid,
+                reconcileCall = { req -> NetworkClient.apiService.reconcileWalletTopup(req) },
+                refreshWalletCall = { fetchWalletBalance() },
+                refreshPendingCall = { fetchPendingWalletTopups() }
+            )
+        }
+    }
+
+    internal suspend fun reconcileWalletTopupByOrderIdInternal(
+        orderId: String,
+        store: CheckoutSessionStore = NetworkClient.checkoutSessionStore,
+        currentUserId: String? = NetworkClient.currentUserId(),
+        fallbackReason: String = "Checking authoritative Razorpay payment status...",
+        reconcileCall: suspend (TopupReconcileRequest) -> retrofit2.Response<TopupVerifyResponse>,
+        refreshWalletCall: suspend () -> Result<WalletBalanceDto>,
+        refreshPendingCall: suspend () -> Result<List<PendingWalletTopupOrderDto>>
+    ): Result<TopupVerifyResponse> {
+        val cleanOrderId = orderId.trim()
+        if (cleanOrderId.isEmpty()) {
+            _topupState.value = TopupState.Error("Valid Razorpay order ID is required.")
+            return Result.failure(IllegalArgumentException("Order ID cannot be blank"))
+        }
+
+        // Explicitly promote any matching local historical TERMINAL_FAILURE session to RECONCILIATION_REQUIRED
+        // while preserving its order/payment/signature/keyId identity.
+        val promoted = store.promoteTerminalSessionForReconciliation(
+            orderId = cleanOrderId,
+            currentUserId = currentUserId,
+            reason = fallbackReason
+        )
+        val existingSession = promoted ?: store.getSessionByOrderId(cleanOrderId)
+        val preservedPaymentId = existingSession?.paymentId?.trim()?.takeIf { it.isNotEmpty() }
+        val intentScopeKey = if (existingSession != null) {
+            "WALLET_TOPUP_${existingSession.userId ?: currentUserId ?: "anon"}_${existingSession.amountCents}"
+        } else {
+            ""
+        }
+        refreshHistoricalRecoverableTopups(store, currentUserId)
+        _topupState.value = TopupState.Verifying
+
+        return try {
+            val res = reconcileCall(
+                TopupReconcileRequest(
+                    razorpayOrderId = cleanOrderId,
+                    razorpayPaymentId = preservedPaymentId
+                )
+            )
+            if (res.isSuccessful && res.body() != null) {
+                val recBody = res.body()!!
+                val normalized = recBody.status.trim().uppercase()
+                when (normalized) {
+                    "SUCCESS", "ALREADY_PROCESSED", "CAPTURED" -> {
+                        if (existingSession != null) {
+                            store.markVerifiedAndClearIntentKey(cleanOrderId, intentScopeKey)
+                        }
+                        _topupState.value = TopupState.Success(recBody.balanceRupees)
+                    }
+                    "AUTHORIZED" -> {
+                        if (existingSession != null) {
+                            store.markPaymentAuthorized(cleanOrderId, recBody.message)
+                        }
+                        _topupState.value = TopupState.AuthorizedPending(
+                            recBody.message.ifBlank { "Payment authorized by Razorpay; awaiting capture." }
+                        )
+                    }
+                    "FAILED" -> {
+                        val failMsg = recBody.message.ifBlank {
+                            "Gateway reported payment failure; wallet was not credited."
+                        }
+                        if (existingSession != null) {
+                            store.markTerminalAndClearIntentKey(
+                                orderId = cleanOrderId,
+                                intentScopeKey = intentScopeKey,
+                                finalState = CheckoutSessionState.TERMINAL_FAILURE,
+                                reason = failMsg
+                            )
+                        }
+                        _topupState.value = TopupState.Error(failMsg)
+                    }
+                    else -> {
+                        val waitMsg = recBody.message.ifBlank { fallbackReason }
+                        if (existingSession != null) {
+                            store.markReconciliationRequired(cleanOrderId, reason = waitMsg)
+                        }
+                        _topupState.value = TopupState.ReconciliationRequired(waitMsg)
+                    }
+                }
+                refreshHistoricalRecoverableTopups(store, currentUserId)
+                refreshWalletCall()
+                refreshPendingCall()
+                Result.success(recBody)
+            } else {
+                val err = parseApiErrorMessage(res.errorBody()?.string(), fallbackReason)
+                if (res.code() in 400..499 && res.code() != 429) {
+                    if (existingSession != null && existingSession.state == CheckoutSessionState.RECONCILIATION_REQUIRED) {
+                        store.markReconciliationRequired(cleanOrderId, reason = err)
+                    }
+                    _topupState.value = TopupState.Error(err)
+                } else {
+                    if (existingSession != null) {
+                        store.markReconciliationRequired(cleanOrderId, reason = err)
+                    }
+                    _topupState.value = TopupState.ReconciliationRequired(err)
+                }
+                refreshHistoricalRecoverableTopups(store, currentUserId)
+                refreshWalletCall()
+                Result.failure(IllegalStateException(err))
+            }
+        } catch (e: Exception) {
+            val msg = e.message ?: fallbackReason
+            if (existingSession != null) {
+                store.markReconciliationRequired(cleanOrderId, reason = msg)
+            }
+            _topupState.value = TopupState.ReconciliationRequired(msg)
+            refreshHistoricalRecoverableTopups(store, currentUserId)
+            Result.failure(e)
+        }
+    }
+
     private fun reconcileWalletSession(
         orderId: String,
         paymentId: String?,
@@ -2887,47 +3059,26 @@ object RiderRepository {
         val store = NetworkClient.checkoutSessionStore
         val cleanOrderId = orderId.trim()
         if (cleanOrderId.isEmpty()) return
-        _topupState.value = TopupState.Verifying
+        val existing = store.getSessionByOrderId(cleanOrderId)
+        val preservedPaymentId = paymentId?.trim()?.takeIf { it.isNotEmpty() }
+        if (existing != null && preservedPaymentId != null && existing.paymentId.isNullOrBlank()) {
+            store.markReconciliationRequired(cleanOrderId, reason = fallbackReason, paymentId = preservedPaymentId)
+        }
+        val currentUid = NetworkClient.currentUserId()
         scope.launch {
-            try {
-                val res = NetworkClient.apiService.reconcileWalletTopup(
-                    TopupReconcileRequest(
-                        razorpayOrderId = cleanOrderId,
-                        razorpayPaymentId = paymentId?.trim()?.takeIf { it.isNotEmpty() }
+            reconcileWalletTopupByOrderIdInternal(
+                orderId = cleanOrderId,
+                store = store,
+                currentUserId = currentUid,
+                fallbackReason = fallbackReason,
+                reconcileCall = { req ->
+                    NetworkClient.apiService.reconcileWalletTopup(
+                        req.copy(razorpayPaymentId = req.razorpayPaymentId ?: preservedPaymentId)
                     )
-                )
-                if (res.isSuccessful && res.body() != null) {
-                    val recBody = res.body()!!
-                    val normalized = recBody.status.trim().uppercase()
-                    when (normalized) {
-                        "SUCCESS", "ALREADY_PROCESSED", "CAPTURED" -> {
-                            store.markVerifiedAndClearIntentKey(cleanOrderId, intentScopeKey)
-                            _topupState.value = TopupState.Success(recBody.balanceRupees)
-                            fetchWalletBalance()
-                        }
-                        "AUTHORIZED" -> {
-                            store.markPaymentAuthorized(cleanOrderId, recBody.message)
-                            _topupState.value = TopupState.AuthorizedPending(recBody.message)
-                            fetchWalletBalance()
-                        }
-                        else -> {
-                            store.markReconciliationRequired(cleanOrderId, reason = recBody.message.ifBlank { fallbackReason })
-                            _topupState.value = TopupState.ReconciliationRequired(recBody.message.ifBlank { fallbackReason })
-                            fetchWalletBalance()
-                        }
-                    }
-                } else {
-                    val err = parseApiErrorMessage(res.errorBody()?.string(), fallbackReason)
-                    store.markReconciliationRequired(cleanOrderId, reason = err)
-                    _topupState.value = TopupState.ReconciliationRequired(err)
-                    fetchWalletBalance()
-                }
-            } catch (e: Exception) {
-                val msg = e.message ?: fallbackReason
-                store.markReconciliationRequired(cleanOrderId, reason = msg)
-                _topupState.value = TopupState.ReconciliationRequired(msg)
-                fetchWalletBalance()
-            }
+                },
+                refreshWalletCall = { fetchWalletBalance() },
+                refreshPendingCall = { fetchPendingWalletTopups() }
+            )
         }
     }
 
@@ -3001,12 +3152,15 @@ object RiderRepository {
                         when (normalizedStatus) {
                             "SUCCESS", "ALREADY_PROCESSED", "CAPTURED" -> {
                                 store.markVerifiedAndClearIntentKey(session.orderId, intentScopeKey)
+                                refreshHistoricalRecoverableTopups(store, NetworkClient.currentUserId())
                                 _topupState.value = TopupState.Success(updated.balanceRupees)
+                                fetchPendingWalletTopups()
                                 fetchWalletBalance()
                             }
                             else -> {
                                 val recMsg = "Unexpected wallet verification status '$normalizedStatus'; reconciliation required."
                                 store.markReconciliationRequired(session.orderId, intentScopeKey, recMsg)
+                                refreshHistoricalRecoverableTopups(store, NetworkClient.currentUserId())
                                 _topupState.value = TopupState.ReconciliationRequired(recMsg)
                             }
                         }
@@ -3029,11 +3183,13 @@ object RiderRepository {
                     } else {
                         val retryMsg = "Verification temporarily unavailable (HTTP ${res.code()}); retry available."
                         store.markRetryableFailure(session.orderId, retryMsg)
+                        refreshHistoricalRecoverableTopups(store, NetworkClient.currentUserId())
                         _topupState.value = TopupState.Error(retryMsg)
                     }
                 } catch (e: Exception) {
                     val netMsg = e.message ?: "Verification network timeout; retry available."
                     store.markRetryableFailure(session.orderId, netMsg)
+                    refreshHistoricalRecoverableTopups(store, NetworkClient.currentUserId())
                     _topupState.value = TopupState.Error(netMsg)
                 }
             }
@@ -3067,6 +3223,7 @@ object RiderRepository {
             } else {
                 val scopeKey = "WALLET_TOPUP_${session.userId ?: "anon"}_${session.amountCents}"
                 store.markTerminalAndClearIntentKey(session.orderId, scopeKey, finalState, msg)
+                refreshHistoricalRecoverableTopups(store, currentUid)
                 _topupState.value = TopupState.Error(msg)
             }
             return
@@ -3081,6 +3238,7 @@ object RiderRepository {
             if (sess.checkoutType == CheckoutFlowType.RIDE_FARE) {
                 _ridePaymentState.value = RidePaymentState.ReconciliationRequired(msg)
             } else {
+                refreshHistoricalRecoverableTopups(store, currentUid)
                 _topupState.value = TopupState.ReconciliationRequired(msg)
             }
         }

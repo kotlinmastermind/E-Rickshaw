@@ -439,6 +439,70 @@ class CheckoutSessionStore(private val storage: CheckoutStorage) {
         }
     }
 
+    /**
+     * Lists local checkout sessions eligible for explicit in-app recovery inspection, including
+     * historical TERMINAL_FAILURE sessions whose order/payment identity was preserved.
+     */
+    fun getHistoricalRecoverableSessions(
+        flowType: CheckoutFlowType,
+        currentUserId: String? = null
+    ): List<CheckoutSession> {
+        val recoverableStates = RESTORABLE_STATES + CheckoutSessionState.TERMINAL_FAILURE
+        synchronized(lock) {
+            val nowMs = System.currentTimeMillis()
+            val sessions = loadSessionsMap()
+            if (expireStaleSessionsLocked(sessions, nowMs)) {
+                saveSessionsMap(sessions)
+            }
+            return sessions.values
+                .filter {
+                    val sameUser = it.userId.isNullOrBlank() || currentUserId.isNullOrBlank() || it.userId == currentUserId
+                    sameUser && it.checkoutType == flowType && it.orderId.isNotBlank() && it.state in recoverableStates
+                }
+                .sortedByDescending { it.updatedAtMs }
+        }
+    }
+
+    /**
+     * Allows an explicitly selected historical TERMINAL_FAILURE (or recoverable/expired) session owned
+     * by the active user to enter RECONCILIATION_REQUIRED without losing orderId/paymentId/signature/keyId.
+     */
+    fun promoteTerminalSessionForReconciliation(
+        orderId: String,
+        currentUserId: String? = null,
+        reason: String? = null,
+        nowMs: Long = System.currentTimeMillis()
+    ): CheckoutSession? {
+        val cleanOrderId = orderId.trim()
+        if (cleanOrderId.isEmpty()) return null
+        val promotableStates = RESTORABLE_STATES + setOf(
+            CheckoutSessionState.TERMINAL_FAILURE,
+            CheckoutSessionState.EXPIRED,
+            CheckoutSessionState.CANCELLED,
+            CheckoutSessionState.CHECKOUT_OPEN,
+            CheckoutSessionState.ORDER_CREATED,
+            CheckoutSessionState.CREATED
+        )
+        synchronized(lock) {
+            val sessions = loadSessionsMap()
+            val existing = sessions[cleanOrderId] ?: return null
+            if (!existing.userId.isNullOrBlank() && !currentUserId.isNullOrBlank() && existing.userId != currentUserId) {
+                return null
+            }
+            if (existing.state == CheckoutSessionState.VERIFIED || existing.state !in promotableStates) {
+                return null
+            }
+            val updated = existing.copy(
+                state = CheckoutSessionState.RECONCILIATION_REQUIRED,
+                failureReason = reason?.takeIf { it.isNotBlank() } ?: existing.failureReason ?: "Checking historical Razorpay payment status.",
+                updatedAtMs = nowMs
+            )
+            sessions[cleanOrderId] = updated
+            saveSessionsMap(sessions)
+            return updated
+        }
+    }
+
     fun getOrCreateScopedIdempotencyKey(intentScopeKey: String, prefix: String): String {
         synchronized(lock) {
             val intents = loadIntentMap()

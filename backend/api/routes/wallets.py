@@ -212,6 +212,44 @@ async def verify_wallet_topup(
     }
 
 
+@router.get("/topup/pending")
+async def list_pending_wallet_topups(
+    limit: int = Query(20, ge=1, le=50),
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """
+    Read-only list of unsettled Razorpay WALLET_TOPUP orders belonging strictly to
+    the authenticated commuter so historical/interrupted orders can be reconciled in-app.
+    """
+    stmt = (
+        select(Payment)
+        .where(
+            Payment.user_id == user.id,
+            Payment.purpose == "WALLET_TOPUP",
+            Payment.provider_order_id.is_not(None),
+            Payment.status.in_(("CREATED", "AUTHORIZED", "FAILED", "RECONCILIATION_REQUIRED")),
+        )
+        .order_by(Payment.created_at.desc())
+        .limit(limit)
+    )
+    rows = (await db.execute(stmt)).scalars().all()
+    return [
+        {
+            "payment_id": p.id,
+            "order_id": p.provider_order_id,
+            "amount_cents": int(p.amount_cents or 0),
+            "amount_rupees": round(int(p.amount_cents or 0) / 100.0, 2),
+            "currency": (p.currency or "INR").upper(),
+            "status": p.status,
+            "provider_payment_id": p.provider_payment_id,
+            "created_at": p.created_at.isoformat() if p.created_at else None,
+        }
+        for p in rows
+        if (p.provider_order_id or "").strip()
+    ]
+
+
 @router.post("/topup/reconcile")
 async def reconcile_wallet_topup(
     payload: TopupReconcileRequest,

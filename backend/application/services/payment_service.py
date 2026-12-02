@@ -3259,9 +3259,24 @@ class PaymentService:
             )
 
         gw_account_id = gateway_payment.get("account_id")
-        acct_ok, acct_reason = self.provider.validate_merchant_account(gw_account_id)
-        if not acct_ok:
-            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=acct_reason)
+        if gw_account_id:
+            acct_ok, acct_reason = self.provider.validate_merchant_account(gw_account_id)
+            if not acct_ok:
+                raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=acct_reason)
+        configured_merchant = (
+            getattr(self.provider, "merchant_account_id", None)
+            or settings.RAZORPAY_MERCHANT_ACCOUNT_ID
+            or ""
+        ).strip()
+        if (
+            pre_payment.merchant_account_id
+            and configured_merchant
+            and pre_payment.merchant_account_id.strip() != configured_merchant
+        ):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Payment merchant account does not match configured Razorpay merchant.",
+            )
 
         raw_gw_currency = gateway_payment.get("currency")
         if not isinstance(raw_gw_currency, str) or not raw_gw_currency.strip():
@@ -3656,7 +3671,16 @@ class PaymentService:
                     detail="Failed to fetch authoritative payment from Razorpay.",
                 )
         else:
-            order_payments = await self.provider.fetch_order_payments(server_order_id)
+            try:
+                order_payments = await self.provider.fetch_order_payments(server_order_id)
+            except HTTPException:
+                raise
+            except Exception as exc:
+                logger.error("Gateway order payments fetch failed during reconciliation for %s: %s", server_order_id, exc)
+                raise HTTPException(
+                    status_code=status.HTTP_502_BAD_GATEWAY,
+                    detail="Failed to fetch authoritative order payments from Razorpay.",
+                )
             items = order_payments.get("items", []) if isinstance(order_payments, dict) else (order_payments or [])
             gateway_payment = (
                 next((p for p in items if isinstance(p, dict) and str(p.get("status") or "").lower() == "captured"), None)
@@ -3666,14 +3690,14 @@ class PaymentService:
             if not gateway_payment:
                 return {
                     "already_processed": False,
-                    "status": "RECONCILIATION_REQUIRED",
-                    "payment_status": pre_payment.status,
+                    "status": "UNPAID",
+                    "payment_status": "UNPAID",
                     "payment_id": None,
                     "internal_payment_id": pre_payment.id,
                     "order_id": server_order_id,
                     "amount_cents": expected_amount,
                     "purpose": pre_payment.purpose,
-                    "message": "No gateway payment attempt found yet on Razorpay for this order.",
+                    "message": "No completed payment found on Razorpay for this order yet.",
                 }
 
         if not isinstance(gateway_payment, dict):
@@ -3690,9 +3714,25 @@ class PaymentService:
                 status_code=status.HTTP_409_CONFLICT,
                 detail="Authoritative Razorpay payment attributes do not match the internal order record.",
             )
-        acct_ok, acct_reason = self.provider.validate_merchant_account(gateway_payment.get("account_id"))
-        if not acct_ok:
-            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=acct_reason)
+        gw_account_id = gateway_payment.get("account_id")
+        if gw_account_id:
+            acct_ok, acct_reason = self.provider.validate_merchant_account(gw_account_id)
+            if not acct_ok:
+                raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=acct_reason)
+        configured_merchant = (
+            getattr(self.provider, "merchant_account_id", None)
+            or settings.RAZORPAY_MERCHANT_ACCOUNT_ID
+            or ""
+        ).strip()
+        if (
+            pre_payment.merchant_account_id
+            and configured_merchant
+            and pre_payment.merchant_account_id.strip() != configured_merchant
+        ):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Payment merchant account does not match configured Razorpay merchant.",
+            )
 
         if gw_stat == "authorized":
             return {
@@ -3705,6 +3745,33 @@ class PaymentService:
                 "amount_cents": expected_amount,
                 "purpose": pre_payment.purpose,
                 "message": "Payment is authorized by Razorpay and awaiting capture.",
+            }
+
+        if gw_stat == "failed":
+            fail_reason = str(gateway_payment.get("error_description") or "").strip()
+            return {
+                "already_processed": False,
+                "status": "FAILED",
+                "payment_status": "FAILED",
+                "payment_id": gw_pid,
+                "internal_payment_id": pre_payment.id,
+                "order_id": server_order_id,
+                "amount_cents": expected_amount,
+                "purpose": pre_payment.purpose,
+                "message": fail_reason or "Razorpay reported this payment attempt as failed. Wallet was not credited.",
+            }
+
+        if gw_stat == "created":
+            return {
+                "already_processed": False,
+                "status": "UNPAID",
+                "payment_status": "CREATED",
+                "payment_id": gw_pid,
+                "internal_payment_id": pre_payment.id,
+                "order_id": server_order_id,
+                "amount_cents": expected_amount,
+                "purpose": pre_payment.purpose,
+                "message": "Payment attempt was initiated on Razorpay but not completed or captured.",
             }
 
         if gw_stat != "captured":

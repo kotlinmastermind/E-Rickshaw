@@ -1,12 +1,16 @@
 package com.vaisentra.mobility.rider.data
 
 import com.google.gson.Gson
+import kotlinx.coroutines.runBlocking
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.ResponseBody.Companion.toResponseBody
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import retrofit2.Response
 
 class RazorpayContractTest {
 
@@ -266,5 +270,224 @@ class RazorpayContractTest {
         store.markVerifiedAndClearIntentKey("order_U76ScIGBuZoVTV", "WALLET_TOPUP_rider_250_25000")
         assertEquals(CheckoutSessionState.VERIFIED, store.getSessionByOrderId("order_U76ScIGBuZoVTV")?.state)
         assertNull(store.getReconcilableSession(CheckoutFlowType.WALLET_TOPUP, "rider_250"))
+    }
+
+    @Test
+    fun historicalTerminalFailureSession_promotesToReconciliationWithoutLosingIdentityAndChecksAllGatewayOutcomes() = runBlocking {
+        val store = CheckoutSessionStore(InMemoryCheckoutStorage())
+        store.saveSession(
+            CheckoutSession(
+                orderId = "order_U750IqirjornfD",
+                backendPaymentId = "b0e09cf5-b758-4810-8227-0c713e3376f4",
+                checkoutType = CheckoutFlowType.WALLET_TOPUP,
+                rideId = null,
+                userId = "rider_owner_1",
+                amountCents = 25000,
+                currency = "INR",
+                idempotencyKey = "wtop_hist_01",
+                keyId = "rzp_live_U4I27pgOa04qca",
+                paymentId = "pay_hist_preserved_1",
+                signature = "sig_hist_preserved_1",
+                failureReason = "Cryptographic verification failed: Invalid Razorpay signature.",
+                state = CheckoutSessionState.TERMINAL_FAILURE
+            )
+        )
+
+        // Wrong user cannot promote owner's historical TERMINAL_FAILURE session
+        assertNull(store.promoteTerminalSessionForReconciliation("order_U750IqirjornfD", currentUserId = "attacker_user"))
+        assertEquals(CheckoutSessionState.TERMINAL_FAILURE, store.getSessionByOrderId("order_U750IqirjornfD")?.state)
+
+        // Historical recoverable list includes TERMINAL_FAILURE for owner only
+        val histList = store.getHistoricalRecoverableSessions(CheckoutFlowType.WALLET_TOPUP, "rider_owner_1")
+        assertEquals(1, histList.size)
+        assertEquals("order_U750IqirjornfD", histList.first().orderId)
+
+        var walletRefreshCalls = 0
+        var pendingRefreshCalls = 0
+        var capturedPayload: TopupReconcileRequest? = null
+
+        // 1. UNPAID -> stays in RECONCILIATION_REQUIRED with preserved identity, zero balance forgery
+        RiderRepository.reconcileWalletTopupByOrderIdInternal(
+            orderId = "order_U750IqirjornfD",
+            store = store,
+            currentUserId = "rider_owner_1",
+            reconcileCall = { req ->
+                capturedPayload = req
+                Response.success(
+                    TopupVerifyResponse(
+                        status = "UNPAID",
+                        message = "No completed payment found on Razorpay for this order yet.",
+                        orderId = req.razorpayOrderId,
+                        balanceCents = 0,
+                        balanceRupees = 0.0
+                    )
+                )
+            },
+            refreshWalletCall = {
+                walletRefreshCalls++
+                Result.success(WalletBalanceDto(walletId = "w1", balanceCents = 0, balanceRupees = 0.0))
+            },
+            refreshPendingCall = {
+                pendingRefreshCalls++
+                Result.success(emptyList())
+            }
+        )
+        assertEquals("order_U750IqirjornfD", capturedPayload?.razorpayOrderId)
+        assertEquals("pay_hist_preserved_1", capturedPayload?.razorpayPaymentId)
+        val afterUnpaid = store.getSessionByOrderId("order_U750IqirjornfD")!!
+        assertEquals(CheckoutSessionState.RECONCILIATION_REQUIRED, afterUnpaid.state)
+        assertEquals("pay_hist_preserved_1", afterUnpaid.paymentId)
+        assertEquals("sig_hist_preserved_1", afterUnpaid.signature)
+        assertTrue(RiderRepository.topupState.value is RiderRepository.TopupState.ReconciliationRequired)
+
+        // 2. AUTHORIZED -> AuthorizedPending, awaits capture
+        RiderRepository.reconcileWalletTopupByOrderIdInternal(
+            orderId = "order_U750IqirjornfD",
+            store = store,
+            currentUserId = "rider_owner_1",
+            reconcileCall = { req ->
+                Response.success(
+                    TopupVerifyResponse(
+                        status = "AUTHORIZED",
+                        message = "Payment is authorized by Razorpay and awaiting capture.",
+                        orderId = req.razorpayOrderId,
+                        balanceCents = 0,
+                        balanceRupees = 0.0
+                    )
+                )
+            },
+            refreshWalletCall = {
+                walletRefreshCalls++
+                Result.success(WalletBalanceDto(walletId = "w1", balanceCents = 0, balanceRupees = 0.0))
+            },
+            refreshPendingCall = {
+                pendingRefreshCalls++
+                Result.success(emptyList())
+            }
+        )
+        assertEquals(CheckoutSessionState.PAYMENT_AUTHORIZED, store.getSessionByOrderId("order_U750IqirjornfD")?.state)
+        assertTrue(RiderRepository.topupState.value is RiderRepository.TopupState.AuthorizedPending)
+
+        // 3. FAILED -> TERMINAL_FAILURE while still preserving identity for any future check
+        RiderRepository.reconcileWalletTopupByOrderIdInternal(
+            orderId = "order_U750IqirjornfD",
+            store = store,
+            currentUserId = "rider_owner_1",
+            reconcileCall = { req ->
+                Response.success(
+                    TopupVerifyResponse(
+                        status = "FAILED",
+                        message = "Gateway reported failure.",
+                        orderId = req.razorpayOrderId,
+                        balanceCents = 0,
+                        balanceRupees = 0.0
+                    )
+                )
+            },
+            refreshWalletCall = {
+                walletRefreshCalls++
+                Result.success(WalletBalanceDto(walletId = "w1", balanceCents = 0, balanceRupees = 0.0))
+            },
+            refreshPendingCall = {
+                pendingRefreshCalls++
+                Result.success(emptyList())
+            }
+        )
+        val afterFailed = store.getSessionByOrderId("order_U750IqirjornfD")!!
+        assertEquals(CheckoutSessionState.TERMINAL_FAILURE, afterFailed.state)
+        assertEquals("pay_hist_preserved_1", afterFailed.paymentId)
+        assertTrue(RiderRepository.topupState.value is RiderRepository.TopupState.Error)
+
+        // 4. Wrong owner HTTP 403 -> Error returned without crediting
+        val wrongOwnerRes = RiderRepository.reconcileWalletTopupByOrderIdInternal(
+            orderId = "order_U750IqirjornfD",
+            store = store,
+            currentUserId = "rider_owner_1",
+            reconcileCall = {
+                Response.error(
+                    403,
+                    """{"detail":"Access denied: You do not own this payment order."}""".toResponseBody("application/json".toMediaType())
+                )
+            },
+            refreshWalletCall = {
+                walletRefreshCalls++
+                Result.success(WalletBalanceDto(walletId = "w1", balanceCents = 0, balanceRupees = 0.0))
+            },
+            refreshPendingCall = {
+                pendingRefreshCalls++
+                Result.success(emptyList())
+            }
+        )
+        assertTrue(wrongOwnerRes.isFailure)
+        assertTrue(RiderRepository.topupState.value is RiderRepository.TopupState.Error)
+
+        // 5. CAPTURED -> promoted cleanly from TERMINAL_FAILURE, reconciled to VERIFIED, wallet refreshed
+        RiderRepository.reconcileWalletTopupByOrderIdInternal(
+            orderId = "order_U750IqirjornfD",
+            store = store,
+            currentUserId = "rider_owner_1",
+            reconcileCall = { req ->
+                Response.success(
+                    TopupVerifyResponse(
+                        status = "SUCCESS",
+                        message = "Captured gateway payment reconciled and credited to commuter wallet.",
+                        paymentId = "pay_live_cap_250",
+                        orderId = req.razorpayOrderId,
+                        amountRupees = 250.0,
+                        balanceCents = 25000,
+                        balanceRupees = 250.0
+                    )
+                )
+            },
+            refreshWalletCall = {
+                walletRefreshCalls++
+                Result.success(WalletBalanceDto(walletId = "w1", balanceCents = 25000, balanceRupees = 250.0))
+            },
+            refreshPendingCall = {
+                pendingRefreshCalls++
+                Result.success(emptyList())
+            }
+        )
+        assertEquals(CheckoutSessionState.VERIFIED, store.getSessionByOrderId("order_U750IqirjornfD")?.state)
+        val successState = RiderRepository.topupState.value as RiderRepository.TopupState.Success
+        assertEquals(250.0, successState.balanceRupees, 0.01)
+
+        // 6. Duplicate/historical server-only orderId without local session -> ALREADY_PROCESSED works via backend
+        val dupRes = RiderRepository.reconcileWalletTopupByOrderIdInternal(
+            orderId = "order_U76ScIGBuZoVTV",
+            store = store,
+            currentUserId = "rider_owner_1",
+            reconcileCall = { req ->
+                assertNull(req.razorpayPaymentId)
+                Response.success(
+                    TopupVerifyResponse(
+                        status = "ALREADY_PROCESSED",
+                        message = "Payment was already verified and credited.",
+                        paymentId = "pay_U76TWjnghrrGbv",
+                        orderId = req.razorpayOrderId,
+                        amountRupees = 250.0,
+                        balanceCents = 25000,
+                        balanceRupees = 250.0
+                    )
+                )
+            },
+            refreshWalletCall = {
+                walletRefreshCalls++
+                Result.success(WalletBalanceDto(walletId = "w1", balanceCents = 25000, balanceRupees = 250.0))
+            },
+            refreshPendingCall = {
+                pendingRefreshCalls++
+                Result.success(emptyList())
+            }
+        )
+        assertTrue(dupRes.isSuccess)
+        assertEquals(6, walletRefreshCalls)
+        assertEquals(5, pendingRefreshCalls)
+
+        // Verify PendingWalletTopupOrderDto serialization
+        val pendingJson = """{"payment_id":"b0e09cf5","order_id":"order_U750IqirjornfD","amount_cents":25000,"amount_rupees":250.0,"currency":"INR","status":"CREATED"}"""
+        val pendingDto = gson.fromJson(pendingJson, PendingWalletTopupOrderDto::class.java)
+        assertEquals("order_U750IqirjornfD", pendingDto.orderId)
+        assertEquals(25000, pendingDto.amountCents)
     }
 }

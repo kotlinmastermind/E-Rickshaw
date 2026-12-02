@@ -317,3 +317,178 @@ async def test_captured_250_payment_recovery_credits_wallet_exactly_once(db_sess
     txs = (await db_session.execute(select(WalletTransaction).where(WalletTransaction.wallet_id == wallet.id))).scalars().all()
     assert len(txs) == 1
     assert txs[0].amount_cents == 25000
+
+
+@pytest.mark.asyncio
+async def test_reconcile_matrix_captured_authorized_failed_unpaid_duplicate_wrong_owner_and_pending_listing(db_session):
+    rider_owner, owner_headers = await _create_customer_and_headers(db_session)
+    rider_other, other_headers = await _create_customer_and_headers(db_session)
+
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as client:
+        async def _create_order(oid: str, hdrs):
+            with patch.object(
+                get_payment_provider(),
+                "create_razorpay_order",
+                new=AsyncMock(return_value={"id": oid, "amount": 25000, "currency": "INR", "status": "created"}),
+            ):
+                res = await client.post(
+                    "/api/v1/wallets/topup/create-order",
+                    headers=hdrs,
+                    json={"amount_cents": 25000, "currency": "INR", "idempotency_key": f"topup_{uuid.uuid4().hex[:12]}"},
+                )
+            assert res.status_code == 200
+            return res.json()["payment_id"]
+
+        order_unpaid = f"order_{uuid.uuid4().hex[:14]}"
+        order_failed = f"order_{uuid.uuid4().hex[:14]}"
+        order_auth = f"order_{uuid.uuid4().hex[:14]}"
+        order_captured = f"order_{uuid.uuid4().hex[:14]}"
+
+        await _create_order(order_unpaid, owner_headers)
+        await _create_order(order_failed, owner_headers)
+        await _create_order(order_auth, owner_headers)
+        captured_internal_id = await _create_order(order_captured, owner_headers)
+
+        # Pending endpoint returns only rider_owner's unsettled orders
+        pending_res = await client.get("/api/v1/wallets/topup/pending", headers=owner_headers)
+        assert pending_res.status_code == 200
+        pending_order_ids = {row["order_id"] for row in pending_res.json()}
+        assert {order_unpaid, order_failed, order_auth, order_captured}.issubset(pending_order_ids)
+
+        other_pending_res = await client.get("/api/v1/wallets/topup/pending", headers=other_headers)
+        assert other_pending_res.status_code == 200
+        assert not pending_order_ids.intersection({row["order_id"] for row in other_pending_res.json()})
+
+        # 1. Wrong-owner attempt MUST return 403 Forbidden without invoking gateway or crediting wallet
+        with patch.object(get_payment_provider(), "fetch_order_payments", new=AsyncMock()) as mock_gw:
+            wrong_owner_res = await client.post(
+                "/api/v1/wallets/topup/reconcile",
+                headers=other_headers,
+                json={"razorpay_order_id": order_captured},
+            )
+            assert wrong_owner_res.status_code == 403
+            mock_gw.assert_not_awaited()
+
+        # 2. Unpaid order (no gateway payment attempt yet) returns UNPAID with zero credit
+        with patch.object(
+            get_payment_provider(),
+            "fetch_order_payments",
+            new=AsyncMock(return_value={"entity": "collection", "count": 0, "items": []}),
+        ):
+            r_unpaid = await client.post(
+                "/api/v1/wallets/topup/reconcile",
+                headers=owner_headers,
+                json={"razorpay_order_id": order_unpaid},
+            )
+            assert r_unpaid.status_code == 200
+            assert r_unpaid.json()["status"] == "UNPAID"
+            assert r_unpaid.json()["balance_cents"] == 0
+
+        # 3. Failed gateway payment returns FAILED with zero credit
+        with patch.object(
+            get_payment_provider(),
+            "fetch_order_payments",
+            new=AsyncMock(
+                return_value={
+                    "items": [
+                        {
+                            "id": f"pay_{uuid.uuid4().hex[:14]}",
+                            "order_id": order_failed,
+                            "amount": 25000,
+                            "currency": "INR",
+                            "status": "failed",
+                            "error_description": "Payment failed at issuing bank.",
+                        }
+                    ]
+                }
+            ),
+        ):
+            r_failed = await client.post(
+                "/api/v1/wallets/topup/reconcile",
+                headers=owner_headers,
+                json={"razorpay_order_id": order_failed},
+            )
+            assert r_failed.status_code == 200
+            assert r_failed.json()["status"] == "FAILED"
+            assert "bank" in r_failed.json()["message"].lower()
+            assert r_failed.json()["balance_cents"] == 0
+
+        # 4. Authorized (not captured) returns AUTHORIZED with zero credit
+        with patch.object(
+            get_payment_provider(),
+            "fetch_order_payments",
+            new=AsyncMock(
+                return_value={
+                    "items": [
+                        {
+                            "id": f"pay_{uuid.uuid4().hex[:14]}",
+                            "order_id": order_auth,
+                            "amount": 25000,
+                            "currency": "INR",
+                            "status": "authorized",
+                        }
+                    ]
+                }
+            ),
+        ):
+            r_auth = await client.post(
+                "/api/v1/wallets/topup/reconcile",
+                headers=owner_headers,
+                json={"razorpay_order_id": order_auth},
+            )
+            assert r_auth.status_code == 200
+            assert r_auth.json()["status"] == "AUTHORIZED"
+            assert r_auth.json()["balance_cents"] == 0
+
+        # 5. Captured gateway response WITHOUT account_id (matching live Razorpay REST API) credits exact ₹250 once
+        cap_pid = f"pay_{uuid.uuid4().hex[:14]}"
+        with patch.object(
+            get_payment_provider(),
+            "fetch_order_payments",
+            new=AsyncMock(
+                return_value={
+                    "items": [
+                        {
+                            "id": cap_pid,
+                            "order_id": order_captured,
+                            "amount": 25000,
+                            "currency": "INR",
+                            "status": "captured",
+                        }
+                    ]
+                }
+            ),
+        ):
+            r_cap = await client.post(
+                "/api/v1/wallets/topup/reconcile",
+                headers=owner_headers,
+                json={"razorpay_order_id": order_captured},
+            )
+            assert r_cap.status_code == 200
+            assert r_cap.json()["status"] == "SUCCESS"
+            assert r_cap.json()["balance_cents"] == 25000
+            assert r_cap.json()["balance_rupees"] == 250.0
+
+            # 6. Duplicate reconciliation returns ALREADY_PROCESSED with exact same ₹250 balance
+            r_dup = await client.post(
+                "/api/v1/wallets/topup/reconcile",
+                headers=owner_headers,
+                json={"razorpay_order_id": order_captured},
+            )
+            assert r_dup.status_code == 200
+            assert r_dup.json()["status"] == "ALREADY_PROCESSED"
+            assert r_dup.json()["balance_cents"] == 25000
+
+        # Settled order disappears from unsettled pending list
+        pending_after = await client.get("/api/v1/wallets/topup/pending", headers=owner_headers)
+        assert pending_after.status_code == 200
+        assert order_captured not in {row["order_id"] for row in pending_after.json()}
+
+    wallet = (await db_session.execute(select(Wallet).where(Wallet.user_id == rider_owner.id))).scalar_one()
+    assert wallet.balance_cents == 25000
+    tx_count = await db_session.scalar(select(func.count(WalletTransaction.id)).where(WalletTransaction.wallet_id == wallet.id))
+    assert tx_count == 1
+    captured_row = await db_session.get(Payment, captured_internal_id)
+    assert captured_row.status == "CAPTURED"
+    assert captured_row.provider_payment_id == cap_pid

@@ -111,11 +111,14 @@ fun PaymentMethodPickerScreen(onNavigate: (String) -> Unit) {
 fun CashlessWalletHubScreen(onNavigate: (String) -> Unit) {
     val wallet by RiderRepository.wallet.collectAsState()
     val topupState by RiderRepository.topupState.collectAsState()
+    val historicalSessions by RiderRepository.historicalRecoverableTopups.collectAsState()
+    val pendingBackendTopups by RiderRepository.pendingBackendTopups.collectAsState()
     val context = LocalContext.current
     val activity = context as? android.app.Activity
     val refreshScope = rememberCoroutineScope()
     var walletLoading by remember { mutableStateOf(false) }
     var walletLoadError by remember { mutableStateOf<String?>(null) }
+    var manualOrderIdInput by remember { mutableStateOf("") }
 
     LaunchedEffect(Unit) {
         RiderRepository.restoreCheckoutStates()
@@ -126,6 +129,7 @@ fun CashlessWalletHubScreen(onNavigate: (String) -> Unit) {
             RiderRepository.reconcilePendingWalletTopup()
         }
         walletLoading = true
+        RiderRepository.fetchPendingWalletTopups()
         val result = RiderRepository.fetchWalletBalance()
         walletLoadError = result.exceptionOrNull()?.message
         walletLoading = false
@@ -267,6 +271,104 @@ fun CashlessWalletHubScreen(onNavigate: (String) -> Unit) {
                     )
                 }
             }
+        }
+
+        Spacer(modifier = Modifier.height(18.dp))
+
+        val recoverableOrderRows = remember(historicalSessions, pendingBackendTopups) {
+            val merged = linkedMapOf<String, Triple<String, Double, String>>()
+            historicalSessions.forEach { sess ->
+                merged[sess.orderId] = Triple(
+                    sess.orderId,
+                    sess.amountCents / 100.0,
+                    sess.state.name
+                )
+            }
+            pendingBackendTopups.forEach { dto ->
+                merged.putIfAbsent(
+                    dto.orderId,
+                    Triple(dto.orderId, dto.amountRupees, dto.status)
+                )
+            }
+            merged.values.toList()
+        }
+
+        if (recoverableOrderRows.isNotEmpty()) {
+            NeoCard(borderColor = AmberGold, backgroundColor = SurfaceCard) {
+                Text(
+                    text = "Pending / Unverified Wallet Top-ups",
+                    color = TextWhite,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Bold
+                )
+                Spacer(modifier = Modifier.height(6.dp))
+                Text(
+                    text = "Tap Check Payment Status to verify against Razorpay and credit any captured transaction.",
+                    color = TextMuted,
+                    fontSize = 11.sp
+                )
+                Spacer(modifier = Modifier.height(10.dp))
+                recoverableOrderRows.forEach { (ordId, amtRupees, stLabel) ->
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 6.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(SurfaceElevated)
+                            .padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "$ordId • ₹${String.format(java.util.Locale.US, "%.2f", amtRupees)}",
+                                color = TextWhite,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            NeoBadge(text = stLabel, backgroundColor = SurfaceDark, textColor = AmberGold)
+                        }
+                        NeoButton(
+                            text = "Check Payment Status",
+                            enabled = topupState !is RiderRepository.TopupState.Verifying,
+                            onClick = { RiderRepository.reconcileWalletTopupByOrderId(ordId) },
+                            backgroundColor = AmberGold,
+                            textColor = CanvasBlack
+                        )
+                    }
+                }
+            }
+            Spacer(modifier = Modifier.height(14.dp))
+        }
+
+        NeoCard(borderColor = BorderSubtle, backgroundColor = SurfaceElevated) {
+            Text(
+                text = "Check Historical Razorpay Order",
+                color = TextWhite,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Bold
+            )
+            Spacer(modifier = Modifier.height(8.dp))
+            NeoTextField(
+                value = manualOrderIdInput,
+                onValueChange = { manualOrderIdInput = it },
+                placeholder = "order_...",
+                label = "Razorpay Order ID"
+            )
+            Spacer(modifier = Modifier.height(10.dp))
+            NeoButton(
+                text = if (topupState is RiderRepository.TopupState.Verifying) "Checking Status..." else "Check Payment Status",
+                enabled = manualOrderIdInput.trim().isNotEmpty() && topupState !is RiderRepository.TopupState.Verifying,
+                onClick = { RiderRepository.reconcileWalletTopupByOrderId(manualOrderIdInput.trim()) },
+                backgroundColor = SurfaceCard
+            )
         }
 
         Spacer(modifier = Modifier.height(18.dp))

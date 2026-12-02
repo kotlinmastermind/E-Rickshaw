@@ -297,6 +297,17 @@ data class TopupReconcileRequest(
     @SerializedName("razorpay_payment_id") val razorpayPaymentId: String? = null
 )
 
+data class PendingWalletTopupOrderDto(
+    @SerializedName("payment_id") val paymentId: String,
+    @SerializedName("order_id") val orderId: String,
+    @SerializedName("amount_cents") val amountCents: Int = 0,
+    @SerializedName("amount_rupees") val amountRupees: Double = 0.0,
+    @SerializedName("currency") val currency: String = "INR",
+    @SerializedName("status") val status: String = "CREATED",
+    @SerializedName("provider_payment_id") val providerPaymentId: String? = null,
+    @SerializedName("created_at") val createdAt: String? = null
+)
+
 data class TopupVerifyResponse(
     @SerializedName("status") val status: String,
     @SerializedName("message") val message: String,
