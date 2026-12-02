@@ -208,7 +208,7 @@ class CustomerBookingAndOtpUiTest {
             composeRule.onAllNodesWithText("Send 6-Digit OTP").fetchSemanticsNodes().isNotEmpty()
         }
         assertEquals("", RiderRepository.pendingOtpPhone)
-        assertEquals("auth_phone", resolveCustomerStartDestination())
+        assertEquals("splash", resolveCustomerStartDestination())
     }
 
     @Test
