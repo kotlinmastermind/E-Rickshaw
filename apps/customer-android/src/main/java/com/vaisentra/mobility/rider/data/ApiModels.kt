@@ -292,9 +292,18 @@ data class TopupVerifyRequest(
     @SerializedName("razorpay_signature") val razorpaySignature: String
 )
 
+data class TopupReconcileRequest(
+    @SerializedName("razorpay_order_id") val razorpayOrderId: String,
+    @SerializedName("razorpay_payment_id") val razorpayPaymentId: String? = null
+)
+
 data class TopupVerifyResponse(
     @SerializedName("status") val status: String,
     @SerializedName("message") val message: String,
+    @SerializedName("payment_id") val paymentId: String? = null,
+    @SerializedName("order_id") val orderId: String? = null,
+    @SerializedName("amount_rupees") val amountRupees: Double = 0.0,
+    @SerializedName("balance_cents") val balanceCents: Int = 0,
     @SerializedName("balance_rupees") val balanceRupees: Double
 )
 

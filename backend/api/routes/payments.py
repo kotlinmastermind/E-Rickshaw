@@ -174,15 +174,18 @@ async def payment_webhook_status():
 @router.get("/razorpay/config")
 async def get_razorpay_config():
     from backend.core.config import settings
+    from backend.integrations.payments.provider import get_payment_provider
+    provider = get_payment_provider()
+    active_key_id = (provider.key_id or settings.RAZORPAY_KEY_ID or "").strip()
     return {
-        "key_id": settings.RAZORPAY_KEY_ID or "",
+        "key_id": active_key_id,
         "currency": "INR",
         "company_name": "VAISENTRA MOBILITY",
         "theme_color": "#0D9488",
-        "is_live": (settings.RAZORPAY_KEY_ID or "").startswith("rzp_live_"),
+        "is_live": active_key_id.startswith("rzp_live_"),
         "environment": settings.ENVIRONMENT,
-        "webhook_secret_configured": bool(settings.RAZORPAY_WEBHOOK_SECRET),
-        "merchant_account_configured": bool(settings.RAZORPAY_MERCHANT_ACCOUNT_ID),
+        "webhook_secret_configured": bool((provider.webhook_secret or settings.RAZORPAY_WEBHOOK_SECRET or "").strip()),
+        "merchant_account_configured": bool((provider.merchant_account_id or settings.RAZORPAY_MERCHANT_ACCOUNT_ID or "").strip()),
     }
 
 @router.post("/razorpay/create-order")
@@ -232,7 +235,7 @@ async def create_razorpay_order(
             "amount_cents": amt,
             "amount_rupees": round(amt / 100.0, 2),
             "currency": intent_res.get("currency", "INR"),
-            "key_id": settings.RAZORPAY_KEY_ID or "",
+            "key_id": (provider.key_id or settings.RAZORPAY_KEY_ID or "").strip(),
             "receipt": payload.receipt or f"ride_{payload.ride_id.replace('-', '')[:24]}",
             "status": "created",
             "reused_existing_order": bool(intent_res.get("reused_existing_order")),
@@ -331,7 +334,7 @@ async def create_razorpay_order(
         "amount_cents": amt,
         "amount_rupees": round(amt / 100.0, 2),
         "currency": order_res.get("currency", "INR"),
-        "key_id": settings.RAZORPAY_KEY_ID or "",
+        "key_id": (provider.key_id or settings.RAZORPAY_KEY_ID or "").strip(),
         "receipt": order_res.get("receipt", receipt),
         "status": "created",
         "reused_existing_order": bool(order_res.get("reused_existing_order")),

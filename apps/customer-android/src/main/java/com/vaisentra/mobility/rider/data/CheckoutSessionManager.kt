@@ -32,6 +32,7 @@ data class CheckoutSession(
     val amountCents: Int,
     val currency: String,
     val idempotencyKey: String,
+    val keyId: String? = null,
     val state: CheckoutSessionState = CheckoutSessionState.ORDER_CREATED,
     val paymentId: String? = null,
     val signature: String? = null,
@@ -326,16 +327,22 @@ class CheckoutSessionStore(private val storage: CheckoutStorage) {
         orderId: String?,
         intentScopeKey: String? = null,
         reason: String,
+        paymentId: String? = null,
+        signature: String? = null,
         nowMs: Long = System.currentTimeMillis()
     ): CheckoutSession? {
         val cleanOrderId = orderId?.trim().orEmpty()
         if (cleanOrderId.isEmpty()) return null
+        val cleanPaymentId = paymentId?.trim()?.takeIf { it.isNotEmpty() }
+        val cleanSignature = signature?.trim()?.takeIf { it.isNotEmpty() }
         synchronized(lock) {
             val sessions = loadSessionsMap()
             val existing = sessions[cleanOrderId] ?: return null
             if (existing.state == CheckoutSessionState.VERIFIED) return existing
             val updated = existing.copy(
                 state = CheckoutSessionState.RECONCILIATION_REQUIRED,
+                paymentId = cleanPaymentId ?: existing.paymentId,
+                signature = cleanSignature ?: existing.signature,
                 failureReason = reason,
                 updatedAtMs = nowMs
             )
@@ -348,13 +355,15 @@ class CheckoutSessionStore(private val storage: CheckoutStorage) {
 
     /**
      * Marks strictly CHECKOUT_OPEN sessions as RECONCILIATION_REQUIRED when a callback omits orderId,
-     * never guessing or falling back across Ride vs Wallet flows.
+     * preserving any returned gateway paymentId without guessing across Ride vs Wallet flows.
      */
     fun markOpenCheckoutReconciliationRequired(
         reason: String,
         currentUserId: String? = null,
+        paymentId: String? = null,
         nowMs: Long = System.currentTimeMillis()
     ): List<CheckoutSession> {
+        val cleanPaymentId = paymentId?.trim()?.takeIf { it.isNotEmpty() }
         synchronized(lock) {
             val sessions = loadSessionsMap()
             val updatedList = mutableListOf<CheckoutSession>()
@@ -363,6 +372,7 @@ class CheckoutSessionStore(private val storage: CheckoutStorage) {
                 if (sameUser && existing.state == CheckoutSessionState.CHECKOUT_OPEN) {
                     val updated = existing.copy(
                         state = CheckoutSessionState.RECONCILIATION_REQUIRED,
+                        paymentId = cleanPaymentId ?: existing.paymentId,
                         failureReason = reason,
                         updatedAtMs = nowMs
                     )
@@ -408,6 +418,22 @@ class CheckoutSessionStore(private val storage: CheckoutStorage) {
                 .filter {
                     val sameUser = it.userId.isNullOrBlank() || currentUserId.isNullOrBlank() || it.userId == currentUserId
                     sameUser && it.checkoutType == flowType && it.state in RESTORABLE_STATES
+                }
+                .maxByOrNull { it.updatedAtMs }
+        }
+    }
+
+    fun getReconcilableSession(flowType: CheckoutFlowType, currentUserId: String? = null): CheckoutSession? {
+        synchronized(lock) {
+            val nowMs = System.currentTimeMillis()
+            val sessions = loadSessionsMap()
+            if (expireStaleSessionsLocked(sessions, nowMs)) {
+                saveSessionsMap(sessions)
+            }
+            return sessions.values
+                .filter {
+                    val sameUser = it.userId.isNullOrBlank() || currentUserId.isNullOrBlank() || it.userId == currentUserId
+                    sameUser && it.checkoutType == flowType && it.orderId.isNotBlank() && it.state in RESTORABLE_STATES
                 }
                 .maxByOrNull { it.updatedAtMs }
         }

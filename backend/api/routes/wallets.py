@@ -37,6 +37,10 @@ class TopupVerifyRequest(BaseModel):
     razorpay_payment_id: str = Field(..., min_length=10)
     razorpay_signature: str = Field(..., min_length=20)
 
+class TopupReconcileRequest(BaseModel):
+    razorpay_order_id: str = Field(..., min_length=10)
+    razorpay_payment_id: Optional[str] = Field(None, min_length=10)
+
 class CompensateRequest(BaseModel):
     original_tx_id: Optional[str] = None
     user_id: Optional[str] = None
@@ -149,6 +153,7 @@ async def create_wallet_topup_order(
         )
 
     amt = int(order_res.get("amount_cents") or payload.amount_cents)
+    provider = get_payment_provider()
     return {
         "payment_id": order_res.get("payment_id"),
         "order_id": order_res.get("order_id"),
@@ -156,7 +161,7 @@ async def create_wallet_topup_order(
         "amount_cents": amt,
         "amount_rupees": round(amt / 100.0, 2),
         "currency": order_res.get("currency", payload.currency),
-        "key_id": settings.RAZORPAY_KEY_ID or "",
+        "key_id": (provider.key_id or settings.RAZORPAY_KEY_ID or "").strip(),
         "receipt": order_res.get("receipt", receipt_id),
         "status": "CREATED",
         "reused_existing_order": bool(order_res.get("reused_existing_order")),
@@ -202,6 +207,57 @@ async def verify_wallet_topup(
         "payment_id": verify_res.get("payment_id"),
         "order_id": verify_res.get("order_id"),
         "amount_rupees": round(int(verify_res.get("amount_cents") or 0) / 100.0, 2),
+        "balance_cents": balance_info["balance_cents"],
+        "balance_rupees": balance_info["balance_cents"] / 100.0,
+    }
+
+
+@router.post("/topup/reconcile")
+async def reconcile_wallet_topup(
+    payload: TopupReconcileRequest,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """
+    Authoritative server-side Razorpay recovery & reconciliation for an existing
+    WALLET_TOPUP order when client signature/callback was interrupted or ambiguous.
+    Never creates duplicate orders or duplicate wallet credits.
+    """
+    rec_res = await PaymentService(db).reconcile_payment_from_gateway(
+        order_id=payload.razorpay_order_id,
+        gateway_payment_id=payload.razorpay_payment_id,
+        actor_user_id=user.id,
+        actor_role=getattr(user, "role", None),
+        expected_purpose="WALLET_TOPUP",
+    )
+    balance_info = await WalletService.get_balance(db, user.id)
+    rec_status = str(rec_res.get("status") or "").upper()
+    if rec_status == "ALREADY_PROCESSED":
+        return {
+            "status": "ALREADY_PROCESSED",
+            "message": "Payment was already verified and credited.",
+            "payment_id": rec_res.get("payment_id"),
+            "order_id": rec_res.get("order_id"),
+            "amount_rupees": round(int(rec_res.get("amount_cents") or 0) / 100.0, 2),
+            "balance_cents": balance_info["balance_cents"],
+            "balance_rupees": balance_info["balance_cents"] / 100.0,
+        }
+    if rec_status == "CAPTURED":
+        return {
+            "status": "SUCCESS",
+            "message": "Captured gateway payment reconciled and credited to commuter wallet.",
+            "payment_id": rec_res.get("payment_id"),
+            "order_id": rec_res.get("order_id"),
+            "amount_rupees": round(int(rec_res.get("amount_cents") or 0) / 100.0, 2),
+            "balance_cents": balance_info["balance_cents"],
+            "balance_rupees": balance_info["balance_cents"] / 100.0,
+        }
+    return {
+        "status": rec_status or "RECONCILIATION_REQUIRED",
+        "message": rec_res.get("message") or "Payment requires reconciliation.",
+        "payment_id": rec_res.get("payment_id"),
+        "order_id": rec_res.get("order_id"),
+        "amount_rupees": round(int(rec_res.get("amount_cents") or 0) / 100.0, 2),
         "balance_cents": balance_info["balance_cents"],
         "balance_rupees": balance_info["balance_cents"] / 100.0,
     }

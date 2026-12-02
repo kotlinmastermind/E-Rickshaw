@@ -134,6 +134,9 @@ interface RiderApiService {
     @POST("api/v1/wallets/topup/verify")
     suspend fun verifyWalletTopup(@Body request: TopupVerifyRequest): Response<TopupVerifyResponse>
 
+    @POST("api/v1/wallets/topup/reconcile")
+    suspend fun reconcileWalletTopup(@Body request: TopupReconcileRequest): Response<TopupVerifyResponse>
+
     // --- Razorpay Verified Ride Payment ---
     @POST("api/v1/payments/razorpay/create-order")
     suspend fun createRidePaymentOrder(@Body request: RidePaymentOrderRequest): Response<RidePaymentOrderResponse>

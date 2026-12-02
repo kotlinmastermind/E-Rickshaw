@@ -206,4 +206,65 @@ class RazorpayContractTest {
         assertTrue(CheckoutSessionStore.isValidRazorpayPublicKey("rzp_test_ValidKey1234"))
         assertTrue(CheckoutSessionStore.isValidRazorpayPublicKey("rzp_live_ValidKey1234"))
     }
+
+    @Test
+    fun walletTopupReconciliation_preservesIdentityAcrossRetriesAndDeserializesBalance() {
+        val storage = InMemoryCheckoutStorage()
+        val store = CheckoutSessionStore(storage)
+
+        store.saveSession(
+            CheckoutSession(
+                orderId = "order_U76ScIGBuZoVTV",
+                backendPaymentId = "86f4d523-b1c3-4d1d-858a-1f1e81a517c1",
+                checkoutType = CheckoutFlowType.WALLET_TOPUP,
+                rideId = null,
+                userId = "rider_250",
+                amountCents = 25000,
+                currency = "INR",
+                idempotencyKey = "topup_idem_250",
+                keyId = "rzp_live_U4I27pgOa04qca",
+                state = CheckoutSessionState.CHECKOUT_OPEN
+            )
+        )
+
+        // Signature failure / callback verification rejection marks RECONCILIATION_REQUIRED while preserving identity
+        val marked = store.markReconciliationRequired(
+            orderId = "order_U76ScIGBuZoVTV",
+            reason = "Cryptographic verification failed: Invalid Razorpay signature.",
+            paymentId = "pay_U76TWjnghrrGbv",
+            signature = "deadbeef"
+        )
+        assertNotNull(marked)
+        assertEquals(CheckoutSessionState.RECONCILIATION_REQUIRED, marked!!.state)
+        assertEquals("pay_U76TWjnghrrGbv", marked.paymentId)
+        assertEquals("rzp_live_U4I27pgOa04qca", marked.keyId)
+
+        // Restorable / reconcilable lookup retains the exact order + payment identity for recovery
+        val reconcilable = store.getReconcilableSession(CheckoutFlowType.WALLET_TOPUP, "rider_250")
+        assertNotNull(reconcilable)
+        assertEquals("order_U76ScIGBuZoVTV", reconcilable!!.orderId)
+        assertEquals("pay_U76TWjnghrrGbv", reconcilable.paymentId)
+
+        // Reconcile response payload parses balance_rupees and balance_cents cleanly
+        val reconcileJson = """
+            {
+              "status": "ALREADY_PROCESSED",
+              "message": "Payment was already verified and credited.",
+              "payment_id": "pay_U76TWjnghrrGbv",
+              "order_id": "order_U76ScIGBuZoVTV",
+              "amount_rupees": 250.0,
+              "balance_cents": 25000,
+              "balance_rupees": 250.0
+            }
+        """.trimIndent()
+        val parsed = gson.fromJson(reconcileJson, TopupVerifyResponse::class.java)
+        assertEquals("ALREADY_PROCESSED", parsed.status)
+        assertEquals(25000, parsed.balanceCents)
+        assertEquals(250.0, parsed.balanceRupees, 0.01)
+
+        // Completing reconciliation clears intent key & transitions session to VERIFIED
+        store.markVerifiedAndClearIntentKey("order_U76ScIGBuZoVTV", "WALLET_TOPUP_rider_250_25000")
+        assertEquals(CheckoutSessionState.VERIFIED, store.getSessionByOrderId("order_U76ScIGBuZoVTV")?.state)
+        assertNull(store.getReconcilableSession(CheckoutFlowType.WALLET_TOPUP, "rider_250"))
+    }
 }

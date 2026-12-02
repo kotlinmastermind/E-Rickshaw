@@ -138,6 +138,20 @@ class Settings(BaseSettings):
                 f"Expected one of: {sorted(VALID_ENVIRONMENTS)}."
             )
 
+        # Normalize Razorpay credentials cleanly across all environments so stray
+        # whitespace/newlines from .env or Render dashboards cannot break HMAC or auth.
+        for _rzp_field in (
+            "RAZORPAY_KEY_ID",
+            "RAZORPAY_KEY_SECRET",
+            "RAZORPAY_WEBHOOK_SECRET",
+            "RAZORPAY_WEBHOOK_SECRET_PREVIOUS",
+            "RAZORPAY_MERCHANT_ACCOUNT_ID",
+        ):
+            _raw_val = getattr(self, _rzp_field, None)
+            if isinstance(_raw_val, str):
+                _trimmed = _raw_val.strip()
+                setattr(self, _rzp_field, _trimmed or None)
+
         # Testing mode overrides
         if os.getenv("TESTING") == "1":
             if not self.DATABASE_URL or not self.DATABASE_URL.startswith("sqlite"):

@@ -2645,6 +2645,16 @@ object RiderRepository {
                         return@launch
                     }
 
+                    val previousSession = NetworkClient.checkoutSessionStore.getSessionByOrderId(orderId)
+                    if (body.reusedExistingOrder &&
+                        !previousSession?.keyId.isNullOrBlank() &&
+                        previousSession?.keyId != keyId
+                    ) {
+                        NetworkClient.checkoutSessionStore.clearScopedIdempotencyKey(intentScopeKey)
+                        _topupState.value = TopupState.Error("Razorpay merchant credentials changed; please tap recharge again to generate a fresh order.")
+                        return@launch
+                    }
+
                     NetworkClient.checkoutSessionStore.saveSession(
                         CheckoutSession(
                             orderId = orderId,
@@ -2655,6 +2665,7 @@ object RiderRepository {
                             amountCents = serverAmountCents,
                             currency = body.currency.ifBlank { "INR" },
                             idempotencyKey = idemKey,
+                            keyId = keyId,
                             state = CheckoutSessionState.ORDER_CREATED
                         )
                     )
@@ -2781,26 +2792,37 @@ object RiderRepository {
         val currentUid = NetworkClient.currentUserId()
 
         if (cleanOrderId.isEmpty() || paymentId.isBlank() || signature.isBlank()) {
-            // Do not silently fall back to Ride or Wallet; mark strictly CHECKOUT_OPEN sessions as RECONCILIATION_REQUIRED
+            val cleanPaymentId = paymentId.trim()
+            val cleanSig = signature.trim()
+            // Preserve order/payment identity without cross-flow fallback, and auto-reconcile wallet top-ups
             val affected = if (cleanOrderId.isNotEmpty()) {
                 listOfNotNull(
                     store.markReconciliationRequired(
-                        cleanOrderId,
-                        reason = "Gateway callback omitted payment_id or signature; reconciliation required."
+                        orderId = cleanOrderId,
+                        reason = "Gateway callback omitted payment_id or signature; reconciliation required.",
+                        paymentId = cleanPaymentId,
+                        signature = cleanSig
                     )
                 )
             } else {
                 store.markOpenCheckoutReconciliationRequired(
                     reason = "Gateway success callback omitted order_id; reconciliation required.",
-                    currentUserId = currentUid
+                    currentUserId = currentUid,
+                    paymentId = cleanPaymentId
                 )
             }
-            val msg = "Gateway callback lacked complete order identity; marked for reconciliation without cross-flow fallback."
+            val msg = "Gateway callback lacked complete order identity; checking authoritative payment status..."
             affected.forEach { sess ->
                 if (sess.checkoutType == CheckoutFlowType.RIDE_FARE) {
                     _ridePaymentState.value = RidePaymentState.ReconciliationRequired(msg)
                 } else {
                     _topupState.value = TopupState.ReconciliationRequired(msg)
+                    reconcileWalletSession(
+                        orderId = sess.orderId,
+                        paymentId = sess.paymentId ?: cleanPaymentId.takeIf { it.isNotBlank() },
+                        intentScopeKey = "WALLET_TOPUP_${sess.userId ?: "anon"}_${sess.amountCents}",
+                        fallbackReason = msg
+                    )
                 }
             }
             return
@@ -2838,6 +2860,75 @@ object RiderRepository {
             currentUid
         ) ?: return
         executeSessionVerification(lockedSession)
+    }
+
+    fun reconcilePendingWalletTopup() {
+        val currentUid = NetworkClient.currentUserId()
+        val reconcilable = NetworkClient.checkoutSessionStore.getReconcilableSession(CheckoutFlowType.WALLET_TOPUP, currentUid)
+        if (reconcilable == null) {
+            scope.launch { fetchWalletBalance() }
+            return
+        }
+        val intentScopeKey = "WALLET_TOPUP_${reconcilable.userId ?: currentUid ?: "anon"}_${reconcilable.amountCents}"
+        reconcileWalletSession(
+            orderId = reconcilable.orderId,
+            paymentId = reconcilable.paymentId,
+            intentScopeKey = intentScopeKey,
+            fallbackReason = reconcilable.failureReason ?: "Checking authoritative Razorpay payment status..."
+        )
+    }
+
+    private fun reconcileWalletSession(
+        orderId: String,
+        paymentId: String?,
+        intentScopeKey: String,
+        fallbackReason: String
+    ) {
+        val store = NetworkClient.checkoutSessionStore
+        val cleanOrderId = orderId.trim()
+        if (cleanOrderId.isEmpty()) return
+        _topupState.value = TopupState.Verifying
+        scope.launch {
+            try {
+                val res = NetworkClient.apiService.reconcileWalletTopup(
+                    TopupReconcileRequest(
+                        razorpayOrderId = cleanOrderId,
+                        razorpayPaymentId = paymentId?.trim()?.takeIf { it.isNotEmpty() }
+                    )
+                )
+                if (res.isSuccessful && res.body() != null) {
+                    val recBody = res.body()!!
+                    val normalized = recBody.status.trim().uppercase()
+                    when (normalized) {
+                        "SUCCESS", "ALREADY_PROCESSED", "CAPTURED" -> {
+                            store.markVerifiedAndClearIntentKey(cleanOrderId, intentScopeKey)
+                            _topupState.value = TopupState.Success(recBody.balanceRupees)
+                            fetchWalletBalance()
+                        }
+                        "AUTHORIZED" -> {
+                            store.markPaymentAuthorized(cleanOrderId, recBody.message)
+                            _topupState.value = TopupState.AuthorizedPending(recBody.message)
+                            fetchWalletBalance()
+                        }
+                        else -> {
+                            store.markReconciliationRequired(cleanOrderId, reason = recBody.message.ifBlank { fallbackReason })
+                            _topupState.value = TopupState.ReconciliationRequired(recBody.message.ifBlank { fallbackReason })
+                            fetchWalletBalance()
+                        }
+                    }
+                } else {
+                    val err = parseApiErrorMessage(res.errorBody()?.string(), fallbackReason)
+                    store.markReconciliationRequired(cleanOrderId, reason = err)
+                    _topupState.value = TopupState.ReconciliationRequired(err)
+                    fetchWalletBalance()
+                }
+            } catch (e: Exception) {
+                val msg = e.message ?: fallbackReason
+                store.markReconciliationRequired(cleanOrderId, reason = msg)
+                _topupState.value = TopupState.ReconciliationRequired(msg)
+                fetchWalletBalance()
+            }
+        }
     }
 
     private fun executeSessionVerification(session: CheckoutSession) {
@@ -2921,8 +3012,20 @@ object RiderRepository {
                         }
                     } else if (res.code() in 400..499 && res.code() != 429) {
                         val errMsg = parseApiErrorMessage(res.errorBody()?.string(), "Verification rejected (HTTP ${res.code()}).")
-                        store.markTerminalAndClearIntentKey(session.orderId, intentScopeKey, CheckoutSessionState.TERMINAL_FAILURE, errMsg)
-                        _topupState.value = TopupState.Error(errMsg)
+                        // Preserve order & payment identity and reconcile directly against Razorpay before declaring failure,
+                        // since webhook capture or key rotation may have already settled this payment.
+                        store.markReconciliationRequired(
+                            orderId = session.orderId,
+                            reason = errMsg,
+                            paymentId = paymentId,
+                            signature = signature
+                        )
+                        reconcileWalletSession(
+                            orderId = session.orderId,
+                            paymentId = paymentId.takeIf { it.isNotBlank() },
+                            intentScopeKey = intentScopeKey,
+                            fallbackReason = errMsg
+                        )
                     } else {
                         val retryMsg = "Verification temporarily unavailable (HTTP ${res.code()}); retry available."
                         store.markRetryableFailure(session.orderId, retryMsg)

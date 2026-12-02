@@ -119,6 +119,12 @@ fun CashlessWalletHubScreen(onNavigate: (String) -> Unit) {
 
     LaunchedEffect(Unit) {
         RiderRepository.restoreCheckoutStates()
+        val restoredState = RiderRepository.topupState.value
+        if (restoredState is RiderRepository.TopupState.ReconciliationRequired ||
+            restoredState is RiderRepository.TopupState.AuthorizedPending
+        ) {
+            RiderRepository.reconcilePendingWalletTopup()
+        }
         walletLoading = true
         val result = RiderRepository.fetchWalletBalance()
         walletLoadError = result.exceptionOrNull()?.message
@@ -190,10 +196,26 @@ fun CashlessWalletHubScreen(onNavigate: (String) -> Unit) {
                 Text("Cryptographically verifying payment with backend...", color = ElectricCyan, fontSize = 12.sp)
             }
             is RiderRepository.TopupState.AuthorizedPending -> {
-                Text("⏳ ${state.message}", color = AmberGold, fontSize = 12.sp)
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("⏳ ${state.message}", color = AmberGold, fontSize = 12.sp)
+                    NeoButton(
+                        text = "Check Payment Status",
+                        onClick = { RiderRepository.reconcilePendingWalletTopup() },
+                        backgroundColor = AmberGold,
+                        textColor = CanvasBlack
+                    )
+                }
             }
             is RiderRepository.TopupState.ReconciliationRequired -> {
-                Text("⚠️ ${state.message}", color = AmberGold, fontSize = 12.sp)
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("⚠️ ${state.message}", color = AmberGold, fontSize = 12.sp)
+                    NeoButton(
+                        text = "Verify & Refresh Wallet Status",
+                        onClick = { RiderRepository.reconcilePendingWalletTopup() },
+                        backgroundColor = AmberGold,
+                        textColor = CanvasBlack
+                    )
+                }
             }
             is RiderRepository.TopupState.Success -> {
                 Text("✓ Wallet successfully credited: ₹${state.balanceRupees}", color = EmeraldGreen, fontSize = 12.sp, fontWeight = FontWeight.Bold)

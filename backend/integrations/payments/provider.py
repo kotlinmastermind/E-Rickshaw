@@ -60,11 +60,16 @@ class RazorpayPaymentProvider(PaymentProvider):
         previous_webhook_secret: str = "",
         merchant_account_id: str = "",
     ):
-        self.key_id = key_id
-        self.key_secret = key_secret
-        self.webhook_secret = webhook_secret
-        self.previous_webhook_secret = previous_webhook_secret
-        self.merchant_account_id = merchant_account_id
+        self.key_id = (key_id or "").strip()
+        self.key_secret = (key_secret or "").strip()
+        self.webhook_secret = (webhook_secret or "").strip()
+        self.previous_webhook_secret = (previous_webhook_secret or "").strip()
+        self.merchant_account_id = (merchant_account_id or "").strip()
+        self.key_mode = (
+            "live" if self.key_id.startswith("rzp_live_")
+            else "test" if self.key_id.startswith("rzp_test_")
+            else "unknown"
+        )
         self._client = None
         try:
             import razorpay
@@ -193,13 +198,37 @@ class RazorpayPaymentProvider(PaymentProvider):
         razorpay_payment_id: str,
         razorpay_signature: str
     ) -> bool:
-        if not (razorpay_order_id and razorpay_payment_id and razorpay_signature and self.key_secret):
+        clean_order_id = (razorpay_order_id or "").strip()
+        clean_payment_id = (razorpay_payment_id or "").strip()
+        clean_signature = (razorpay_signature or "").strip()
+        clean_secret = (self.key_secret or "").strip()
+        clean_webhook_secret = (self.webhook_secret or "").strip()
+        clean_prev_webhook_secret = (self.previous_webhook_secret or "").strip()
+
+        if not (clean_order_id and clean_payment_id and clean_signature and clean_secret):
+            return False
+
+        # Never allow webhook secret to be used or confused as Checkout API Key Secret
+        if (
+            (clean_webhook_secret and hmac.compare_digest(clean_secret.encode("utf-8"), clean_webhook_secret.encode("utf-8")))
+            or (clean_prev_webhook_secret and hmac.compare_digest(clean_secret.encode("utf-8"), clean_prev_webhook_secret.encode("utf-8")))
+        ):
+            logger.error("Razorpay configuration error: RAZORPAY_KEY_SECRET matches webhook secret; Checkout verification aborted fail-closed.")
+            return False
+
+        # Enforce Test vs Live order consistency with configured API key mode
+        if self.key_mode == "live" and clean_order_id.startswith("order_test_"):
+            logger.error("Razorpay mode mismatch: synthetic test order %s cannot be verified with live credentials.", clean_order_id)
+            return False
+
+        # Razorpay HMAC-SHA256 hex digest is strictly 64 hex characters
+        if len(clean_signature) != 64 or any(c not in "0123456789abcdefABCDEF" for c in clean_signature):
             return False
 
         try:
-            msg = f"{razorpay_order_id}|{razorpay_payment_id}".encode("utf-8")
-            expected_sig = hmac.new(self.key_secret.encode("utf-8"), msg, hashlib.sha256).hexdigest()
-            return hmac.compare_digest(expected_sig.lower(), razorpay_signature.lower())
+            msg = f"{clean_order_id}|{clean_payment_id}".encode("utf-8")
+            expected_sig = hmac.new(clean_secret.encode("utf-8"), msg, hashlib.sha256).hexdigest()
+            return hmac.compare_digest(expected_sig.lower(), clean_signature.lower())
         except Exception as e:
             logger.error(f"Signature calculation failure: {e}")
             return False
@@ -421,11 +450,11 @@ def _rebuild_razorpay_sdk_client(provider: RazorpayPaymentProvider) -> None:
 def get_payment_provider() -> RazorpayPaymentProvider:
     global _payment_provider_instance, _last_provider_settings
     current_creds = (
-        settings.RAZORPAY_KEY_ID or "",
-        settings.RAZORPAY_KEY_SECRET or "",
-        settings.RAZORPAY_WEBHOOK_SECRET or "",
-        getattr(settings, "RAZORPAY_WEBHOOK_SECRET_PREVIOUS", None) or "",
-        settings.RAZORPAY_MERCHANT_ACCOUNT_ID or "",
+        (settings.RAZORPAY_KEY_ID or "").strip(),
+        (settings.RAZORPAY_KEY_SECRET or "").strip(),
+        (settings.RAZORPAY_WEBHOOK_SECRET or "").strip(),
+        (getattr(settings, "RAZORPAY_WEBHOOK_SECRET_PREVIOUS", None) or "").strip(),
+        (settings.RAZORPAY_MERCHANT_ACCOUNT_ID or "").strip(),
     )
     if _payment_provider_instance is None:
         _payment_provider_instance = RazorpayPaymentProvider(
@@ -442,6 +471,11 @@ def get_payment_provider() -> RazorpayPaymentProvider:
         _payment_provider_instance.webhook_secret = current_creds[2]
         _payment_provider_instance.previous_webhook_secret = current_creds[3]
         _payment_provider_instance.merchant_account_id = current_creds[4]
+        _payment_provider_instance.key_mode = (
+            "live" if current_creds[0].startswith("rzp_live_")
+            else "test" if current_creds[0].startswith("rzp_test_")
+            else "unknown"
+        )
         _rebuild_razorpay_sdk_client(_payment_provider_instance)
         _last_provider_settings = current_creds
     return _payment_provider_instance

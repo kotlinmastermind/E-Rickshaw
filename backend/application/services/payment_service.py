@@ -555,7 +555,7 @@ class PaymentService:
                 "currency": pay_obj.currency,
                 "client_token": pay_obj.provider_order_id,
                 "provider": "RAZORPAY",
-                "key_id": settings.RAZORPAY_KEY_ID or "",
+                "key_id": (self.provider.key_id or settings.RAZORPAY_KEY_ID or "").strip(),
                 "receipt": pay_obj.order_creation_receipt or deterministic_receipt,
                 "status": "created",
                 "reused_existing_order": reused,
@@ -586,6 +586,11 @@ class PaymentService:
                 )
 
             if current.provider_order_id and current.status in ("CREATED", "PENDING"):
+                if self.provider.key_mode == "live" and current.provider_order_id.startswith("order_test_"):
+                    raise HTTPException(
+                        status_code=status.HTTP_409_CONFLICT,
+                        detail="Cannot reuse synthetic test order while live Razorpay credentials are active.",
+                    )
                 if current.amount_cents == amount_cents:
                     return _reuse_payload(current, reused=True)
                 if not allow_supersede_on_amount_change:
@@ -2971,21 +2976,10 @@ class PaymentService:
                 detail="razorpay_order_id, razorpay_payment_id, and razorpay_signature are all required.",
             )
 
-        # 1. Cryptographic HMAC-SHA256 signature verification
-        if not self.provider.verify_payment_signature(
-            razorpay_order_id=clean_order_id,
-            razorpay_payment_id=clean_payment_id,
-            razorpay_signature=clean_signature,
-        ):
-            logger.error(
-                "Razorpay signature mismatch: order_id=%s, payment_id=%s, user_id=%s",
-                clean_order_id,
-                clean_payment_id,
-                actor_user_id,
-            )
+        if self.provider.key_mode == "live" and clean_order_id.startswith("order_test_"):
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Cryptographic verification failed: Invalid Razorpay signature.",
+                detail="Cryptographic verification failed: Test/Live Razorpay mode mismatch for order.",
             )
 
         async def _load_payment_by_order(*, lock: bool) -> tuple[Optional[Payment], Optional[PaymentOrderAttempt]]:
@@ -3109,14 +3103,58 @@ class PaymentService:
                     )
             return effective_att
 
-        # 2. Pre-read internal Payment without holding row locks across outbound HTTP
+        # 1. Pre-read internal Payment and validate DB order binding & ownership BEFORE signature finalization
         pre_payment, pre_attempt = await _load_payment_by_order(lock=False)
         if not pre_payment:
+            # Verify signature before reporting missing order so bogus forged calls reject cleanly with 400
+            if not self.provider.verify_payment_signature(
+                razorpay_order_id=clean_order_id,
+                razorpay_payment_id=clean_payment_id,
+                razorpay_signature=clean_signature,
+            ):
+                logger.error(
+                    "Razorpay signature mismatch (unknown order): order_id=%s, payment_id=%s, user_id=%s, key_mode=%s",
+                    clean_order_id,
+                    clean_payment_id,
+                    actor_user_id,
+                    self.provider.key_mode,
+                )
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="Cryptographic verification failed: Invalid Razorpay signature.",
+                )
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail=f"No payment record matches order {clean_order_id}.",
             )
         pre_attempt = await _assert_ownership_and_binding(pre_payment, pre_attempt)
+
+        # 2. Cryptographic HMAC-SHA256 verification against server-stored order ID
+        server_stored_order_id = (
+            (pre_attempt.provider_order_id if pre_attempt is not None else pre_payment.provider_order_id) or ""
+        ).strip()
+        if not server_stored_order_id or server_stored_order_id != clean_order_id:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Order is not associated with the target internal payment record.",
+            )
+        if not self.provider.verify_payment_signature(
+            razorpay_order_id=server_stored_order_id,
+            razorpay_payment_id=clean_payment_id,
+            razorpay_signature=clean_signature,
+        ):
+            logger.error(
+                "Razorpay signature mismatch: order_id=%s, payment_id=%s, internal_payment_id=%s, user_id=%s, key_mode=%s",
+                server_stored_order_id,
+                clean_payment_id,
+                pre_payment.id,
+                actor_user_id,
+                self.provider.key_mode,
+            )
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Cryptographic verification failed: Invalid Razorpay signature.",
+            )
 
         settled_states = ("CAPTURED", "PARTIALLY_REFUNDED", "REFUNDED", "PAID", "SETTLED", "SUCCESS")
 
@@ -3474,4 +3512,265 @@ class PaymentService:
             "ride_id": final_ride_id,
             "amount_cents": final_amount_cents,
             "purpose": final_purpose,
+        }
+
+    # ------------------------------------------------------------------
+    # Authoritative Server-Side Razorpay Recovery & Reconciliation
+    # ------------------------------------------------------------------
+    async def reconcile_payment_from_gateway(
+        self,
+        *,
+        order_id: Optional[str] = None,
+        internal_payment_id: Optional[str] = None,
+        gateway_payment_id: Optional[str] = None,
+        actor_user_id: Optional[str] = None,
+        actor_role: Optional[str] = None,
+        expected_purpose: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """
+        Reconciles an existing internal Payment directly against Razorpay API without
+        creating any duplicate order/payment records or fabricating credits.
+        Used for recovering captured payments when Checkout signature verification failed
+        or callbacks omitted fields, while enforcing strict idempotency.
+        """
+        clean_order_id = (order_id or "").strip() or None
+        clean_internal_id = (internal_payment_id or "").strip() or None
+        clean_gw_payment_id = (gateway_payment_id or "").strip() or None
+        is_admin = (actor_role or "").strip().lower() in ("admin", "superadmin", "super administrator")
+
+        if not clean_order_id and not clean_internal_id:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Either order_id or internal_payment_id is required for reconciliation.",
+            )
+
+        pre_payment: Optional[Payment] = None
+        pre_attempt: Optional[PaymentOrderAttempt] = None
+        if clean_internal_id:
+            pre_payment = (await self.db.execute(select(Payment).where(Payment.id == clean_internal_id))).scalar_one_or_none()
+        if not pre_payment and clean_order_id:
+            pre_payment = (
+                await self.db.execute(select(Payment).where(Payment.provider_order_id == clean_order_id))
+            ).scalar_one_or_none()
+            if not pre_payment:
+                pre_attempt = (
+                    await self.db.execute(
+                        select(PaymentOrderAttempt).where(PaymentOrderAttempt.provider_order_id == clean_order_id)
+                    )
+                ).scalar_one_or_none()
+                if pre_attempt:
+                    pre_payment = (
+                        await self.db.execute(select(Payment).where(Payment.id == pre_attempt.payment_id))
+                    ).scalar_one_or_none()
+
+        if not pre_payment:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="No matching internal payment record found for reconciliation.",
+            )
+
+        if pre_payment.provider_name == "CASH" or pre_payment.payment_method == "CASH":
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Physical CASH payments cannot be reconciled via Razorpay.",
+            )
+        if expected_purpose and pre_payment.purpose != expected_purpose:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"Payment purpose mismatch: expected {expected_purpose}, found {pre_payment.purpose}.",
+            )
+        if pre_payment.currency.upper() != "INR":
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"Invalid internal payment currency: {pre_payment.currency}. Expected INR.",
+            )
+
+        if actor_user_id is not None and not is_admin:
+            if pre_payment.purpose == "WALLET_TOPUP":
+                if not pre_payment.user_id or pre_payment.user_id != actor_user_id:
+                    raise HTTPException(
+                        status_code=status.HTTP_403_FORBIDDEN,
+                        detail="Access denied: You do not own this payment order.",
+                    )
+            else:
+                if pre_payment.user_id and pre_payment.user_id != actor_user_id:
+                    raise HTTPException(
+                        status_code=status.HTTP_403_FORBIDDEN,
+                        detail="You do not have permission to reconcile this payment.",
+                    )
+
+        server_order_id = (
+            (pre_attempt.provider_order_id if pre_attempt is not None else pre_payment.provider_order_id) or ""
+        ).strip()
+        if not server_order_id:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Internal payment record has no bound Razorpay order ID.",
+            )
+        if clean_order_id and clean_order_id != server_order_id:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Payment is bound to a different Razorpay order ID.",
+            )
+
+        settled_states = ("CAPTURED", "PARTIALLY_REFUNDED", "REFUNDED", "PAID", "SETTLED", "SUCCESS")
+        if pre_payment.status in settled_states:
+            if clean_gw_payment_id and pre_payment.provider_payment_id and pre_payment.provider_payment_id != clean_gw_payment_id:
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail="Payment is already settled with a different gateway payment ID.",
+                )
+            return {
+                "already_processed": True,
+                "status": "ALREADY_PROCESSED",
+                "payment_status": pre_payment.status,
+                "payment_id": pre_payment.provider_payment_id,
+                "internal_payment_id": pre_payment.id,
+                "order_id": server_order_id,
+                "amount_cents": pre_payment.amount_cents,
+                "purpose": pre_payment.purpose,
+            }
+
+        if self.provider.key_mode == "live" and server_order_id.startswith("order_test_"):
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Synthetic test order cannot be reconciled against live Razorpay credentials.",
+            )
+
+        expected_amount = int(pre_attempt.amount_cents if pre_attempt is not None else pre_payment.amount_cents)
+
+        gateway_payment: Optional[Dict[str, Any]] = None
+        if clean_gw_payment_id:
+            try:
+                gateway_payment = await self.provider.fetch_payment(
+                    payment_id=clean_gw_payment_id,
+                    expected_amount_cents=expected_amount,
+                    expected_order_id=server_order_id,
+                )
+            except HTTPException:
+                raise
+            except Exception as exc:
+                logger.error("Gateway payment fetch failed during reconciliation for %s: %s", clean_gw_payment_id, exc)
+                raise HTTPException(
+                    status_code=status.HTTP_502_BAD_GATEWAY,
+                    detail="Failed to fetch authoritative payment from Razorpay.",
+                )
+        else:
+            order_payments = await self.provider.fetch_order_payments(server_order_id)
+            items = order_payments.get("items", []) if isinstance(order_payments, dict) else (order_payments or [])
+            gateway_payment = (
+                next((p for p in items if isinstance(p, dict) and str(p.get("status") or "").lower() == "captured"), None)
+                or next((p for p in items if isinstance(p, dict) and str(p.get("status") or "").lower() == "authorized"), None)
+                or next((p for p in items if isinstance(p, dict)), None)
+            )
+            if not gateway_payment:
+                return {
+                    "already_processed": False,
+                    "status": "RECONCILIATION_REQUIRED",
+                    "payment_status": pre_payment.status,
+                    "payment_id": None,
+                    "internal_payment_id": pre_payment.id,
+                    "order_id": server_order_id,
+                    "amount_cents": expected_amount,
+                    "purpose": pre_payment.purpose,
+                    "message": "No gateway payment attempt found yet on Razorpay for this order.",
+                }
+
+        if not isinstance(gateway_payment, dict):
+            raise HTTPException(status_code=502, detail="Malformed Razorpay gateway payload.")
+
+        gw_pid = str(gateway_payment.get("id") or "").strip()
+        gw_oid = str(gateway_payment.get("order_id") or "").strip()
+        gw_curr = str(gateway_payment.get("currency") or "").strip().upper()
+        gw_stat = str(gateway_payment.get("status") or "").strip().lower()
+        gw_amt = gateway_payment.get("amount")
+
+        if not gw_pid or gw_oid != server_order_id or gw_curr != "INR" or not _is_int_paise(gw_amt) or gw_amt != expected_amount:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Authoritative Razorpay payment attributes do not match the internal order record.",
+            )
+        acct_ok, acct_reason = self.provider.validate_merchant_account(gateway_payment.get("account_id"))
+        if not acct_ok:
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=acct_reason)
+
+        if gw_stat == "authorized":
+            return {
+                "already_processed": False,
+                "status": "AUTHORIZED",
+                "payment_status": "AUTHORIZED",
+                "payment_id": gw_pid,
+                "internal_payment_id": pre_payment.id,
+                "order_id": server_order_id,
+                "amount_cents": expected_amount,
+                "purpose": pre_payment.purpose,
+                "message": "Payment is authorized by Razorpay and awaiting capture.",
+            }
+
+        if gw_stat != "captured":
+            return {
+                "already_processed": False,
+                "status": "RECONCILIATION_REQUIRED",
+                "payment_status": gw_stat.upper() or pre_payment.status,
+                "payment_id": gw_pid,
+                "internal_payment_id": pre_payment.id,
+                "order_id": server_order_id,
+                "amount_cents": expected_amount,
+                "purpose": pre_payment.purpose,
+                "message": f"Gateway payment status is '{gw_stat}', not captured.",
+            }
+
+        locked_payment = (
+            await self.db.execute(select(Payment).where(Payment.id == pre_payment.id).with_for_update())
+        ).scalar_one_or_none()
+        if not locked_payment:
+            raise HTTPException(status_code=404, detail="Internal payment record missing during reconciliation lock.")
+
+        if locked_payment.status in settled_states:
+            if locked_payment.provider_payment_id and locked_payment.provider_payment_id != gw_pid:
+                raise HTTPException(status_code=409, detail="Payment already settled under a different gateway payment ID.")
+            return {
+                "already_processed": True,
+                "status": "ALREADY_PROCESSED",
+                "payment_status": locked_payment.status,
+                "payment_id": locked_payment.provider_payment_id or gw_pid,
+                "internal_payment_id": locked_payment.id,
+                "order_id": server_order_id,
+                "amount_cents": locked_payment.amount_cents,
+                "purpose": locked_payment.purpose,
+            }
+
+        if pre_attempt is not None and locked_payment.provider_order_id != server_order_id:
+            locked_payment.provider_order_id = server_order_id
+            locked_payment.amount_cents = pre_attempt.amount_cents
+        elif not locked_payment.provider_order_id:
+            locked_payment.provider_order_id = server_order_id
+
+        fin_res = await self.finalize_payment_capture(
+            payment=locked_payment,
+            provider_payment_id=gw_pid,
+            auto_commit=False,
+        )
+        self.db.add(
+            PaymentEvent(
+                payment_id=locked_payment.id,
+                event_type="RECONCILED_CAPTURED",
+                payload_json=json.dumps({
+                    "order_id": server_order_id,
+                    "payment_id": gw_pid,
+                    "purpose": locked_payment.purpose,
+                    "amount_cents": locked_payment.amount_cents,
+                }),
+            )
+        )
+        await self._commit_or_500("gateway payment reconciliation")
+        return {
+            "already_processed": False,
+            "status": fin_res.get("status", "CAPTURED"),
+            "payment_status": "CAPTURED",
+            "payment_id": gw_pid,
+            "internal_payment_id": locked_payment.id,
+            "order_id": server_order_id,
+            "amount_cents": locked_payment.amount_cents,
+            "purpose": locked_payment.purpose,
         }
