@@ -115,6 +115,7 @@ def _set_valid_staging_environment(monkeypatch):
     monkeypatch.setenv("SECRET_KEY", "qa-staging-cryptographically-secure-secret-123456")
     monkeypatch.setenv("PAYOUT_DESTINATION_ENCRYPTION_KEY", "qa-staging-payout-encryption-key-123456789")
     monkeypatch.setenv("PAYOUT_EXECUTION_MODE", "MANUAL_TRANSFER")
+    monkeypatch.setenv("CORS_ALLOWED_ORIGINS", "https://qa-admin.example.test")
     for key in ("RAZORPAY_KEY_ID", "RAZORPAY_KEY_SECRET", "RAZORPAY_WEBHOOK_SECRET", "RAZORPAY_MERCHANT_ACCOUNT_ID"):
         monkeypatch.delenv(key, raising=False)
 
@@ -192,3 +193,29 @@ async def test_staging_startup_aborts_when_database_is_unavailable(monkeypatch):
 
     with pytest.raises(ConnectionError, match="synthetic QA database connection failure"):
         await main_module._seed_baseline_data()
+
+
+
+def test_staging_requires_explicit_cors_origins(monkeypatch):
+    _set_valid_staging_environment(monkeypatch)
+    monkeypatch.setenv("CORS_ALLOWED_ORIGINS", "")
+
+    with pytest.raises(ValueError, match="CORS_ALLOWED_ORIGINS must contain exact QA HTTPS origins"):
+        Settings(_env_file=None)
+
+
+@pytest.mark.parametrize(
+    "origin",
+    [
+        "https://*.onrender.com",
+        "http://qa-admin.example.test",
+        "https://qa-admin.example.test/admin",
+        "https://qa-admin.example.test?next=example",
+    ],
+)
+def test_staging_rejects_non_exact_cors_origins(monkeypatch, origin):
+    _set_valid_staging_environment(monkeypatch)
+    monkeypatch.setenv("CORS_ALLOWED_ORIGINS", origin)
+
+    with pytest.raises(ValueError, match="CORS_ALLOWED_ORIGINS entries must be exact HTTPS origins"):
+        Settings(_env_file=None)
