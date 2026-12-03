@@ -1,6 +1,10 @@
 package com.vaisentra.mobility.rider
 
+import android.Manifest
+import android.content.pm.PackageManager
 import android.content.res.Configuration
+import android.os.Build
+import androidx.core.content.ContextCompat
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -72,6 +76,7 @@ class CustomerBookingAndOtpUiTest {
     @Before
     fun setUp() {
         val ctx = InstrumentationRegistry.getInstrumentation().targetContext
+        grantLocationPermissions(ctx)
         NetworkClient.init(ctx)
         originalBaseUrl = NetworkClient.baseUrl
         originalMapboxToken = NetworkClient.mapboxPublicToken
@@ -167,6 +172,23 @@ class CustomerBookingAndOtpUiTest {
         NetworkClient.baseUrl = originalBaseUrl
         NetworkClient.mapboxPublicToken = originalMapboxToken
         RiderRepository.clearOtpCooldownStateForTesting()
+    }
+
+    private fun grantLocationPermissions(ctx: android.content.Context) {
+        val permissions = listOf(
+            Manifest.permission.ACCESS_FINE_LOCATION,
+            Manifest.permission.ACCESS_COARSE_LOCATION
+        )
+        val uiAutomation = InstrumentationRegistry.getInstrumentation().uiAutomation
+        permissions.forEach { permission ->
+            if (ContextCompat.checkSelfPermission(ctx, permission) != PackageManager.PERMISSION_GRANTED) {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                    uiAutomation.grantRuntimePermission(ctx.packageName, permission)
+                } else {
+                    uiAutomation.executeShellCommand("pm grant ${ctx.packageName} $permission").use { }
+                }
+            }
+        }
     }
 
     @Test
