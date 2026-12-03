@@ -22,7 +22,8 @@ Use the QA Upstash Redis connection string as `REDIS_URL` (the `rediss://` conne
 
 ## Security and operational rules
 
-- `ENVIRONMENT=staging` requires PostgreSQL, a dedicated Supabase project, dedicated Upstash credentials, a strong generated JWT secret, and a separate payout-destination encryption key.
+- `ENVIRONMENT=staging` requires PostgreSQL, a dedicated Supabase project, dedicated Upstash credentials, a strong generated JWT secret, a separate payout-destination encryption key, and `CORS_ALLOWED_ORIGINS`.
+- Set `CORS_ALLOWED_ORIGINS` to a comma-separated list of exact HTTPS origins for the QA web clients (for example, the exact QA admin hostname). Do not use wildcards, hosted-domain suffixes, URL paths, queries, fragments, or Production origins. Staging rejects missing or non-exact entries and does not enable the development CORS regex.
 - Staging rejects Razorpay Live keys. Leave Razorpay credentials unset until separate Razorpay Test Mode credentials are intentionally configured.
 - Payout execution must remain `MANUAL_TRANSFER`; no automated payout execution is permitted in QA.
 - Twilio Verify credentials must be configured separately for QA before OTP testing. Do not copy Production credentials without an explicit provider-side isolation decision.
