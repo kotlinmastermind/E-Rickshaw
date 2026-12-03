@@ -7,8 +7,9 @@ services:
     region: singapore
     plan: free
     buildCommand: pip install --upgrade pip && pip install -r backend/requirements.txt
-    preDeployCommand: alembic upgrade head
-    startCommand: uvicorn backend.main:app --host 0.0.0.0 --port $PORT
+# Free web services do not support preDeployCommand. Run migrations before serving.
+    # Keep this QA service at one instance; do not scale until migrations and workers are coordinated.
+    startCommand: alembic upgrade head && uvicorn backend.main:app --host 0.0.0.0 --port $PORT
     healthCheckPath: /health/live
     envVars:
       - key: PYTHON_VERSION
