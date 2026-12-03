@@ -165,7 +165,7 @@ class Settings(BaseSettings):
             return self
 
         # Strict production validation
-        if self.ENVIRONMENT == "production":
+        if self.ENVIRONMENT in {"production", "staging"}:
             if self.DEBUG:
                 raise ValueError("CRITICAL CONFIGURATION ERROR: DEBUG must be False in production.")
             if self.ACCESS_TOKEN_EXPIRE_MINUTES < 1 or self.ACCESS_TOKEN_EXPIRE_MINUTES > 60:
@@ -192,6 +192,18 @@ class Settings(BaseSettings):
                     "CRITICAL CONFIGURATION ERROR: Valid PostgreSQL DATABASE_URL_SYNC must be provided via environment variables in production."
                 )
 
+            # Staging is a real PostgreSQL environment, never a SQLite/dev-secret fallback.
+            if self.ENVIRONMENT == "staging":
+                if not (self.SUPABASE_URL or "").strip() or _contains_placeholder(self.SUPABASE_URL):
+                    raise ValueError("STAGING CONFIGURATION ERROR: A dedicated QA SUPABASE_URL is required.")
+                if not (self.SUPABASE_SERVICE_ROLE_KEY or "").strip() or _contains_placeholder(self.SUPABASE_SERVICE_ROLE_KEY):
+                    raise ValueError("STAGING CONFIGURATION ERROR: A dedicated QA SUPABASE_SERVICE_ROLE_KEY is required.")
+                redis_url = (self.REDIS_URL or "").strip()
+                rest_url = (self.UPSTASH_REDIS_REST_URL or "").strip()
+                rest_token = (self.UPSTASH_REDIS_REST_TOKEN or "").strip()
+                if not redis_url and not (rest_url and rest_token):
+                    raise ValueError("STAGING CONFIGURATION ERROR: Dedicated QA Upstash Redis credentials are required.")
+
             secret = (self.SECRET_KEY or "").strip()
             if len(secret) < 32 or secret.lower() in WEAK_SECRET_VALUES or _contains_placeholder(secret):
                 raise ValueError(
@@ -216,45 +228,62 @@ class Settings(BaseSettings):
                 if hmac.compare_digest(prev_payout_key.encode("utf-8"), secret.encode("utf-8")):
                     raise ValueError("CRITICAL CONFIGURATION ERROR: PAYOUT_DESTINATION_ENCRYPTION_KEY_PREVIOUS must be distinct from SECRET_KEY.")
 
-            rzp_key_id = (self.RAZORPAY_KEY_ID or "").strip()
-            if not rzp_key_id.startswith("rzp_live_") or len(rzp_key_id) < 18 or _contains_placeholder(rzp_key_id):
-                raise ValueError(
-                    "CRITICAL CONFIGURATION ERROR: A valid Live RAZORPAY_KEY_ID (rzp_live_*) must be configured in production."
-                )
-
-            rzp_key_secret = (self.RAZORPAY_KEY_SECRET or "").strip()
-            if len(rzp_key_secret) < 16 or _contains_placeholder(rzp_key_secret):
-                raise ValueError(
-                    "CRITICAL CONFIGURATION ERROR: A valid RAZORPAY_KEY_SECRET must be configured in production."
-                )
-
-            rzp_webhook_secret = (self.RAZORPAY_WEBHOOK_SECRET or "").strip()
-            if len(rzp_webhook_secret) < 16 or _contains_placeholder(rzp_webhook_secret):
-                raise ValueError(
-                    "CRITICAL CONFIGURATION ERROR: A valid RAZORPAY_WEBHOOK_SECRET must be configured in production."
-                )
-
-            if hmac.compare_digest(rzp_key_secret.encode("utf-8"), rzp_webhook_secret.encode("utf-8")):
-                raise ValueError(
-                    "CRITICAL CONFIGURATION ERROR: RAZORPAY_WEBHOOK_SECRET must be distinct from RAZORPAY_KEY_SECRET in production."
-                )
-
-            rzp_prev_wh_secret = (self.RAZORPAY_WEBHOOK_SECRET_PREVIOUS or "").strip()
-            if rzp_prev_wh_secret:
-                if len(rzp_prev_wh_secret) < 16 or _contains_placeholder(rzp_prev_wh_secret):
+            if self.ENVIRONMENT == "production":
+                rzp_key_id = (self.RAZORPAY_KEY_ID or "").strip()
+                if not rzp_key_id.startswith("rzp_live_") or len(rzp_key_id) < 18 or _contains_placeholder(rzp_key_id):
                     raise ValueError(
-                        "CRITICAL CONFIGURATION ERROR: RAZORPAY_WEBHOOK_SECRET_PREVIOUS must be at least 16 characters when configured."
-                    )
-                if hmac.compare_digest(rzp_key_secret.encode("utf-8"), rzp_prev_wh_secret.encode("utf-8")):
-                    raise ValueError(
-                        "CRITICAL CONFIGURATION ERROR: RAZORPAY_WEBHOOK_SECRET_PREVIOUS must be distinct from RAZORPAY_KEY_SECRET."
+                        "CRITICAL CONFIGURATION ERROR: A valid Live RAZORPAY_KEY_ID (rzp_live_*) must be configured in production."
                     )
 
-            merchant_acct = (self.RAZORPAY_MERCHANT_ACCOUNT_ID or "").strip()
-            if not merchant_acct or not merchant_acct.startswith("acc_") or len(merchant_acct) < 14 or _contains_placeholder(merchant_acct):
-                raise ValueError(
-                    "CRITICAL CONFIGURATION ERROR: A valid RAZORPAY_MERCHANT_ACCOUNT_ID (acc_*) is required in production."
-                )
+                rzp_key_secret = (self.RAZORPAY_KEY_SECRET or "").strip()
+                if len(rzp_key_secret) < 16 or _contains_placeholder(rzp_key_secret):
+                    raise ValueError(
+                        "CRITICAL CONFIGURATION ERROR: A valid RAZORPAY_KEY_SECRET must be configured in production."
+                    )
+
+                rzp_webhook_secret = (self.RAZORPAY_WEBHOOK_SECRET or "").strip()
+                if len(rzp_webhook_secret) < 16 or _contains_placeholder(rzp_webhook_secret):
+                    raise ValueError(
+                        "CRITICAL CONFIGURATION ERROR: A valid RAZORPAY_WEBHOOK_SECRET must be configured in production."
+                    )
+
+                if hmac.compare_digest(rzp_key_secret.encode("utf-8"), rzp_webhook_secret.encode("utf-8")):
+                    raise ValueError(
+                        "CRITICAL CONFIGURATION ERROR: RAZORPAY_WEBHOOK_SECRET must be distinct from RAZORPAY_KEY_SECRET in production."
+                    )
+
+                rzp_prev_wh_secret = (self.RAZORPAY_WEBHOOK_SECRET_PREVIOUS or "").strip()
+                if rzp_prev_wh_secret:
+                    if len(rzp_prev_wh_secret) < 16 or _contains_placeholder(rzp_prev_wh_secret):
+                        raise ValueError(
+                            "CRITICAL CONFIGURATION ERROR: RAZORPAY_WEBHOOK_SECRET_PREVIOUS must be at least 16 characters when configured."
+                        )
+                    if hmac.compare_digest(rzp_key_secret.encode("utf-8"), rzp_prev_wh_secret.encode("utf-8")):
+                        raise ValueError(
+                            "CRITICAL CONFIGURATION ERROR: RAZORPAY_WEBHOOK_SECRET_PREVIOUS must be distinct from RAZORPAY_KEY_SECRET."
+                        )
+
+                merchant_acct = (self.RAZORPAY_MERCHANT_ACCOUNT_ID or "").strip()
+                if not merchant_acct or not merchant_acct.startswith("acc_") or len(merchant_acct) < 14 or _contains_placeholder(merchant_acct):
+                    raise ValueError(
+                        "CRITICAL CONFIGURATION ERROR: A valid RAZORPAY_MERCHANT_ACCOUNT_ID (acc_*) is required in production."
+                    )
+
+            else:
+            if self.ENVIRONMENT == "staging":
+                # QA may run without payments configured; if enabled, only Razorpay Test Mode is accepted.
+                qa_key_id = (self.RAZORPAY_KEY_ID or "").strip()
+                qa_key_secret = (self.RAZORPAY_KEY_SECRET or "").strip()
+                if qa_key_id.startswith("rzp_live_"):
+                    raise ValueError("STAGING CONFIGURATION ERROR: Razorpay Live credentials are forbidden in staging.")
+                if qa_key_id and (not qa_key_id.startswith("rzp_test_") or len(qa_key_id) < 18 or _contains_placeholder(qa_key_id)):
+                    raise ValueError("STAGING CONFIGURATION ERROR: RAZORPAY_KEY_ID must be a valid rzp_test_* key when configured.")
+                if bool(qa_key_id) != bool(qa_key_secret):
+                    raise ValueError("STAGING CONFIGURATION ERROR: Razorpay Test Key ID and Key Secret must be configured together.")
+                if qa_key_secret and (len(qa_key_secret) < 16 or _contains_placeholder(qa_key_secret)):
+                    raise ValueError("STAGING CONFIGURATION ERROR: Invalid Razorpay Test Key Secret.")
+                if self.PAYOUT_EXECUTION_MODE.strip().upper() != "MANUAL_TRANSFER":
+                    raise ValueError("STAGING CONFIGURATION ERROR: Payout execution must remain MANUAL_TRANSFER.")
         else:
             # Safe development defaults when .env is absent
             if not self.DATABASE_URL:
