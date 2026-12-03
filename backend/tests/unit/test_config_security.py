@@ -210,6 +210,7 @@ def test_staging_requires_explicit_cors_origins(monkeypatch):
         "https://*.onrender.com",
         "http://qa-admin.example.test",
         "https://qa-admin.example.test/admin",
+        "https://qa-admin.example.test/",
         "https://qa-admin.example.test?next=example",
     ],
 )
