@@ -275,12 +275,18 @@ app = FastAPI(
 # Response compression for payloads >= 1000 bytes
 app.add_middleware(GZipMiddleware, minimum_size=1000)
 
-# CORS Configuration — strict explicit origin allowlist in production
-_is_prod_env = settings.ENVIRONMENT == "production"
+# CORS Configuration — exact origins for managed environments.
+# Staging must never inherit broad hosted-domain regex allowances.
+_is_managed_env = settings.ENVIRONMENT in {"production", "staging"}
+_cors_origins = (
+    [origin.strip() for origin in (settings.CORS_ALLOWED_ORIGINS or "").split(",") if origin.strip()]
+    if settings.ENVIRONMENT == "staging"
+    else list(settings.BACKEND_CORS_ORIGINS)
+)
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=list(settings.BACKEND_CORS_ORIGINS),
-    allow_origin_regex=None if _is_prod_env else r"https?://(localhost|127\.0\.0\.1)(:\d+)?|https://.*(\.onrender\.com|\.github\.io)",
+    allow_origins=_cors_origins,
+    allow_origin_regex=None if _is_managed_env else r"https?://(localhost|127\.0\.0\.1)(:\d+)?|https://.*(\.onrender\.com|\.github\.io)",
     allow_credentials=True,
     allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
     allow_headers=["Authorization", "Content-Type", "Idempotency-Key", "X-Correlation-ID", "X-Request-ID"],
