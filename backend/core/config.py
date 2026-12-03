@@ -109,6 +109,9 @@ class Settings(BaseSettings):
     STORAGE_LOCAL_DIR: str = "./uploads/documents"
     STORAGE_MAX_FILE_SIZE_BYTES: int = 5 * 1024 * 1024  # 5 MB
 
+    # Staging CORS: comma-separated exact HTTPS origins; never use wildcard domains.
+    CORS_ALLOWED_ORIGINS: Optional[str] = None
+
     # CORS
     BACKEND_CORS_ORIGINS: List[str] = [
         "http://localhost:3000",
@@ -201,6 +204,28 @@ class Settings(BaseSettings):
                 redis_url = (self.REDIS_URL or "").strip()
                 if not redis_url.startswith(("rediss://", "redis://")) or _contains_placeholder(redis_url):
                     raise ValueError("STAGING CONFIGURATION ERROR: A dedicated QA Upstash REDIS_URL (rediss:// or redis://) is required.")
+
+                cors_origins = [
+                    origin.strip()
+                    for origin in (self.CORS_ALLOWED_ORIGINS or "").split(",")
+                    if origin.strip()
+                ]
+                if not cors_origins:
+                    raise ValueError("STAGING CONFIGURATION ERROR: CORS_ALLOWED_ORIGINS must contain exact QA HTTPS origins.")
+                from urllib.parse import urlsplit
+                for origin in cors_origins:
+                    parsed_origin = urlsplit(origin)
+                    if (
+                        parsed_origin.scheme != "https"
+                        or not parsed_origin.netloc
+                        or parsed_origin.path not in ("", "/")
+                        or parsed_origin.query
+                        or parsed_origin.fragment
+                        or "*" in origin
+                    ):
+                        raise ValueError(
+                            "STAGING CONFIGURATION ERROR: CORS_ALLOWED_ORIGINS entries must be exact HTTPS origins without paths, queries, fragments, or wildcards."
+                        )
 
             secret = (self.SECRET_KEY or "").strip()
             if len(secret) < 32 or secret.lower() in WEAK_SECRET_VALUES or _contains_placeholder(secret):
