@@ -111,7 +111,7 @@ def _set_valid_staging_environment(monkeypatch):
     monkeypatch.setenv("DATABASE_URL_SYNC", "postgresql+psycopg2://qa_user:qa_pass@qa-host:5432/qa_db")
     monkeypatch.setenv("SUPABASE_URL", "https://qa-project.supabase.co")
     monkeypatch.setenv("SUPABASE_SERVICE_ROLE_KEY", "qa-service-role-key-not-a-real-secret")
-    monkeypatch.setenv("REDIS_URL", "rediss://qa-redis.example:6379")
+    monkeypatch.setenv("REDIS_URL", "rediss://qa-redis.upstash.io:6379")
     monkeypatch.setenv("SECRET_KEY", "qa-staging-cryptographically-secure-secret-123456")
     monkeypatch.setenv("PAYOUT_DESTINATION_ENCRYPTION_KEY", "qa-staging-payout-encryption-key-123456789")
     monkeypatch.setenv("PAYOUT_EXECUTION_MODE", "MANUAL_TRANSFER")
@@ -135,13 +135,11 @@ def test_staging_requires_dedicated_supabase_credentials(monkeypatch):
         Settings(_env_file=None)
 
 
-def test_staging_requires_upstash_credentials(monkeypatch):
+def test_staging_requires_upstash_redis_url(monkeypatch):
     _set_valid_staging_environment(monkeypatch)
     monkeypatch.delenv("REDIS_URL", raising=False)
-    monkeypatch.delenv("UPSTASH_REDIS_REST_URL", raising=False)
-    monkeypatch.delenv("UPSTASH_REDIS_REST_TOKEN", raising=False)
 
-    with pytest.raises(ValueError, match="Dedicated QA Upstash Redis credentials"):
+    with pytest.raises(ValueError, match="dedicated QA Upstash REDIS_URL"):
         Settings(_env_file=None)
 
 
