@@ -270,20 +270,20 @@ class Settings(BaseSettings):
                     )
 
             else:
-            if self.ENVIRONMENT == "staging":
-                # QA may run without payments configured; if enabled, only Razorpay Test Mode is accepted.
-                qa_key_id = (self.RAZORPAY_KEY_ID or "").strip()
-                qa_key_secret = (self.RAZORPAY_KEY_SECRET or "").strip()
-                if qa_key_id.startswith("rzp_live_"):
-                    raise ValueError("STAGING CONFIGURATION ERROR: Razorpay Live credentials are forbidden in staging.")
-                if qa_key_id and (not qa_key_id.startswith("rzp_test_") or len(qa_key_id) < 18 or _contains_placeholder(qa_key_id)):
-                    raise ValueError("STAGING CONFIGURATION ERROR: RAZORPAY_KEY_ID must be a valid rzp_test_* key when configured.")
-                if bool(qa_key_id) != bool(qa_key_secret):
-                    raise ValueError("STAGING CONFIGURATION ERROR: Razorpay Test Key ID and Key Secret must be configured together.")
-                if qa_key_secret and (len(qa_key_secret) < 16 or _contains_placeholder(qa_key_secret)):
-                    raise ValueError("STAGING CONFIGURATION ERROR: Invalid Razorpay Test Key Secret.")
-                if self.PAYOUT_EXECUTION_MODE.strip().upper() != "MANUAL_TRANSFER":
-                    raise ValueError("STAGING CONFIGURATION ERROR: Payout execution must remain MANUAL_TRANSFER.")
+                if self.ENVIRONMENT == "staging":
+                    # QA may run without payments configured; if enabled, only Razorpay Test Mode is accepted.
+                    qa_key_id = (self.RAZORPAY_KEY_ID or "").strip()
+                    qa_key_secret = (self.RAZORPAY_KEY_SECRET or "").strip()
+                    if qa_key_id.startswith("rzp_live_"):
+                        raise ValueError("STAGING CONFIGURATION ERROR: Razorpay Live credentials are forbidden in staging.")
+                    if qa_key_id and (not qa_key_id.startswith("rzp_test_") or len(qa_key_id) < 18 or _contains_placeholder(qa_key_id)):
+                        raise ValueError("STAGING CONFIGURATION ERROR: RAZORPAY_KEY_ID must be a valid rzp_test_* key when configured.")
+                    if bool(qa_key_id) != bool(qa_key_secret):
+                        raise ValueError("STAGING CONFIGURATION ERROR: Razorpay Test Key ID and Key Secret must be configured together.")
+                    if qa_key_secret and (len(qa_key_secret) < 16 or _contains_placeholder(qa_key_secret)):
+                        raise ValueError("STAGING CONFIGURATION ERROR: Invalid Razorpay Test Key Secret.")
+                    if self.PAYOUT_EXECUTION_MODE.strip().upper() != "MANUAL_TRANSFER":
+                        raise ValueError("STAGING CONFIGURATION ERROR: Payout execution must remain MANUAL_TRANSFER.")
         else:
             # Safe development defaults when .env is absent
             if not self.DATABASE_URL:
