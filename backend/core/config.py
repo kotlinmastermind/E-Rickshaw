@@ -177,7 +177,7 @@ class Settings(BaseSettings):
             db_sync_url = (self.DATABASE_URL_SYNC or "").strip()
             if (
                 not db_url
-                or not db_url.startswith(("postgresql://", "postgresql+asyncpg://"))
+                or not db_url.startswith(("postgresql+asyncpg://",) if self.ENVIRONMENT == "staging" else ("postgresql://", "postgresql+asyncpg://"))
                 or _contains_placeholder(db_url)
             ):
                 raise ValueError(
@@ -199,10 +199,8 @@ class Settings(BaseSettings):
                 if not (self.SUPABASE_SERVICE_ROLE_KEY or "").strip() or _contains_placeholder(self.SUPABASE_SERVICE_ROLE_KEY):
                     raise ValueError("STAGING CONFIGURATION ERROR: A dedicated QA SUPABASE_SERVICE_ROLE_KEY is required.")
                 redis_url = (self.REDIS_URL or "").strip()
-                rest_url = (self.UPSTASH_REDIS_REST_URL or "").strip()
-                rest_token = (self.UPSTASH_REDIS_REST_TOKEN or "").strip()
-                if not redis_url and not (rest_url and rest_token):
-                    raise ValueError("STAGING CONFIGURATION ERROR: Dedicated QA Upstash Redis credentials are required.")
+                if not redis_url.startswith(("rediss://", "redis://")) or _contains_placeholder(redis_url):
+                    raise ValueError("STAGING CONFIGURATION ERROR: A dedicated QA Upstash REDIS_URL (rediss:// or redis://) is required.")
 
             secret = (self.SECRET_KEY or "").strip()
             if len(secret) < 32 or secret.lower() in WEAK_SECRET_VALUES or _contains_placeholder(secret):
