@@ -195,6 +195,20 @@ data class ActiveRideWrapperDto(
     @SerializedName("active_ride") val activeRide: ActiveRideDto?
 )
 
+data class DispatchSearchRequest(
+    @SerializedName("ride_id") val rideId: String,
+    @SerializedName("max_rings") val maxRings: Int = 3
+)
+
+data class DispatchSearchResponseDto(
+    @SerializedName("ride_id") val rideId: String? = null,
+    @SerializedName("assignment_id") val assignmentId: String? = null,
+    @SerializedName("driver_id") val driverId: String? = null,
+    @SerializedName("status") val status: String = "",
+    @SerializedName("message") val message: String? = null,
+    @SerializedName("expires_at") val expiresAt: String? = null
+)
+
 data class AssignedDriverNestedDto(
     @SerializedName("driver_id") val driverId: String? = null,
     @SerializedName("name") val name: String? = null,

@@ -1410,6 +1410,43 @@ object RiderRepository {
         }
     }
 
+    suspend fun triggerDispatchSearch(rideId: String, maxRings: Int = 3): Result<DispatchSearchResponseDto> {
+        return triggerDispatchSearchInternal(
+            rideId = rideId,
+            maxRings = maxRings,
+            onSyncRide = { fetchActiveRide() }
+        ) { req ->
+            NetworkClient.apiService.triggerDispatchSearch(req)
+        }
+    }
+
+    internal suspend fun triggerDispatchSearchInternal(
+        rideId: String,
+        maxRings: Int = 3,
+        onSyncRide: suspend () -> Result<ActiveRideDto?> = { Result.success(null) },
+        sender: suspend (DispatchSearchRequest) -> retrofit2.Response<DispatchSearchResponseDto>
+    ): Result<DispatchSearchResponseDto> {
+        if (rideId.isBlank()) {
+            return Result.failure(IllegalArgumentException("Ride ID is required for dispatch search."))
+        }
+        return try {
+            val res = sender(DispatchSearchRequest(rideId = rideId, maxRings = maxRings.coerceIn(1, 5)))
+            val body = res.body()
+            if (res.isSuccessful && body != null) {
+                onSyncRide()
+                Result.success(body)
+            } else {
+                val err = parseApiErrorMessage(res.errorBody()?.string(), "Dispatch search failed: HTTP ${res.code()}")
+                onSyncRide()
+                Result.failure(IllegalStateException(err))
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
     fun updateActiveRideStatus(rideId: String, status: String) {
         val normalizedStatus = status.trim().uppercase()
         if (normalizedStatus.isBlank()) return

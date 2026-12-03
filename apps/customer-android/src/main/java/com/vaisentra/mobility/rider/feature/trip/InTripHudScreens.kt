@@ -140,7 +140,7 @@ fun DispatchRadarScreen(onNavigate: (String) -> Unit) {
                         val rideId = activeRide?.id
                         if (!rideId.isNullOrBlank()) {
                             scope.launch(Dispatchers.IO) {
-                                RiderRepository.fetchActiveRide()
+                                RiderRepository.triggerDispatchSearch(rideId)
                             }
                         }
                     },
