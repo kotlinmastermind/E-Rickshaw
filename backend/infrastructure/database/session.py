@@ -65,10 +65,10 @@ async def init_db():
     """
     Initialize database schema. In development/test environments without full migration
     execution, Base.metadata.create_all creates any missing tables.
-    In production environments, DDL schema management is strictly managed by Alembic.
+    In production and staging environments, DDL schema management is strictly managed by Alembic.
     """
-    if getattr(settings, "ENVIRONMENT", "") == "production":
-        logger.info("Production mode detected: Skipping automatic DDL schema creation. Alembic manages production schemas.")
+    if getattr(settings, "ENVIRONMENT", "") in {"production", "staging"}:
+        logger.info("Managed environment detected: Skipping automatic DDL schema creation. Alembic manages the schema.")
         return
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)

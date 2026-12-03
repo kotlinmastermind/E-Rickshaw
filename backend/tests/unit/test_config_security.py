@@ -101,3 +101,122 @@ async def test_init_db_skips_ddl_in_production(monkeypatch):
     # In production, init_db must return early without touching database schema
     await init_db()
 
+
+
+def _set_valid_staging_environment(monkeypatch):
+    monkeypatch.setenv("TESTING", "0")
+    monkeypatch.setenv("ENVIRONMENT", "staging")
+    monkeypatch.setenv("DEBUG", "false")
+    monkeypatch.setenv("DATABASE_URL", "postgresql+asyncpg://qa_user:qa_pass@qa-host:5432/qa_db")
+    monkeypatch.setenv("DATABASE_URL_SYNC", "postgresql+psycopg2://qa_user:qa_pass@qa-host:5432/qa_db")
+    monkeypatch.setenv("SUPABASE_URL", "https://qa-project.supabase.co")
+    monkeypatch.setenv("SUPABASE_SERVICE_ROLE_KEY", "qa-service-role-key-not-a-real-secret")
+    monkeypatch.setenv("REDIS_URL", "rediss://qa-redis.upstash.io:6379")
+    monkeypatch.setenv("SECRET_KEY", "qa-staging-cryptographically-secure-secret-123456")
+    monkeypatch.setenv("PAYOUT_DESTINATION_ENCRYPTION_KEY", "qa-staging-payout-encryption-key-123456789")
+    monkeypatch.setenv("PAYOUT_EXECUTION_MODE", "MANUAL_TRANSFER")
+    monkeypatch.setenv("CORS_ALLOWED_ORIGINS", "https://qa-admin.example.test")
+    for key in ("RAZORPAY_KEY_ID", "RAZORPAY_KEY_SECRET", "RAZORPAY_WEBHOOK_SECRET", "RAZORPAY_MERCHANT_ACCOUNT_ID"):
+        monkeypatch.delenv(key, raising=False)
+
+
+def test_staging_requires_supabase_and_upstash(monkeypatch):
+    _set_valid_staging_environment(monkeypatch)
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+
+    with pytest.raises(ValueError, match="Valid PostgreSQL DATABASE_URL"):
+        Settings(_env_file=None)
+
+
+def test_staging_requires_dedicated_supabase_credentials(monkeypatch):
+    _set_valid_staging_environment(monkeypatch)
+    monkeypatch.delenv("SUPABASE_SERVICE_ROLE_KEY", raising=False)
+
+    with pytest.raises(ValueError, match="dedicated QA SUPABASE_SERVICE_ROLE_KEY"):
+        Settings(_env_file=None)
+
+
+def test_staging_requires_upstash_redis_url(monkeypatch):
+    _set_valid_staging_environment(monkeypatch)
+    # Explicitly override inherited CI/host values: Settings fields are initialized
+    # from os.getenv at import time, so deleting the variable can leave a stale default.
+    monkeypatch.setenv("REDIS_URL", "")
+
+    with pytest.raises(ValueError, match="dedicated QA Upstash REDIS_URL"):
+        Settings(_env_file=None)
+
+
+def test_staging_rejects_razorpay_live_credentials(monkeypatch):
+    _set_valid_staging_environment(monkeypatch)
+    monkeypatch.setenv("RAZORPAY_KEY_ID", "rzp_live_12345678901234")
+    monkeypatch.setenv("RAZORPAY_KEY_SECRET", "qa-test-secret-123456789")
+
+    with pytest.raises(ValueError, match="Razorpay Live credentials are forbidden"):
+        Settings(_env_file=None)
+
+
+def test_staging_accepts_isolated_postgres_and_redis_without_payment_credentials(monkeypatch):
+    _set_valid_staging_environment(monkeypatch)
+
+    cfg = Settings(_env_file=None)
+
+    assert cfg.ENVIRONMENT == "staging"
+    assert cfg.DATABASE_URL.startswith("postgresql+asyncpg://")
+    assert cfg.REDIS_URL.startswith("rediss://")
+    assert cfg.RAZORPAY_KEY_ID is None
+
+
+@pytest.mark.asyncio
+async def test_init_db_skips_ddl_in_staging(monkeypatch):
+    from backend.infrastructure.database.session import init_db
+    import backend.infrastructure.database.session as sess_module
+
+    monkeypatch.setattr(sess_module.settings, "ENVIRONMENT", "staging")
+    await init_db()
+
+
+@pytest.mark.asyncio
+async def test_staging_startup_aborts_when_database_is_unavailable(monkeypatch):
+    import backend.main as main_module
+    import asyncio
+
+    monkeypatch.setattr(main_module.settings, "ENVIRONMENT", "staging")
+
+    async def fail_database_initialization():
+        raise ConnectionError("synthetic QA database connection failure")
+
+    async def no_wait(_delay):
+        return None
+
+    monkeypatch.setattr(main_module, "init_db", fail_database_initialization)
+    monkeypatch.setattr(asyncio, "sleep", no_wait)
+
+    with pytest.raises(ConnectionError, match="synthetic QA database connection failure"):
+        await main_module._seed_baseline_data()
+
+
+
+def test_staging_requires_explicit_cors_origins(monkeypatch):
+    _set_valid_staging_environment(monkeypatch)
+    monkeypatch.setenv("CORS_ALLOWED_ORIGINS", "")
+
+    with pytest.raises(ValueError, match="CORS_ALLOWED_ORIGINS must contain exact QA HTTPS origins"):
+        Settings(_env_file=None)
+
+
+@pytest.mark.parametrize(
+    "origin",
+    [
+        "https://*.onrender.com",
+        "http://qa-admin.example.test",
+        "https://qa-admin.example.test/admin",
+        "https://qa-admin.example.test/",
+        "https://qa-admin.example.test?next=example",
+    ],
+)
+def test_staging_rejects_non_exact_cors_origins(monkeypatch, origin):
+    _set_valid_staging_environment(monkeypatch)
+    monkeypatch.setenv("CORS_ALLOWED_ORIGINS", origin)
+
+    with pytest.raises(ValueError, match="CORS_ALLOWED_ORIGINS entries must be exact HTTPS origins"):
+        Settings(_env_file=None)
