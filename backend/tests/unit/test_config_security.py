@@ -137,7 +137,9 @@ def test_staging_requires_dedicated_supabase_credentials(monkeypatch):
 
 def test_staging_requires_upstash_redis_url(monkeypatch):
     _set_valid_staging_environment(monkeypatch)
-    monkeypatch.delenv("REDIS_URL", raising=False)
+    # Explicitly override inherited CI/host values: Settings fields are initialized
+    # from os.getenv at import time, so deleting the variable can leave a stale default.
+    monkeypatch.setenv("REDIS_URL", "")
 
     with pytest.raises(ValueError, match="dedicated QA Upstash REDIS_URL"):
         Settings(_env_file=None)
