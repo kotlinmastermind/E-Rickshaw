@@ -115,7 +115,7 @@ android {
             dimension = "env"
             applicationIdSuffix = ".staging"
             versionNameSuffix = "-staging"
-            buildConfigField("String", "API_BASE_URL", "\"https://e-rickshaw-qa-api.onrender.com/\"")
+            buildConfigField("String", "API_BASE_URL", "\"https://e-rickshaw-qa-api-5gdv.onrender.com/\"")
         }
         create("prod") {
             dimension = "env"
