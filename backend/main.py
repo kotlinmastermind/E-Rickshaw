@@ -209,8 +209,12 @@ async def _seed_baseline_data():
             if attempt < max_retries:
                 await asyncio.sleep(1.5 * attempt)
             else:
-                if settings.ENVIRONMENT == "production":
-                    logger.critical("Database unavailable during production startup; aborting boot safely.", exc_info=True)
+                if settings.ENVIRONMENT in {"production", "staging"}:
+                    logger.critical(
+                        "Database unavailable during %s startup; aborting boot safely.",
+                        settings.ENVIRONMENT,
+                        exc_info=True,
+                    )
                     raise
                 logger.error("Database connection unavailable during startup lifespan. Application starting in degraded mode.", exc_info=True)
                 return False
