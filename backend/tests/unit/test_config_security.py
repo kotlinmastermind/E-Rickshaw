@@ -182,7 +182,7 @@ async def test_staging_startup_aborts_when_database_is_unavailable(monkeypatch):
     monkeypatch.setattr(main_module.settings, "ENVIRONMENT", "staging")
 
     async def fail_database_initialization():
-        raise RuntimeError("synthetic QA database connection failure")
+        raise ConnectionError("synthetic QA database connection failure")
 
     async def no_wait(_delay):
         return None
@@ -190,5 +190,5 @@ async def test_staging_startup_aborts_when_database_is_unavailable(monkeypatch):
     monkeypatch.setattr(main_module, "init_db", fail_database_initialization)
     monkeypatch.setattr(asyncio, "sleep", no_wait)
 
-    with pytest.raises(RuntimeError, match="synthetic QA database connection failure"):
+    with pytest.raises(ConnectionError, match="synthetic QA database connection failure"):
         await main_module._seed_baseline_data()
