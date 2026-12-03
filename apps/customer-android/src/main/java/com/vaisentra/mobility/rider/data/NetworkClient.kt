@@ -507,6 +507,96 @@ object NetworkClient {
         level = HttpLoggingInterceptor.Level.NONE
     }
 
+    internal fun isStagingFlavor(
+        flavor: String = com.vaisentra.mobility.rider.BuildConfig.FLAVOR
+    ): Boolean = flavor.equals("staging", ignoreCase = true)
+
+    private val COORD_PAIR_SEGMENT = Regex("""^-?\d+(?:\.\d+)?,-?\d+(?:\.\d+)?(?:\.\w+)?$""")
+    private val PHONE_SEGMENT = Regex("""^\+?\d{8,15}$""")
+
+    internal fun sanitizePathForDiagnostics(encodedPath: String): String {
+        if (encodedPath.isBlank() || encodedPath == "/") return "/"
+        if (encodedPath.startsWith("/geocoding/", ignoreCase = true)) {
+            return "/geocoding/<redacted>"
+        }
+        val sanitized = encodedPath.split('/').joinToString("/") { segment ->
+            when {
+                segment.isEmpty() -> ""
+                segment.startsWith("eyJ") && segment.length >= 20 -> "<redacted>"
+                segment.contains('@') -> "<redacted>"
+                COORD_PAIR_SEGMENT.matches(segment) -> "<redacted>"
+                PHONE_SEGMENT.matches(segment) -> "<redacted>"
+                else -> segment
+            }
+        }
+        return if (sanitized.startsWith("/")) sanitized else "/$sanitized"
+    }
+
+    internal fun formatDiagnosticSuccess(
+        method: String,
+        host: String,
+        encodedPath: String,
+        statusCode: Int,
+        durationMs: Long
+    ): String = "HTTP $method $host${sanitizePathForDiagnostics(encodedPath)} -> $statusCode (${durationMs}ms)"
+
+    internal fun formatDiagnosticFailure(
+        method: String,
+        host: String,
+        encodedPath: String,
+        exceptionClass: String,
+        durationMs: Long
+    ): String = "HTTP $method $host${sanitizePathForDiagnostics(encodedPath)} -> FAILED $exceptionClass (${durationMs}ms)"
+
+    /**
+     * Staging-only diagnostic interceptor that logs HTTP method, sanitized host/path
+     * (no query string), status code, duration, and exception class without headers or bodies.
+     */
+    internal fun createStagingDiagnosticInterceptor(
+        flavor: String = com.vaisentra.mobility.rider.BuildConfig.FLAVOR,
+        logInfo: (String) -> Unit = { msg ->
+            try {
+                Log.i(TAG, msg)
+            } catch (_: Throwable) {
+            }
+        },
+        logWarn: (String) -> Unit = { msg ->
+            try {
+                Log.w(TAG, msg)
+            } catch (_: Throwable) {
+            }
+        }
+    ): Interceptor? {
+        if (!isStagingFlavor(flavor)) return null
+        return Interceptor { chain ->
+            val request = chain.request()
+            val method = request.method
+            val host = request.url.host
+            val path = request.url.encodedPath
+            val startNs = System.nanoTime()
+            try {
+                val response = chain.proceed(request)
+                val durationMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startNs)
+                logInfo(formatDiagnosticSuccess(method, host, path, response.code, durationMs))
+                response
+            } catch (e: Exception) {
+                val durationMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startNs)
+                val excName = e::class.java.simpleName.ifBlank { e::class.java.name }
+                logWarn(formatDiagnosticFailure(method, host, path, excName, durationMs))
+                throw e
+            }
+        }
+    }
+
+    internal val stagingDiagnosticInterceptor: Interceptor? by lazy {
+        createStagingDiagnosticInterceptor()
+    }
+
+    private fun OkHttpClient.Builder.applyStagingDiagnostics(): OkHttpClient.Builder {
+        stagingDiagnosticInterceptor?.let { addInterceptor(it) }
+        return this
+    }
+
     private val baseOkHttpClient: OkHttpClient by lazy {
         val builder = OkHttpClient.Builder()
             .connectionPool(ConnectionPool(5, 5, TimeUnit.MINUTES))
@@ -520,12 +610,13 @@ object NetworkClient {
         builder.build()
     }
 
-    private val refreshOkHttpClient: OkHttpClient by lazy {
+    internal val refreshOkHttpClient: OkHttpClient by lazy {
         baseOkHttpClient.newBuilder()
             .cache(null)
             .connectTimeout(30, TimeUnit.SECONDS)
             .readTimeout(30, TimeUnit.SECONDS)
             .retryOnConnectionFailure(false)
+            .applyStagingDiagnostics()
             .build()
     }
 
@@ -547,14 +638,16 @@ object NetworkClient {
             .connectTimeout(connectTimeoutSeconds, TimeUnit.SECONDS)
             .readTimeout(readTimeoutSeconds, TimeUnit.SECONDS)
             .retryOnConnectionFailure(retryOnConnectionFailure)
+            .applyStagingDiagnostics()
             .build()
     }
 
-    private val okHttpClient: OkHttpClient by lazy {
+    internal val okHttpClient: OkHttpClient by lazy {
         baseOkHttpClient.newBuilder()
             .retryOnConnectionFailure(true)
             .addInterceptor(authInterceptor)
             .addInterceptor(auth401Interceptor)
+            .applyStagingDiagnostics()
             .addInterceptor(loggingInterceptor)
             .build()
     }
