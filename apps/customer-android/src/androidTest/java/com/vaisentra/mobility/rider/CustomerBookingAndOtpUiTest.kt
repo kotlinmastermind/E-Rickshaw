@@ -25,14 +25,17 @@ import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import com.vaisentra.mobility.rider.components.MapboxLiveView
 import com.vaisentra.mobility.rider.data.MapboxErrorKind
 import com.vaisentra.mobility.rider.data.MapboxTokenAndErrorEvaluator
 import com.vaisentra.mobility.rider.data.NetworkClient
 import com.vaisentra.mobility.rider.data.PickupSource
 import com.vaisentra.mobility.rider.data.RiderRepository
 import com.vaisentra.mobility.rider.feature.booking.DestinationSearchScreen
+import com.vaisentra.mobility.rider.feature.booking.MapHomeScreen
 import com.vaisentra.mobility.rider.feature.booking.PickupSelectionScreen
 import com.vaisentra.mobility.rider.feature.booking.VehicleFareMatrixScreen
+import kotlinx.coroutines.runBlocking
 import com.vaisentra.mobility.rider.feature.account.AccountSettingsHubScreen
 import com.vaisentra.mobility.rider.feature.onboarding.OtpVerifyScreen
 import com.vaisentra.mobility.rider.feature.onboarding.PhoneAuthScreen
@@ -359,5 +362,53 @@ class CustomerBookingAndOtpUiTest {
         assertEquals(403, state.tileHttpCode)
         assertEquals(MapboxErrorKind.FORBIDDEN_403, state.classification?.kind)
         assertEquals(403, state.classification?.httpStatusCode)
+    }
+
+    @Test
+    fun customerMapHome_rendersLiveMapboxVectorTilesWithHttp200AndLocksManualPickup() {
+        NetworkClient.mapboxPublicToken = originalMapboxToken
+        assertTrue(
+            "BuildConfig MAPBOX_PUBLIC_TOKEN must be a valid public pk. token",
+            MapboxTokenAndErrorEvaluator.isValidPublicToken(originalMapboxToken)
+        )
+        val liveCheck = runBlocking {
+            RiderRepository.verifyMapboxAccess(styleUri = "mapbox://styles/mapbox/dark-v11", forceRefresh = false)
+        }
+        assertTrue("Expected style=200 & vector tile=200, got: $liveCheck", liveCheck.isReady)
+        assertEquals(200, liveCheck.styleHttpCode)
+        assertEquals(200, liveCheck.tileHttpCode)
+
+        // Start from CURRENT_LOCATION GPS pickup, then switch to manual MAP_PIN and confirm GPS tick does not overwrite it
+        RiderRepository.updatePickupLocation(25.6093, 85.1376, "Patna Junction GPS", PickupSource.CURRENT_LOCATION)
+        assertEquals(PickupSource.CURRENT_LOCATION, RiderRepository.bookingDraft.value.pickupSource)
+
+        val beforeRenderCount = RiderRepository.mapboxTilesRenderedCount.value
+        composeRule.setContent {
+            RiderGoTheme {
+                Box(modifier = Modifier.fillMaxSize()) {
+                    MapHomeScreen(onNavigate = {})
+                }
+            }
+        }
+
+        composeRule.waitUntil(35000) {
+            RiderRepository.mapboxTilesRenderedCount.value > beforeRenderCount
+        }
+        assertTrue(
+            "Retry Map / HTTP 403 overlay must not be shown when vector tiles load cleanly",
+            composeRule.onAllNodesWithText("Retry Map").fetchSemanticsNodes().isEmpty()
+        )
+        composeRule.onAllNodesWithText("Choose on Map").onFirst().assertIsDisplayed()
+        composeRule.onAllNodesWithText("Search Pickup").onFirst().assertIsDisplayed()
+
+        // Confirm manual pickup lock stays intact when subsequent background GPS sync fires
+        RiderRepository.updatePickupLocation(25.5615, 85.0441, "AIIMS Patna Gate 2", PickupSource.MAP_PIN)
+        runBlocking {
+            RiderRepository.syncLiveLocationAndVehicles(25.6200, 85.1500, forceUseAsPickup = false)
+        }
+        assertEquals(PickupSource.MAP_PIN, RiderRepository.bookingDraft.value.pickupSource)
+        assertEquals("AIIMS Patna Gate 2", RiderRepository.bookingDraft.value.pickupAddress)
+        assertEquals(25.5615, RiderRepository.bookingDraft.value.pickupLat, 0.0001)
+        assertEquals(85.0441, RiderRepository.bookingDraft.value.pickupLng, 0.0001)
     }
 }

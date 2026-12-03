@@ -4,6 +4,7 @@ import android.content.res.Configuration
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.width
 import androidx.compose.ui.Modifier
@@ -22,8 +23,12 @@ import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import com.vaisentra.mobility.driver.BuildConfig
+import com.vaisentra.mobility.driver.components.DriverMapboxLiveView
+import com.vaisentra.mobility.driver.data.DriverMapboxTokenAndErrorEvaluator
 import com.vaisentra.mobility.driver.data.DriverNetworkClient
 import com.vaisentra.mobility.driver.data.DriverRepository
+import kotlinx.coroutines.runBlocking
 import com.vaisentra.mobility.driver.feature.auth.DriverGoLoginScreen
 import com.vaisentra.mobility.driver.feature.auth.PilotLoginScreen
 import com.vaisentra.mobility.driver.feature.auth.PilotProfileScreen
@@ -217,5 +222,42 @@ class DriverUiAndOtpFlowTest {
         assertTrue(valueBounds.right <= 321.dp)
     }
 
+    @Test
+    fun driverMapboxLiveView_rendersStyleAndVectorTilesWithHttp200OnDevice() {
+        val token = BuildConfig.MAPBOX_PUBLIC_TOKEN.trim()
+        assertFalse(DriverMapboxTokenAndErrorEvaluator.isSecretToken(token))
+        assertTrue(DriverMapboxTokenAndErrorEvaluator.isValidPublicToken(token))
+
+        val liveCheck = runBlocking {
+            DriverRepository.verifyMapboxAccess(styleUri = "mapbox://styles/mapbox/dark-v11", forceRefresh = false)
+        }
+        assertTrue("Driver style & vector tile check must succeed (200), got: $liveCheck", liveCheck.isReady)
+        assertEquals(200, liveCheck.styleHttpCode)
+        assertEquals(200, liveCheck.tileHttpCode)
+
+        val beforeRenderCount = DriverRepository.mapboxTilesRenderedCount.value
+        composeRule.setContent {
+            DriverGoTheme {
+                Box(modifier = Modifier.fillMaxSize()) {
+                    DriverMapboxLiveView(
+                        driverLat = 25.6093,
+                        driverLng = 85.1376,
+                        targetLat = 25.5615,
+                        targetLng = 85.0441,
+                        targetLabel = "AIIMS Patna",
+                        isNavigating = false
+                    )
+                }
+            }
+        }
+
+        composeRule.waitUntil(35000) {
+            DriverRepository.mapboxTilesRenderedCount.value > beforeRenderCount
+        }
+        assertTrue(
+            "Driver Retry Map error overlay must not be displayed after live MapLoaded event",
+            composeRule.onAllNodesWithText("Retry Map").fetchSemanticsNodes().isEmpty()
+        )
+    }
 
 }

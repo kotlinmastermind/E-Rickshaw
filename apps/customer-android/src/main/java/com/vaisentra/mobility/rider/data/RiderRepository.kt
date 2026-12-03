@@ -67,6 +67,13 @@ object RiderRepository {
     private val _mapboxAccessState = MutableStateFlow<MapboxAccessCheckResult?>(null)
     val mapboxAccessState: StateFlow<MapboxAccessCheckResult?> = _mapboxAccessState.asStateFlow()
 
+    private val _mapboxTilesRenderedCount = MutableStateFlow(0)
+    val mapboxTilesRenderedCount: StateFlow<Int> = _mapboxTilesRenderedCount.asStateFlow()
+
+    internal fun recordMapboxTilesRendered() {
+        _mapboxTilesRenderedCount.value = _mapboxTilesRenderedCount.value + 1
+    }
+
     private val _liveDeviceLocation = MutableStateFlow<RiderLocationSample?>(null)
     val liveDeviceLocation: StateFlow<RiderLocationSample?> = _liveDeviceLocation.asStateFlow()
 

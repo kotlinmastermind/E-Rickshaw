@@ -146,6 +146,13 @@ object DriverRepository {
     private val _mapboxAccessState = MutableStateFlow<DriverMapboxAccessCheckResult?>(null)
     val mapboxAccessState: StateFlow<DriverMapboxAccessCheckResult?> = _mapboxAccessState.asStateFlow()
 
+    private val _mapboxTilesRenderedCount = MutableStateFlow(0)
+    val mapboxTilesRenderedCount: StateFlow<Int> = _mapboxTilesRenderedCount.asStateFlow()
+
+    internal fun recordMapboxTilesRendered() {
+        _mapboxTilesRenderedCount.value = _mapboxTilesRenderedCount.value + 1
+    }
+
     internal var elapsedRealtimeProvider: () -> Long = { SystemClock.elapsedRealtime() }
     private val otpCooldownDeadlinesMs = ConcurrentHashMap<String, Long>()
     private val otpIdempotencyKeys = ConcurrentHashMap<String, String>()

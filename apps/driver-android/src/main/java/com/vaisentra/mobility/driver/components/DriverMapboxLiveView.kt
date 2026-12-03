@@ -126,7 +126,6 @@ fun DriverMapboxLiveView(
         return
     }
 
-    val scope = rememberCoroutineScope()
     var selectedStyleUri by remember { mutableStateOf(Style.DARK) }
     val repoMapToken by DriverRepository.mapboxAccessToken.collectAsState()
     var resolvedToken by remember {
@@ -377,6 +376,7 @@ fun DriverMapboxLiveView(
                     launch {
                         mapView.mapboxMap.mapLoadedEvents.collect {
                             mapLoadError = null
+                            DriverRepository.recordMapboxTilesRendered()
                         }
                     }
                 }

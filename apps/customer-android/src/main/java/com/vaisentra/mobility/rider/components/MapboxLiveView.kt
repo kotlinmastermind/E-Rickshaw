@@ -114,6 +114,7 @@ private fun rememberMapboxSessionState(selectedStyleUri: String): MapboxSessionC
             onTilesLoaded = {
                 tilesLoaded = true
                 mapLoadError = null
+                RiderRepository.recordMapboxTilesRendered()
             },
             retry = {
                 mapLoadError = null
