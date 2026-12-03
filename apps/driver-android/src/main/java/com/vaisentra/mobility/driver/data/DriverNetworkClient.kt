@@ -45,8 +45,22 @@ object DriverNetworkClient {
     private const val GCM_IV_LENGTH = 12
     private const val GCM_TAG_BITS = 128
 
+    const val CLOUD_RENDER_URL = "https://e-rickshaw-z32z.onrender.com/"
     val DEFAULT_RENDER_URL: String = BuildConfig.API_BASE_URL
     const val LOCAL_EMULATOR_URL = "http://10.0.2.2:8000/"
+
+    internal fun normalizeBaseUrl(rawUrl: String): String {
+        val trimmed = rawUrl.trim()
+        return if (trimmed.endsWith("/")) trimmed else "$trimmed/"
+    }
+
+    internal fun resolveStartupBaseUrl(configuredUrl: String): String {
+        return normalizeBaseUrl(configuredUrl)
+    }
+
+    internal fun canSwitchServer(isDebug: Boolean, flavor: String): Boolean {
+        return isDebug && flavor.equals("dev", ignoreCase = true)
+    }
 
     private val initialized = AtomicBoolean(false)
     @Volatile
@@ -74,12 +88,10 @@ object DriverNetworkClient {
         }
         val candidateToken = resourceToken.ifEmpty { buildToken }
         mapboxPublicToken = DriverMapboxTokenAndErrorEvaluator.sanitizePublicToken(candidateToken)
-        if (BuildConfig.DEBUG) {
-            val savedBaseUrl = sharedPrefs?.getString(KEY_CUSTOM_BASE_URL, null)
-            if (!savedBaseUrl.isNullOrBlank()) {
-                baseUrl = savedBaseUrl
-            }
-        }
+        // Clear any legacy persisted custom base URL so physical-device Dev builds
+        // never silently revert to an emulator URL across launches or upgrades.
+        sharedPrefs?.edit { remove(KEY_CUSTOM_BASE_URL) }
+        baseUrl = resolveStartupBaseUrl(BuildConfig.API_BASE_URL)
         authToken = readProtectedPref(KEY_TOKEN)
         refreshToken = readProtectedPref(KEY_REFRESH_TOKEN)
         pendingOtpPhone = readProtectedPref(KEY_PENDING_OTP_PHONE) ?: pendingOtpPhone
@@ -102,14 +114,11 @@ object DriverNetworkClient {
     }
 
     @Volatile
-    var baseUrl: String = BuildConfig.API_BASE_URL
+    var baseUrl: String = normalizeBaseUrl(BuildConfig.API_BASE_URL)
         set(value) {
-            val normalized = if (value.endsWith("/")) value else "$value/"
+            val normalized = normalizeBaseUrl(value)
             if (field != normalized) {
                 field = normalized
-                if (BuildConfig.DEBUG) {
-                    sharedPrefs?.edit { putString(KEY_CUSTOM_BASE_URL, normalized) }
-                }
                 synchronized(this) {
                     cachedBaseUrl = null
                     cachedApiService = null
@@ -117,13 +126,19 @@ object DriverNetworkClient {
             }
         }
 
-    fun switchServer(url: String) {
-        if (!BuildConfig.DEBUG) {
-            Log.w(TAG, "Ignoring switchServer in non-debug build.")
-            return
+    fun switchServer(url: String): Boolean {
+        if (!canSwitchServer(BuildConfig.DEBUG, BuildConfig.FLAVOR)) {
+            try { Log.w(TAG, "Ignoring switchServer outside devDebug build.") } catch (_: Throwable) {}
+            return false
         }
-        baseUrl = url
-        Log.i(TAG, "Switched backend server to: $baseUrl")
+        val clean = url.trim()
+        if (!clean.startsWith("https://") && !clean.startsWith("http://")) {
+            try { Log.w(TAG, "Ignoring invalid server URL scheme: $clean") } catch (_: Throwable) {}
+            return false
+        }
+        baseUrl = clean
+        try { Log.i(TAG, "Switched backend server for current session to: $baseUrl") } catch (_: Throwable) {}
+        return true
     }
 
     @Volatile

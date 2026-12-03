@@ -1117,7 +1117,7 @@ fun DriverPreferencesScreen(onNavigate: (String) -> Unit) {
                 )
             }
 
-            if (BuildConfig.DEBUG) {
+            if (DriverNetworkClient.canSwitchServer(BuildConfig.DEBUG, BuildConfig.FLAVOR)) {
                 Spacer(modifier = Modifier.height(14.dp))
 
                 Row(
@@ -1126,9 +1126,10 @@ fun DriverPreferencesScreen(onNavigate: (String) -> Unit) {
                 ) {
                     Button(
                         onClick = {
-                            DriverNetworkClient.switchServer(DriverNetworkClient.DEFAULT_RENDER_URL)
-                            currentServerUrl = DriverNetworkClient.baseUrl
-                            DriverDialogController.showToast("Switched to Render Backend")
+                            if (DriverNetworkClient.switchServer(DriverNetworkClient.CLOUD_RENDER_URL)) {
+                                currentServerUrl = DriverNetworkClient.baseUrl
+                                DriverDialogController.showToast("Switched to Cloud (Render)")
+                            }
                         },
                         modifier = Modifier.weight(1f),
                         colors = ButtonDefaults.buttonColors(
@@ -1145,9 +1146,10 @@ fun DriverPreferencesScreen(onNavigate: (String) -> Unit) {
 
                     Button(
                         onClick = {
-                            DriverNetworkClient.switchServer(DriverNetworkClient.LOCAL_EMULATOR_URL)
-                            currentServerUrl = DriverNetworkClient.baseUrl
-                            DriverDialogController.showToast("Switched to Local (10.0.2.2:8000)")
+                            if (DriverNetworkClient.switchServer(DriverNetworkClient.LOCAL_EMULATOR_URL)) {
+                                currentServerUrl = DriverNetworkClient.baseUrl
+                                DriverDialogController.showToast("Switched to Emulator (10.0.2.2:8000)")
+                            }
                         },
                         modifier = Modifier.weight(1f),
                         colors = ButtonDefaults.buttonColors(
@@ -1156,7 +1158,7 @@ fun DriverPreferencesScreen(onNavigate: (String) -> Unit) {
                         shape = RoundedCornerShape(8.dp)
                     ) {
                         Text(
-                            text = "Localhost",
+                            text = "Emulator (10.0.2.2)",
                             fontSize = 11.sp,
                             color = if (currentServerUrl.contains("10.0.2.2")) Color.Black else PilotTextWhite
                         )

@@ -33,6 +33,21 @@ val escapedMapboxPublicToken: String = mapboxPublicToken
     .replace("\\", "\\\\")
     .replace("\"", "\\\"")
 
+fun resolveDevApiBaseUrl(): String {
+    val defaultUrl = "https://e-rickshaw-z32z.onrender.com/"
+    val gradlePropUrl = providers.gradleProperty("DEV_API_BASE_URL").orNull?.trim()?.takeIf { it.isNotEmpty() }
+    val envUrl = System.getenv("DEV_API_BASE_URL")?.trim()?.takeIf { it.isNotEmpty() }
+    val localPropUrl = localProps.getProperty("DEV_API_BASE_URL")?.trim()?.takeIf { it.isNotEmpty() }
+    val raw = gradlePropUrl ?: envUrl ?: localPropUrl ?: defaultUrl
+    if (!raw.startsWith("https://") && !raw.startsWith("http://")) {
+        throw GradleException("CONFIGURATION ERROR: DEV_API_BASE_URL must start with http:// or https:// (got '$raw').")
+    }
+    return if (raw.endsWith("/")) raw else "$raw/"
+}
+val escapedDevApiBaseUrl: String = resolveDevApiBaseUrl()
+    .replace("\\", "\\\\")
+    .replace("\"", "\\\"")
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.android)
@@ -93,7 +108,7 @@ android {
             dimension = "env"
             applicationIdSuffix = ".dev"
             versionNameSuffix = "-dev"
-            buildConfigField("String", "API_BASE_URL", "\"http://10.0.2.2:8000/\"")
+            buildConfigField("String", "API_BASE_URL", "\"$escapedDevApiBaseUrl\"")
         }
         create("staging") {
             dimension = "env"
