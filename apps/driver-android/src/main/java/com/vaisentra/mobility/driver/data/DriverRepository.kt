@@ -1284,20 +1284,34 @@ object DriverRepository {
         }
     }
 
+    internal fun resolveOffersPollState(
+        currentOffer: DispatchOfferDto?,
+        isSuccess: Boolean,
+        body: List<DispatchOfferDto>?
+    ): DispatchOfferDto? {
+        // Preserve in-flight WebSocket offers if HTTP polling hits a transient error or empty response body.
+        return if (isSuccess && body != null) body.firstOrNull() else currentOffer
+    }
+
+    internal fun shouldClearOfferOnAcceptFailure(httpCode: Int): Boolean {
+        return httpCode == 404 || httpCode == 409 || httpCode == 410
+    }
+
     suspend fun fetchActiveOffers(): Result<List<DispatchOfferDto>> {
         return try {
             val res = DriverNetworkClient.apiService.getActiveOffers()
             val body = res.body()
             if (res.isSuccessful && body != null) {
-                val firstOffer = body.firstOrNull()
-                _activeOffer.value = firstOffer
+                _activeOffer.value = resolveOffersPollState(_activeOffer.value, true, body)
                 Result.success(body)
             } else {
-                _activeOffer.value = null
+                if (res.code() == 401 || res.code() == 403) {
+                    _activeOffer.value = null
+                }
                 Result.failure(IllegalStateException("getActiveOffers failed: HTTP ${res.code()}"))
             }
         } catch (e: Exception) {
-            _activeOffer.value = null
+            // Preserve live WebSocket offer across transient network/serialization errors.
             Result.failure(e)
         }
     }
@@ -1370,6 +1384,13 @@ object DriverRepository {
                     withContext(Dispatchers.Main) { onComplete(true) }
                 } else {
                     Log.w(TAG, "acceptRide failed with HTTP ${res.code()}: ${res.errorBody()?.string()}")
+                    if (shouldClearOfferOnAcceptFailure(res.code())) {
+                        if (_activeOffer.value?.rideId == rideId) {
+                            _activeOffer.value = null
+                        }
+                        fetchActiveOffers()
+                        fetchActiveRide()
+                    }
                     withContext(Dispatchers.Main) { onComplete(false) }
                 }
             } catch (e: Exception) {

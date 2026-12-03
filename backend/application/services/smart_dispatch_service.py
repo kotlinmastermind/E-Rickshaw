@@ -7,10 +7,10 @@ import asyncio
 import json
 import logging
 from datetime import datetime, timezone, timedelta
-from typing import Optional, Dict, Any
+from typing import Optional, Dict, Any, Set
 
 from fastapi import HTTPException, status
-from sqlalchemy import select, or_
+from sqlalchemy import select, or_, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.domain.models import (
@@ -31,6 +31,27 @@ logger = logging.getLogger("backend.dispatch.smart_engine")
 DEFAULT_OFFER_TIMEOUT_SECONDS: int = 20
 SAFETY_WATCHDOG_OFFSET_SECONDS: int = 2
 COOLDOWN_TTL_SECONDS: int = 60
+
+_ACTIVE_WATCHDOG_TASKS: Set[asyncio.Task] = set()
+
+
+def _on_tracked_task_done(task: asyncio.Task) -> None:
+    _ACTIVE_WATCHDOG_TASKS.discard(task)
+    if task.cancelled():
+        return
+    exc = task.exception()
+    if exc is not None:
+        logger.error("Unhandled exception in dispatch task %s: %s", task.get_name(), exc, exc_info=exc)
+
+
+def _track_dispatch_task(coro, name: str) -> Optional[asyncio.Task]:
+    try:
+        task = asyncio.create_task(coro, name=name)
+    except RuntimeError:
+        return None
+    _ACTIVE_WATCHDOG_TASKS.add(task)
+    task.add_done_callback(_on_tracked_task_done)
+    return task
 
 
 def utc_now() -> datetime:
@@ -259,6 +280,7 @@ class SmartDispatchService:
                     if candidate.user_id:
                         pipe.set(f"driver:active_offer:{candidate.user_id}", ride.id, ex=safety_ttl)
                     pipe.set(f"driver:active_offer:{candidate.driver_id}", ride.id, ex=safety_ttl)
+                    pipe.delete(f"dispatch:failure:{ride.id}")
                     await pipe.execute()
             except Exception as redis_err:
                 logger.warning(f"Failed to set active_offer Redis keys for ride {ride.id}: {redis_err}")
@@ -267,12 +289,10 @@ class SmartDispatchService:
             await self._broadcast_offer(ride, candidate, matched_candidate, assignment, offer_timeout_sec)
 
             # Schedule background watchdog for automated timeout cascade
-            try:
-                asyncio.create_task(
-                    self._schedule_timeout_watchdog(ride.id, candidate.driver_id, assignment.id, safety_ttl)
-                )
-            except RuntimeError:
-                pass
+            _track_dispatch_task(
+                self._schedule_timeout_watchdog(ride.id, candidate.driver_id, assignment.id, safety_ttl),
+                name=f"dispatch-watchdog:{ride.id}:{assignment.id}",
+            )
 
             logger.info(
                 f"Dispatched ride {ride.id} to driver {candidate.driver_id} "
@@ -368,6 +388,11 @@ class SmartDispatchService:
         self.db.add(event)
         await self.db.commit()
 
+        try:
+            await redis_client.delete(f"dispatch:failure:{ride.id}")
+        except Exception as redis_err:
+            logger.debug("Failed clearing dispatch failure key for exhausted ride %s: %s", ride.id, redis_err)
+
         await ws_manager.broadcast_to_ride(ride.id, {
             "event": "RIDE_EXPIRED",
             "ride_id": ride.id,
@@ -384,10 +409,32 @@ class SmartDispatchService:
         assignment_id: Optional[str] = None,
     ) -> Dict[str, Any]:
         """
-        Processes driver acceptance of a dispatch offer:
+        Processes driver acceptance of a dispatch offer atomically:
+        Serializes competing drivers on dispatch:ride-exec:{ride_id} AND enforces
+        a conditional SQL update so only one driver can ever claim a ride.
+        """
+        async with redis_client.distributed_lock(
+            f"dispatch:ride-exec:{ride_id}",
+            timeout_seconds=15,
+            retry_delay_seconds=0.05,
+            max_retries=40,
+        ):
+            return await self._accept_offer_locked(
+                driver_user_id=driver_user_id,
+                ride_id=ride_id,
+                assignment_id=assignment_id,
+            )
+
+    async def _accept_offer_locked(
+        self,
+        driver_user_id: str,
+        ride_id: str,
+        assignment_id: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """
         1. Validates assignment state and prevents double acceptance.
         2. Validates state transition using RideStateMachine.
-        3. Updates Ride status to ASSIGNED and assigns driver.
+        3. Conditionally claims Ride in SQL and assigns driver.
         4. Sets driver availability to busy and removes from H3 discovery index.
         5. Releases dispatch lock and clears offer keys.
         """
@@ -543,12 +590,33 @@ class SmartDispatchService:
         # Validate state transition via authoritative state machine
         RideStateMachine.validate_transition(ride.status, RideStatus.ASSIGNED.value, ActorRole.DRIVER.value)
 
+        # Atomic conditional claim ensures at most one driver wins even if row locks are bypassed
+        claim_res = await self.db.execute(
+            update(Ride)
+            .where(
+                Ride.id == ride.id,
+                Ride.status == RideStatus.REQUESTED.value,
+                Ride.assigned_driver_id.is_(None),
+            )
+            .values(
+                status=RideStatus.ASSIGNED.value,
+                assigned_driver_id=driver.id,
+                vehicle_id=driver_vehicle.id,
+                assigned_at=now,
+            )
+        )
+        if not claim_res.rowcount:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Ride has already been assigned to another driver or is no longer accepting offers.",
+            )
+
         # Update assignment
         assignment.status = "ACCEPTED"
         assignment.is_accepted = True
         assignment.responded_at = now
 
-        # Update ride
+        # Sync ORM instance state after conditional update
         ride.status = RideStatus.ASSIGNED.value
         ride.assigned_driver_id = driver.id
         ride.vehicle_id = driver_vehicle.id
@@ -645,14 +713,13 @@ class SmartDispatchService:
         assign_filters = [
             RideAssignment.ride_id == ride_id,
             RideAssignment.driver_id == driver.id,
-            RideAssignment.status == "OFFERED",
         ]
         if assignment_id:
             assign_filters.append(RideAssignment.id == assignment_id)
         assign_stmt = (
             select(RideAssignment)
             .where(*assign_filters)
-            .order_by(RideAssignment.offered_at.desc())
+            .order_by(RideAssignment.offered_at.desc(), RideAssignment.id.desc())
             .limit(1)
             .with_for_update()
         )
@@ -700,9 +767,11 @@ class SmartDispatchService:
         await self.db.commit()
 
         # Cascade immediately to next available driver
-        try:
-            asyncio.create_task(self._background_cascade(ride_id))
-        except RuntimeError:
+        cascade_task = _track_dispatch_task(
+            self._background_cascade(ride_id),
+            name=f"dispatch-cascade:{ride_id}",
+        )
+        if cascade_task is None:
             await self.search_and_dispatch(ride_id)
 
         return {
@@ -807,72 +876,102 @@ class SmartDispatchService:
             logger.error(f"Background cascade failed for ride {ride_id}: {e}", exc_info=True)
 
  
-async def run_dispatch_expiry_reaper_loop(poll_interval_seconds: int = 5, batch_size: int = 100) -> None:
-    """Recover expired dispatch offers after worker restarts using persisted PostgreSQL deadlines."""
+async def run_dispatch_recovery_cycle(
+    batch_size: int = 100,
+    initial_dispatch_grace_seconds: int = 10,
+) -> Dict[str, int]:
+    """
+    Execute one dispatch recovery pass:
+    1. Expire overdue OFFERED assignments and trigger cascade.
+    2. Re-dispatch REQUESTED unassigned rides whose previous offer reached a
+       terminal state OR whose initial background dispatch failed/never created
+       an assignment within the grace window.
+    """
     from backend.infrastructure.database.session import async_session_maker
 
-    while True:
+    async with async_session_maker() as session:
+        expired_result = await session.execute(
+            select(RideAssignment.id, RideAssignment.ride_id, RideAssignment.driver_id)
+            .where(
+                RideAssignment.status == "OFFERED",
+                or_(
+                    RideAssignment.expires_at.is_(None),
+                    RideAssignment.expires_at <= utc_now(),
+                ),
+            )
+            .order_by(RideAssignment.expires_at.asc())
+            .limit(batch_size)
+        )
+        expired_offers = expired_result.all()
+
+    # _handle_timeout takes the exact assignment row lock and rechecks
+    # expiry and ride state, so workers cannot cascade the same offer twice.
+    expired_processed = 0
+    for assignment_id, ride_id, driver_id in expired_offers:
+        try:
+            await SmartDispatchService._handle_timeout(ride_id, driver_id, assignment_id)
+            expired_processed += 1
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logger.exception("Dispatch timeout handler failed for assignment %s", assignment_id)
+
+    # Recover cascading offers AND un-dispatched on-demand bookings whose
+    # initial background dispatch task failed or crashed after commit.
+    async with async_session_maker() as session:
+        now = utc_now()
+        initial_cutoff = now - timedelta(seconds=max(0, initial_dispatch_grace_seconds))
+        any_offer_exists = select(RideAssignment.id).where(
+            RideAssignment.ride_id == Ride.id,
+        ).exists()
+        terminal_offer_exists = select(RideAssignment.id).where(
+            RideAssignment.ride_id == Ride.id,
+            RideAssignment.status.in_(["REJECTED", "EXPIRED", "CANCELLED"]),
+        ).exists()
+        live_offer_exists = select(RideAssignment.id).where(
+            RideAssignment.ride_id == Ride.id,
+            RideAssignment.status == "OFFERED",
+            RideAssignment.expires_at > now,
+        ).exists()
+        pending_result = await session.execute(
+            select(Ride.id)
+            .where(
+                Ride.status == RideStatus.REQUESTED.value,
+                Ride.assigned_driver_id.is_(None),
+                Ride.service_area_id.is_not(None),
+                ~live_offer_exists,
+                or_(
+                    terminal_offer_exists,
+                    (Ride.is_scheduled.is_(False)) & (~any_offer_exists) & (Ride.requested_at <= initial_cutoff),
+                ),
+            )
+            .order_by(Ride.requested_at.asc())
+            .limit(batch_size)
+        )
+        pending_ride_ids = list(pending_result.scalars().all())
+
+    pending_recovered = 0
+    for pending_ride_id in pending_ride_ids:
         try:
             async with async_session_maker() as session:
-                expired_result = await session.execute(
-                    select(RideAssignment.id, RideAssignment.ride_id, RideAssignment.driver_id)
-                    .where(
-                        RideAssignment.status == "OFFERED",
-                        or_(
-                            RideAssignment.expires_at.is_(None),
-                            RideAssignment.expires_at <= utc_now(),
-                        ),
-                    )
-                    .order_by(RideAssignment.expires_at.asc())
-                    .limit(batch_size)
-                )
-                expired_offers = expired_result.all()
+                await SmartDispatchService(session).search_and_dispatch(pending_ride_id)
+                pending_recovered += 1
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logger.exception("Dispatch recovery cascade failed for ride %s", pending_ride_id)
 
-            # _handle_timeout takes the exact assignment row lock and rechecks
-            # expiry and ride state, so workers cannot cascade the same offer twice.
-            for assignment_id, ride_id, driver_id in expired_offers:
-                try:
-                    await SmartDispatchService._handle_timeout(ride_id, driver_id, assignment_id)
-                except asyncio.CancelledError:
-                    raise
-                except Exception:
-                    logger.exception("Dispatch timeout handler failed for assignment %s", assignment_id)
+    return {
+        "expired_offers_processed": expired_processed,
+        "pending_rides_recovered": pending_recovered,
+    }
 
-            # Recover the cascade if a process stopped after persisting a driver
-            # rejection/expiry but before its in-memory background task ran.
-            async with async_session_maker() as session:
-                now = utc_now()
-                terminal_offer_exists = select(RideAssignment.id).where(
-                    RideAssignment.ride_id == Ride.id,
-                    RideAssignment.status.in_(["REJECTED", "EXPIRED", "CANCELLED"]),
-                ).exists()
-                live_offer_exists = select(RideAssignment.id).where(
-                    RideAssignment.ride_id == Ride.id,
-                    RideAssignment.status == "OFFERED",
-                    RideAssignment.expires_at > now,
-                ).exists()
-                pending_result = await session.execute(
-                    select(Ride.id)
-                    .where(
-                        Ride.status == RideStatus.REQUESTED.value,
-                        Ride.assigned_driver_id.is_(None),
-                        Ride.service_area_id.is_not(None),
-                        terminal_offer_exists,
-                        ~live_offer_exists,
-                    )
-                    .order_by(Ride.requested_at.asc())
-                    .limit(batch_size)
-                )
-                pending_ride_ids = list(pending_result.scalars().all())
 
-            for pending_ride_id in pending_ride_ids:
-                try:
-                    async with async_session_maker() as session:
-                        await SmartDispatchService(session).search_and_dispatch(pending_ride_id)
-                except asyncio.CancelledError:
-                    raise
-                except Exception:
-                    logger.exception("Dispatch recovery cascade failed for ride %s", pending_ride_id)
+async def run_dispatch_expiry_reaper_loop(poll_interval_seconds: int = 5, batch_size: int = 100) -> None:
+    """Recover expired dispatch offers and failed initial dispatches using persisted PostgreSQL deadlines."""
+    while True:
+        try:
+            await run_dispatch_recovery_cycle(batch_size=batch_size)
         except asyncio.CancelledError:
             raise
         except Exception:

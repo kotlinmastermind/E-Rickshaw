@@ -204,8 +204,12 @@ class DriverTripOperationsService:
         return response
 
     async def reject_offer(self, user_id: str, ride_id: str, reason: str) -> Dict[str, Any]:
-        from backend.application.services.cascading_dispatch_service import CascadingDispatchService
-        return await CascadingDispatchService(self.db).reject_offer_and_cascade(user_id, ride_id, reason)
+        from backend.application.services.smart_dispatch_service import SmartDispatchService
+        return await SmartDispatchService(self.db).reject_offer(
+            driver_user_id=user_id,
+            ride_id=ride_id,
+            reason=reason,
+        )
 
     async def record_event(self, ride_id: str, user_id: str, action: str, details: Dict[str, Any]) -> Ride:
         driver = await self._driver(user_id)

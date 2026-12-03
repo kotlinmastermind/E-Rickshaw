@@ -299,11 +299,7 @@ class BookingAdvancedService:
 
         # Trigger Smart Dispatch Engine immediately for on-demand ride booking
         if not is_scheduled and getattr(ride, "corporate_approval_status", "APPROVED") != "PENDING_APPROVAL":
-            try:
-                import asyncio
-                asyncio.create_task(RideService._background_dispatch(ride.id))
-            except Exception as dispatch_exc:
-                logger.warning(f"Failed to dispatch ride {ride.id}: {dispatch_exc}")
+            RideService.schedule_background_dispatch(ride.id)
 
         return {
             "ride_id": ride.id,

@@ -1,9 +1,10 @@
+import asyncio
 import json
 import logging
 import os
 import uuid
 from datetime import datetime, timezone, timedelta
-from typing import Dict, Any, Optional, List, Tuple
+from typing import Dict, Any, Optional, List, Tuple, Set
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, update, and_, or_
 from sqlalchemy.orm import joinedload
@@ -22,6 +23,9 @@ from backend.integrations.notifications.provider import get_notification_provide
 from backend.application.services.promo_pass_service import PromoPassService
 
 logger = logging.getLogger("backend.rides")
+
+_ACTIVE_DISPATCH_TASKS: Set[asyncio.Task] = set()
+
 
 class RideService:
     ROUTE_ESTIMATE_COORDINATE_TOLERANCE_KM = 0.1
@@ -394,6 +398,17 @@ class RideService:
         await self.db.commit()
         await self.db.refresh(ride)
 
+        ride_snapshot = {
+            "ride_id": ride.id,
+            "status": ride.status,
+            "category_id": ride.vehicle_category_id,
+            "start_otp": ride.start_otp,
+            "estimated_fare_cents": ride.estimated_fare_cents,
+            "pickup_address": ride.pickup_address,
+            "destination_address": ride.destination_address,
+            "requested_at": ride.requested_at.isoformat(),
+        }
+
         # MAP-008: Persist planned RideRoute geometry without ever failing booking if routing degrades
         intermediate_coords = [
             (float(s["latitude"]), float(s["longitude"]))
@@ -455,7 +470,8 @@ class RideService:
                 ))
             if scoped_user_ids:
                 await self.db.commit()
-        except Exception:
+        except Exception as notify_err:
+            logger.warning("Failed to queue dispatch wake-up notifications for ride %s: %s", ride_snapshot["ride_id"], notify_err)
             await self.db.rollback()
 
         # Realtime message is a wake-up hint only; API polling returns eligible offers.
@@ -464,34 +480,21 @@ class RideService:
             dispatch_ws = {
                 "event": "DISPATCH_REFRESH",
                 "type": "DISPATCH_REFRESH",
-                "ride_id": ride.id,
-                "timestamp": ride.requested_at.isoformat(),
+                "ride_id": ride_snapshot["ride_id"],
+                "timestamp": ride_snapshot["requested_at"],
             }
             for did, uid in scoped_rows:
                 target_id = did or uid
                 if target_id:
                     await ws_manager.publish_to_driver(target_id, dispatch_ws)
-        except Exception:
-            pass
+        except Exception as ws_err:
+            logger.warning("Failed to publish DISPATCH_REFRESH for ride %s: %s", ride_snapshot["ride_id"], ws_err)
 
         # Trigger Smart Dispatch Engine immediately for on-demand ride booking
-        if not is_scheduled and not os.environ.get("TESTING"):
-            try:
-                import asyncio
-                asyncio.create_task(self._background_dispatch(ride.id))
-            except RuntimeError:
-                pass
+        if not is_scheduled:
+            self.schedule_background_dispatch(ride_snapshot["ride_id"])
 
-        return {
-            "ride_id": ride.id,
-            "status": ride.status,
-            "category_id": ride.vehicle_category_id,
-            "start_otp": ride.start_otp,
-            "estimated_fare_cents": ride.estimated_fare_cents,
-            "pickup_address": ride.pickup_address,
-            "destination_address": ride.destination_address,
-            "requested_at": ride.requested_at.isoformat()
-        }
+        return ride_snapshot
 
     async def persist_ride_route(
         self,
@@ -517,6 +520,94 @@ class RideService:
                 pass
 
     @staticmethod
+    def _is_testing_env() -> bool:
+        return os.environ.get("TESTING", "").strip().lower() in ("1", "true", "yes")
+
+    @staticmethod
+    def _on_background_dispatch_done(ride_id: str, task: asyncio.Task) -> None:
+        _ACTIVE_DISPATCH_TASKS.discard(task)
+        if task.cancelled():
+            logger.warning("Background dispatch task cancelled for ride %s", ride_id)
+            return
+        exc = task.exception()
+        if exc is not None:
+            logger.error("Unhandled exception in background dispatch task for ride %s: %s", ride_id, exc, exc_info=exc)
+
+    @classmethod
+    def schedule_background_dispatch(
+        cls,
+        ride_id: str,
+        *,
+        respect_testing_env: bool = True,
+    ) -> Optional[asyncio.Task]:
+        """Launch and strongly track background smart dispatch for a committed ride."""
+        if respect_testing_env and cls._is_testing_env():
+            return None
+        try:
+            task = asyncio.create_task(cls._background_dispatch(ride_id), name=f"smart-dispatch:{ride_id}")
+        except RuntimeError as rt_err:
+            logger.warning("No running event loop to schedule background dispatch for ride %s: %s", ride_id, rt_err)
+            return None
+        _ACTIVE_DISPATCH_TASKS.add(task)
+        task.add_done_callback(lambda t, rid=ride_id: cls._on_background_dispatch_done(rid, t))
+        return task
+
+    @staticmethod
+    async def _record_dispatch_failure(ride_id: str, exc: Exception) -> None:
+        """Persist and broadcast observable failure metadata so dispatch errors are never silent."""
+        now_iso = datetime.now(timezone.utc).isoformat()
+        error_summary = f"{type(exc).__name__}: {exc}"[:500]
+        try:
+            await redis_client.set_json(
+                f"dispatch:failure:{ride_id}",
+                {
+                    "ride_id": ride_id,
+                    "error_type": type(exc).__name__,
+                    "error": str(exc)[:400],
+                    "failed_at": now_iso,
+                    "recovery_pending": True,
+                },
+                ex=900,
+            )
+        except Exception as redis_err:
+            logger.warning("Failed to cache dispatch failure state for ride %s: %s", ride_id, redis_err)
+
+        try:
+            from backend.infrastructure.database.session import async_session_maker
+            from backend.domain.models import RideOperationalEvent
+            async with async_session_maker() as err_session:
+                ride_exists = (
+                    await err_session.execute(select(Ride.id).where(Ride.id == ride_id))
+                ).scalar_one_or_none()
+                if ride_exists:
+                    err_session.add(RideOperationalEvent(
+                        ride_id=ride_id,
+                        actor_user_id=None,
+                        action="DISPATCH_FAILED",
+                        details_json=json.dumps({
+                            "error": error_summary,
+                            "failed_at": now_iso,
+                            "recovery_pending": True,
+                        }),
+                    ))
+                    await err_session.commit()
+        except Exception as db_err:
+            logger.warning("Failed to persist DISPATCH_FAILED event for ride %s: %s", ride_id, db_err)
+
+        try:
+            from backend.api.routes.ws import ws_manager
+            await ws_manager.broadcast_to_ride(ride_id, {
+                "event": "DISPATCH_UPDATE",
+                "event_type": "DISPATCH_UPDATE",
+                "ride_id": ride_id,
+                "status": "DISPATCH_RETRY_PENDING",
+                "message": "Retrying driver search automatically.",
+                "timestamp": now_iso,
+            })
+        except Exception as ws_err:
+            logger.warning("Failed to broadcast dispatch retry update for ride %s: %s", ride_id, ws_err)
+
+    @staticmethod
     async def _background_dispatch(ride_id: str) -> None:
         """Invokes SmartDispatchService in an isolated async database session."""
         try:
@@ -525,8 +616,11 @@ class RideService:
             async with async_session_maker() as session:
                 svc = SmartDispatchService(session)
                 await svc.search_and_dispatch(ride_id)
-        except Exception:
-            pass
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            logger.error("Background dispatch failed for ride %s: %s", ride_id, exc, exc_info=True)
+            await RideService._record_dispatch_failure(ride_id, exc)
 
     async def accept_ride_atomic(self, driver_user_id: str, ride_id: str, assignment_id: Optional[str] = None) -> Dict[str, Any]:
         """
@@ -962,6 +1056,26 @@ class RideService:
             )
             await self.db.execute(avail_stmt)
 
+        # Cancel any live dispatch offers so drivers do not attempt to accept a cancelled ride
+        cancelled_offer_drivers: List[Tuple[str, Optional[str]]] = []
+        open_assignments = (
+            await self.db.execute(
+                select(RideAssignment, DriverProfile.user_id)
+                .join(DriverProfile, DriverProfile.id == RideAssignment.driver_id)
+                .where(
+                    RideAssignment.ride_id == ride.id,
+                    RideAssignment.status == "OFFERED",
+                )
+                .with_for_update()
+            )
+        ).all()
+        for assignment, drv_user_id in open_assignments:
+            assignment.status = "CANCELLED"
+            assignment.is_accepted = False
+            assignment.rejection_reason = "RIDE_CANCELLED"
+            assignment.responded_at = now
+            cancelled_offer_drivers.append((assignment.driver_id, drv_user_id))
+
         event = RideStatusEvent(
             ride_id=ride.id,
             previous_status=prev_status,
@@ -972,6 +1086,34 @@ class RideService:
         )
         self.db.add(event)
         await self.db.commit()
+
+        if cancelled_offer_drivers:
+            from backend.application.services.batch_dispatch_optimizer import batch_optimizer
+            keys_to_delete: List[str] = [f"dispatch:failure:{ride.id}"]
+            for drv_id, drv_uid in cancelled_offer_drivers:
+                await batch_optimizer.release_driver_lock(drv_id, ride.id)
+                keys_to_delete.extend([
+                    f"dispatch:offer:{ride.id}:{drv_id}",
+                    f"driver:active_offer:{drv_id}",
+                ])
+                if drv_uid:
+                    keys_to_delete.append(f"driver:active_offer:{drv_uid}")
+            try:
+                await redis_client.delete_many(*list(dict.fromkeys(keys_to_delete)))
+            except Exception as redis_err:
+                logger.warning("Failed releasing cancelled offer keys for ride %s: %s", ride.id, redis_err)
+            try:
+                from backend.api.routes.ws import ws_manager
+                refresh_msg = {
+                    "event": "DISPATCH_REFRESH",
+                    "type": "DISPATCH_REFRESH",
+                    "ride_id": ride.id,
+                    "timestamp": now.isoformat(),
+                }
+                for drv_id, _ in cancelled_offer_drivers:
+                    await ws_manager.publish_to_driver(drv_id, refresh_msg)
+            except Exception as ws_err:
+                logger.warning("Failed publishing DISPATCH_REFRESH after ride %s cancellation: %s", ride.id, ws_err)
 
         await self._broadcast_ride_update(ride.id, RideStatus.CANCELLED.value)
 
@@ -1079,6 +1221,6 @@ class RideService:
                 "payload": payload_data
             }
             await ws_manager.broadcast_ride_update(ride_id, message)
-        except Exception:
-            pass
+        except Exception as ws_err:
+            logger.warning("Failed to broadcast ride update (%s) for ride %s: %s", status, ride_id, ws_err)
 

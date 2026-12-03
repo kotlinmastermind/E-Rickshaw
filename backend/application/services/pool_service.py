@@ -519,11 +519,8 @@ class PoolService:
 
         if existing_driver_id is None:
             await self._notify_drivers_for_dispatch(ride)
-            if not os.environ.get("TESTING"):
-                try:
-                    asyncio.create_task(self._background_dispatch(ride.id))
-                except RuntimeError:
-                    pass
+            from backend.application.services.ride_service import RideService
+            RideService.schedule_background_dispatch(ride.id)
 
         return {
             "id": pooled_trip.id,
@@ -623,15 +620,9 @@ class PoolService:
 
     @staticmethod
     async def _background_dispatch(ride_id: str) -> None:
-        """Invokes SmartDispatchService in an isolated async database session."""
-        try:
-            from backend.infrastructure.database.session import async_session_maker
-            from backend.application.services.smart_dispatch_service import SmartDispatchService
-            async with async_session_maker() as session:
-                svc = SmartDispatchService(session)
-                await svc.search_and_dispatch(ride_id)
-        except Exception as exc:
-            logger.warning("Background pool dispatch failed for ride %s: %s", ride_id, exc)
+        """Delegates background pool dispatch to RideService._background_dispatch for shared failure tracking."""
+        from backend.application.services.ride_service import RideService
+        await RideService._background_dispatch(ride_id)
 
     async def update_passenger_occupancy(
         self,

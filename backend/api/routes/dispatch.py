@@ -4,6 +4,7 @@ Exposes high-speed H3 telemetry ingestion, nearby driver discovery,
 intelligent ride matching, offer acceptance/rejection, and dispatch status monitoring.
 """
 import json
+import logging
 from typing import Optional
 from datetime import datetime, timezone
 from fastapi import APIRouter, Depends, HTTPException, status, Query
@@ -12,8 +13,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
 
 from backend.infrastructure.database.session import get_db
+from backend.infrastructure.cache.redis_client import redis_client
 from backend.api.deps import get_current_user, get_current_driver
-from backend.domain.models import User, Ride, RideAssignment, DriverProfile, DriverAvailability, CustomerProfile
+from backend.domain.models import (
+    User, Ride, RideAssignment, RideOperationalEvent,
+    DriverProfile, DriverAvailability, CustomerProfile,
+)
 from backend.application.services.live_location_service import LiveLocationService
 from backend.application.services.smart_dispatch_service import SmartDispatchService
 from backend.application.services.driver_eligibility_service import DriverEligibilityService
@@ -330,6 +335,33 @@ async def get_dispatch_status(
                 and ride.assigned_driver_id is None
             )
 
+    dispatch_failure = None
+    try:
+        dispatch_failure = await redis_client.get_json(f"dispatch:failure:{ride_id}")
+    except Exception as redis_err:
+        logging.getLogger("backend.dispatch.api").warning(
+            "Failed reading dispatch failure state for ride %s: %s", ride_id, redis_err
+        )
+        dispatch_failure = None
+
+    if dispatch_failure is None and ride.status == "REQUESTED" and latest_assign is None:
+        err_event = (
+            await db.execute(
+                select(RideOperationalEvent)
+                .where(
+                    RideOperationalEvent.ride_id == ride_id,
+                    RideOperationalEvent.action == "DISPATCH_FAILED",
+                )
+                .order_by(RideOperationalEvent.created_at.desc())
+                .limit(1)
+            )
+        ).scalar_one_or_none()
+        if err_event and err_event.details_json:
+            try:
+                dispatch_failure = json.loads(err_event.details_json)
+            except (TypeError, json.JSONDecodeError):
+                dispatch_failure = {"error": err_event.details_json, "recovery_pending": True}
+
     return {
         "ride_id": ride.id,
         "ride_status": ride.status,
@@ -347,5 +379,6 @@ async def get_dispatch_status(
             "driver_id": latest_assign.driver_id,
             "status": latest_assign.status,
             "expires_at": ensure_utc(latest_assign.expires_at).isoformat() if latest_assign.expires_at else None,
-        } if latest_assign else None
+        } if latest_assign else None,
+        "dispatch_error": dispatch_failure,
     }
