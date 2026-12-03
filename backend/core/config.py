@@ -218,7 +218,7 @@ class Settings(BaseSettings):
                     if (
                         parsed_origin.scheme != "https"
                         or not parsed_origin.netloc
-                        or parsed_origin.path not in ("", "/")
+                        or parsed_origin.path != ""
                         or parsed_origin.query
                         or parsed_origin.fragment
                         or "*" in origin
