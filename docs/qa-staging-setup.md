@@ -28,7 +28,7 @@ Use the QA Upstash Redis connection string as `REDIS_URL` (the `rediss://` conne
 - Twilio Verify credentials must be configured separately for QA before OTP testing. Do not copy Production credentials without an explicit provider-side isolation decision.
 - FCM credentials should be a QA Firebase project/app where possible.
 - Keep the QA service at one instance while background workers are enabled. Do not scale it horizontally until worker leader coordination is implemented and verified for staging.
-- `alembic upgrade head` runs as the pre-deploy migration step. Application startup does not create or mutate the schema automatically in staging.
+- The Free-plan QA service runs `alembic upgrade head` in its start command before Uvicorn starts because Render Free web services do not support `preDeployCommand`. Keep QA at exactly one instance and do not enable overlapping/manual deploys while a migration is running. Application startup itself does not create schema objects; Alembic is the sole schema migration mechanism. Migrations must remain safe for the deployed QA application version.
 - QA users, rides, files, OTP traffic, and payment records must be synthetic and must never be copied into Production.
 
 ## Android
