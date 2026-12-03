@@ -1,0 +1,57 @@
+# Isolated QA/Staging API. This file is intentionally separate from render.yaml (Production).
+# Provision a dedicated Supabase project and Upstash database before the first deploy.
+services:
+  - type: web
+    name: e-rickshaw-qa-api
+    runtime: python
+    region: singapore
+    plan: free
+    buildCommand: pip install --upgrade pip && pip install -r backend/requirements.txt
+    preDeployCommand: alembic upgrade head
+    startCommand: uvicorn backend.main:app --host 0.0.0.0 --port $PORT
+    healthCheckPath: /health/live
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.12.16
+      - key: ENVIRONMENT
+        value: staging
+      - key: DEBUG
+        value: "False"
+      - key: PROJECT_NAME
+        value: "VAISENTRA MOBILITY QA"
+      - key: API_V1_STR
+        value: /api/v1
+      - key: DATABASE_URL
+        sync: false
+      - key: DATABASE_URL_SYNC
+        sync: false
+      - key: SUPABASE_URL
+        sync: false
+      - key: SUPABASE_KEY
+        sync: false
+      - key: SUPABASE_SERVICE_ROLE_KEY
+        sync: false
+      - key: CUSTOMER_KYC_STORAGE_BUCKET
+        value: customer-kyc-documents-qa
+      - key: SUPABASE_PUBLISHABLE_KEY
+        sync: false
+      - key: REDIS_URL
+        sync: false
+      - key: UPSTASH_REDIS_REST_URL
+        sync: false
+      - key: UPSTASH_REDIS_REST_TOKEN
+        sync: false
+      - key: SECRET_KEY
+        generateValue: true
+      - key: PAYOUT_DESTINATION_ENCRYPTION_KEY
+        generateValue: true
+      - key: PAYOUT_EXECUTION_MODE
+        value: MANUAL_TRANSFER
+      - key: RUN_BACKGROUND_WORKERS
+        value: "true"
+      - key: ACCESS_TOKEN_EXPIRE_MINUTES
+        value: "15"
+      - key: MAPBOX_SECRET_TOKEN
+        sync: false
+      - key: MAPBOX_PUBLIC_TOKEN
+        sync: false
