@@ -101,3 +101,74 @@ async def test_init_db_skips_ddl_in_production(monkeypatch):
     # In production, init_db must return early without touching database schema
     await init_db()
 
+
+
+def _set_valid_staging_environment(monkeypatch):
+    monkeypatch.setenv("TESTING", "0")
+    monkeypatch.setenv("ENVIRONMENT", "staging")
+    monkeypatch.setenv("DEBUG", "false")
+    monkeypatch.setenv("DATABASE_URL", "postgresql+asyncpg://qa_user:qa_pass@qa-host:5432/qa_db")
+    monkeypatch.setenv("DATABASE_URL_SYNC", "postgresql+psycopg2://qa_user:qa_pass@qa-host:5432/qa_db")
+    monkeypatch.setenv("SUPABASE_URL", "https://qa-project.supabase.co")
+    monkeypatch.setenv("SUPABASE_SERVICE_ROLE_KEY", "qa-service-role-key-not-a-real-secret")
+    monkeypatch.setenv("REDIS_URL", "rediss://qa-redis.example:6379")
+    monkeypatch.setenv("SECRET_KEY", "qa-staging-cryptographically-secure-secret-123456")
+    monkeypatch.setenv("PAYOUT_DESTINATION_ENCRYPTION_KEY", "qa-staging-payout-encryption-key-123456789")
+    monkeypatch.setenv("PAYOUT_EXECUTION_MODE", "MANUAL_TRANSFER")
+    for key in ("RAZORPAY_KEY_ID", "RAZORPAY_KEY_SECRET", "RAZORPAY_WEBHOOK_SECRET", "RAZORPAY_MERCHANT_ACCOUNT_ID"):
+        monkeypatch.delenv(key, raising=False)
+
+
+def test_staging_requires_supabase_and_upstash(monkeypatch):
+    _set_valid_staging_environment(monkeypatch)
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+
+    with pytest.raises(ValueError, match="Valid PostgreSQL DATABASE_URL"):
+        Settings(_env_file=None)
+
+
+def test_staging_requires_dedicated_supabase_credentials(monkeypatch):
+    _set_valid_staging_environment(monkeypatch)
+    monkeypatch.delenv("SUPABASE_SERVICE_ROLE_KEY", raising=False)
+
+    with pytest.raises(ValueError, match="dedicated QA SUPABASE_SERVICE_ROLE_KEY"):
+        Settings(_env_file=None)
+
+
+def test_staging_requires_upstash_credentials(monkeypatch):
+    _set_valid_staging_environment(monkeypatch)
+    monkeypatch.delenv("REDIS_URL", raising=False)
+    monkeypatch.delenv("UPSTASH_REDIS_REST_URL", raising=False)
+    monkeypatch.delenv("UPSTASH_REDIS_REST_TOKEN", raising=False)
+
+    with pytest.raises(ValueError, match="Dedicated QA Upstash Redis credentials"):
+        Settings(_env_file=None)
+
+
+def test_staging_rejects_razorpay_live_credentials(monkeypatch):
+    _set_valid_staging_environment(monkeypatch)
+    monkeypatch.setenv("RAZORPAY_KEY_ID", "rzp_live_12345678901234")
+    monkeypatch.setenv("RAZORPAY_KEY_SECRET", "qa-test-secret-123456789")
+
+    with pytest.raises(ValueError, match="Razorpay Live credentials are forbidden"):
+        Settings(_env_file=None)
+
+
+def test_staging_accepts_isolated_postgres_and_redis_without_payment_credentials(monkeypatch):
+    _set_valid_staging_environment(monkeypatch)
+
+    cfg = Settings(_env_file=None)
+
+    assert cfg.ENVIRONMENT == "staging"
+    assert cfg.DATABASE_URL.startswith("postgresql+asyncpg://")
+    assert cfg.REDIS_URL.startswith("rediss://")
+    assert cfg.RAZORPAY_KEY_ID is None
+
+
+@pytest.mark.asyncio
+async def test_init_db_skips_ddl_in_staging(monkeypatch):
+    from backend.infrastructure.database.session import init_db
+    import backend.infrastructure.database.session as sess_module
+
+    monkeypatch.setattr(sess_module.settings, "ENVIRONMENT", "staging")
+    await init_db()
