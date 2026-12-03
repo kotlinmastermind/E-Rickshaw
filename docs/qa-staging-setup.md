@@ -12,13 +12,13 @@ This environment is intentionally isolated from Production.
 
 ## Database URL requirements
 
-- `DATABASE_URL`: QA Supabase PostgreSQL URL using the async SQLAlchemy driver (`postgresql+asyncpg://`) or supported `postgresql://` form.
+- `DATABASE_URL`: QA Supabase PostgreSQL URL using the async SQLAlchemy driver (`postgresql+asyncpg://`). Staging rejects the synchronous `postgresql://` scheme for this variable.
 - `DATABASE_URL_SYNC`: QA Supabase PostgreSQL URL for Alembic using `postgresql+psycopg2://` or `postgresql://`.
 - Both URLs must point to the same QA database. Never paste Production connection strings here.
 
 ## Redis requirements
 
-Use the QA Upstash credentials. The backend accepts either `REDIS_URL` or the Upstash REST URL and token pair. Configure the supported connection form used by the existing Redis client.
+Use the QA Upstash Redis connection string as `REDIS_URL` (the `rediss://` connection URL). The current backend Redis client connects through `REDIS_URL`; the Upstash REST URL/token pair is not consumed by this client.
 
 ## Security and operational rules
 
