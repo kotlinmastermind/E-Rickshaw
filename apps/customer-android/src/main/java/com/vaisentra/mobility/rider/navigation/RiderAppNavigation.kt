@@ -84,9 +84,20 @@ fun RiderAppNavigation() {
 
     val backStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = backStackEntry?.destination?.route ?: startDestination
+    var pendingGraphRoute by remember { mutableStateOf<String?>(null) }
+
+    fun isRouteReadyInGraph(route: String): Boolean = try {
+        navController.currentDestination != null && navController.graph.findNode(route) != null
+    } catch (_: IllegalStateException) {
+        false
+    }
 
     fun navigateTo(route: String) {
         if (route == currentRoute) return
+        if (!isRouteReadyInGraph(route)) {
+            pendingGraphRoute = route
+            return
+        }
 
         when {
             route in setOf("splash", "auth_phone", "app_lock") -> {
@@ -153,12 +164,21 @@ fun RiderAppNavigation() {
         }
     }
 
+    // Flush any route requested before NavHost attached its graph
+    LaunchedEffect(backStackEntry, pendingGraphRoute) {
+        val queued = pendingGraphRoute ?: return@LaunchedEffect
+        if (isRouteReadyInGraph(queued)) {
+            pendingGraphRoute = null
+            navigateTo(queued)
+        }
+    }
+
     // Consume deep-link route only after startup session check completes & app_lock is unlocked
-    LaunchedEffect(pendingNotificationRoute, currentRoute, sessionChecked) {
+    LaunchedEffect(pendingNotificationRoute, currentRoute, sessionChecked, backStackEntry) {
         val target = pendingNotificationRoute ?: return@LaunchedEffect
-        if (!sessionChecked) return@LaunchedEffect
+        if (!sessionChecked || backStackEntry == null) return@LaunchedEffect
         if (NetworkClient.isAuthenticated() && currentRoute !in AUTH_AND_LOCK_ROUTES) {
-            if (navController.graph.findNode(target) != null) {
+            if (isRouteReadyInGraph(target)) {
                 navigateTo(target)
             }
             RiderFcmManager.consumePendingRoute()
@@ -184,19 +204,17 @@ fun RiderAppNavigation() {
     }
 
     // Restore the locked OTP stage even if Navigation Compose restored an older phone-entry back stack.
-    LaunchedEffect(currentRoute, sessionChecked) {
+    LaunchedEffect(currentRoute, sessionChecked, backStackEntry) {
         val pendingPhone = RiderRepository.pendingOtpPhone
         if (
             sessionChecked &&
+            backStackEntry != null &&
             !NetworkClient.isAuthenticated() &&
             pendingPhone.isNotBlank() &&
             currentRoute != "auth_otp"
         ) {
             authPhone = pendingPhone
-            navController.navigate("auth_otp") {
-                popUpTo(0) { inclusive = true }
-                launchSingleTop = true
-            }
+            navigateTo("auth_otp")
         }
     }
 
@@ -309,6 +327,20 @@ fun RiderAppNavigation() {
                 // Category 2: Radar & Booking
                 composable("map_home") {
                     MapHomeScreen { navigateTo(it) }
+                }
+                composable("pickup_picker") {
+                    PickupSelectionScreen(
+                        initialMode = "SEARCH",
+                        onBack = { navigateBack() },
+                        onNavigate = { navigateTo(it) }
+                    )
+                }
+                composable("pickup_map_picker") {
+                    PickupSelectionScreen(
+                        initialMode = "MAP",
+                        onBack = { navigateBack() },
+                        onNavigate = { navigateTo(it) }
+                    )
                 }
                 composable("destination_search") {
                     DestinationSearchScreen { navigateTo(it) }

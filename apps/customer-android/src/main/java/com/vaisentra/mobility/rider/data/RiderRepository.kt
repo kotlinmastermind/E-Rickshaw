@@ -64,6 +64,22 @@ object RiderRepository {
     private val _mapboxPublicToken = MutableStateFlow(NetworkClient.mapboxPublicToken.trim())
     val mapboxPublicToken: StateFlow<String> = _mapboxPublicToken.asStateFlow()
 
+    private val _mapboxAccessState = MutableStateFlow<MapboxAccessCheckResult?>(null)
+    val mapboxAccessState: StateFlow<MapboxAccessCheckResult?> = _mapboxAccessState.asStateFlow()
+
+    private val _mapboxTilesRenderedCount = MutableStateFlow(0)
+    val mapboxTilesRenderedCount: StateFlow<Int> = _mapboxTilesRenderedCount.asStateFlow()
+
+    internal fun recordMapboxTilesRendered() {
+        _mapboxTilesRenderedCount.value = _mapboxTilesRenderedCount.value + 1
+    }
+
+    private val _liveDeviceLocation = MutableStateFlow<RiderLocationSample?>(null)
+    val liveDeviceLocation: StateFlow<RiderLocationSample?> = _liveDeviceLocation.asStateFlow()
+
+    private val _pickupStatusMessage = MutableStateFlow<String?>(null)
+    val pickupStatusMessage: StateFlow<String?> = _pickupStatusMessage.asStateFlow()
+
     fun normalizeIndianPhone(raw: String): String =
         com.vaisentra.mobility.rider.data.normalizeIndianPhone(raw)
 
@@ -211,6 +227,13 @@ object RiderRepository {
         _lastCompletedRide.value = null
         _rideReceipt.value = null
         _activePoolTripId.value = null
+        _bookingDraft.value = BookingDraftState()
+        _nearbyVehicles.value = emptyList()
+        _pickupServiceability.value = null
+        _liveDeviceLocation.value = null
+        _pickupStatusMessage.value = null
+        lastGeocodedLat = Double.NaN
+        lastGeocodedLng = Double.NaN
     }
 
     suspend fun fetchFareRules() {
@@ -224,12 +247,234 @@ object RiderRepository {
         } catch (_: Exception) {
         }
     }
-    fun updatePickupLocation(lat: Double, lng: Double, address: String? = null) {
+
+    fun reportPickupUnavailable(reason: String) {
+        val clean = reason.trim().takeIf { it.isNotBlank() }
+        _pickupStatusMessage.value = clean
+    }
+
+    fun onLocationPermissionDenied() {
+        if (!_bookingDraft.value.hasValidPickup) {
+            _pickupStatusMessage.value = "Location permission denied. Search pickup or choose on map."
+        }
+    }
+
+    fun onGpsUnavailable() {
+        if (!_bookingDraft.value.hasValidPickup) {
+            _pickupStatusMessage.value = "GPS unavailable. Turn ON location, search pickup, or choose on map."
+        }
+    }
+
+    fun updatePickupLocation(
+        lat: Double,
+        lng: Double,
+        address: String? = null,
+        source: PickupSource? = null
+    ): Boolean {
+        if (!NativeLocationEvaluator.isValidCoordinate(lat, lng)) {
+            if (!address.isNullOrBlank() && !_bookingDraft.value.hasValidPickup) {
+                _pickupStatusMessage.value = address.trim()
+            }
+            return false
+        }
+        val prev = _bookingDraft.value
+        val resolvedSource = when {
+            source != null && source != PickupSource.UNSET -> source
+            prev.pickupSource != PickupSource.UNSET -> prev.pickupSource
+            else -> PickupSource.CURRENT_LOCATION
+        }
+        val cleanAddress = address?.trim()?.takeIf { it.isNotBlank() }
+            ?: prev.pickupAddress.takeIf { it.isNotBlank() && prev.pickupLat == lat && prev.pickupLng == lng }
+            ?: formatCoordinateLabel(lat, lng)
+
+        val coordsChanged = prev.pickupLat != lat || prev.pickupLng != lng
+        _bookingDraft.value = prev.copy(
+            pickupLat = lat,
+            pickupLng = lng,
+            pickupAddress = cleanAddress,
+            pickupSource = resolvedSource
+        )
+        _pickupStatusMessage.value = null
+        if (coordsChanged) {
+            scope.launch {
+                refreshPickupAvailability(lat, lng)
+            }
+        }
+        return true
+    }
+
+    internal fun resetBookingDraftForTesting() {
+        _bookingDraft.value = BookingDraftState()
+        _nearbyVehicles.value = emptyList()
+        _pickupServiceability.value = null
+        _liveDeviceLocation.value = null
+        _pickupStatusMessage.value = null
+        lastGeocodedLat = Double.NaN
+        lastGeocodedLng = Double.NaN
+    }
+
+    private fun formatCoordinateLabel(lat: Double, lng: Double): String =
+        String.format(java.util.Locale.US, "Selected Location (%.4f, %.4f)", lat, lng)
+
+    suspend fun refreshPickupAvailability(lat: Double = _bookingDraft.value.pickupLat, lng: Double = _bookingDraft.value.pickupLng) {
+        if (!NativeLocationEvaluator.isValidCoordinate(lat, lng)) {
+            _pickupServiceability.value = null
+            _nearbyVehicles.value = emptyList()
+            return
+        }
+        refreshPickupAvailabilityInternal(lat, lng) { targetLat, targetLng ->
+            NetworkClient.apiService.getNearbyVehicles(targetLat, targetLng)
+        }
+    }
+
+    internal suspend fun refreshPickupAvailabilityInternal(
+        lat: Double,
+        lng: Double,
+        nearbyFetcher: suspend (Double, Double) -> retrofit2.Response<NearbyVehiclesResponse>
+    ) {
+        if (!NativeLocationEvaluator.isValidCoordinate(lat, lng)) {
+            _pickupServiceability.value = null
+            _nearbyVehicles.value = emptyList()
+            return
+        }
+        try {
+            val vehRes = nearbyFetcher(lat, lng)
+            if (vehRes.isSuccessful && vehRes.body() != null) {
+                val availability = vehRes.body()!!
+                _pickupServiceability.value = availability
+                _nearbyVehicles.value = availability.vehicles
+            } else {
+                _pickupServiceability.value = null
+                _nearbyVehicles.value = emptyList()
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+        }
+    }
+
+    suspend fun reverseGeocodeCoordinates(lat: Double, lng: Double): Result<String> {
+        return reverseGeocodeCoordinatesInternal(
+            lat = lat,
+            lng = lng,
+            backendReverse = { rLat, rLng ->
+                NetworkClient.apiService.reverseGeocode(ReverseGeocodeRequest(rLat, rLng))
+            },
+            mapboxReverseFallback = { rLat, rLng ->
+                reverseGeocodeViaMapboxFallback(rLat, rLng)
+            }
+        )
+    }
+
+    private suspend fun reverseGeocodeViaMapboxFallback(lat: Double, lng: Double): String? {
+        val token = ensureMapboxTokenReady().trim()
+        if (!MapboxTokenAndErrorEvaluator.isValidPublicToken(token)) return null
+        return try {
+            val url = "https://api.mapbox.com/geocoding/v5/mapbox.places/$lng,$lat.json?access_token=$token&limit=1"
+            val req = Request.Builder().url(url).build()
+            val bodyText = NetworkClient.newDirectClient(6, 6, false).newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@use ""
+                resp.body?.string().orEmpty()
+            }
+            if (bodyText.isBlank()) return null
+            val root = JsonParser.parseString(bodyText).asJsonObject
+            val features = root.getAsJsonArray("features") ?: return null
+            if (features.size() == 0) return null
+            features.get(0).asJsonObject.get("place_name")?.asString?.trim()?.takeIf { it.isNotBlank() }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    internal suspend fun reverseGeocodeCoordinatesInternal(
+        lat: Double,
+        lng: Double,
+        backendReverse: suspend (Double, Double) -> retrofit2.Response<ReverseGeocodeResponse>,
+        mapboxReverseFallback: (suspend (Double, Double) -> String?)? = null
+    ): Result<String> {
+        if (!NativeLocationEvaluator.isValidCoordinate(lat, lng)) {
+            return Result.failure(IllegalArgumentException("Invalid coordinates for reverse geocoding."))
+        }
+        try {
+            val geoRes = backendReverse(lat, lng)
+            val formatted = geoRes.body()?.formattedAddress?.trim()
+            if (geoRes.isSuccessful && !formatted.isNullOrBlank()) {
+                lastGeocodedLat = lat
+                lastGeocodedLng = lng
+                return Result.success(formatted)
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+        }
+
+        if (mapboxReverseFallback != null) {
+            try {
+                val fallbackAddr = mapboxReverseFallback(lat, lng)?.trim()
+                if (!fallbackAddr.isNullOrBlank()) {
+                    lastGeocodedLat = lat
+                    lastGeocodedLng = lng
+                    return Result.success(fallbackAddr)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+            }
+        }
+
+        return Result.failure(IllegalStateException("Unable to resolve address for selected coordinates."))
+    }
+
+    suspend fun confirmPickupSelection(
+        lat: Double,
+        lng: Double,
+        address: String?,
+        source: PickupSource,
+        resolveAddressIfBlank: Boolean = true
+    ): Result<BookingDraftState> {
+        return confirmPickupSelectionInternal(
+            lat = lat,
+            lng = lng,
+            address = address,
+            source = source,
+            resolveAddressIfBlank = resolveAddressIfBlank,
+            reverseGeocoder = { rLat, rLng -> reverseGeocodeCoordinates(rLat, rLng) },
+            nearbyFetcher = { nLat, nLng -> NetworkClient.apiService.getNearbyVehicles(nLat, nLng) }
+        )
+    }
+
+    internal suspend fun confirmPickupSelectionInternal(
+        lat: Double,
+        lng: Double,
+        address: String?,
+        source: PickupSource,
+        resolveAddressIfBlank: Boolean = true,
+        reverseGeocoder: suspend (Double, Double) -> Result<String>,
+        nearbyFetcher: suspend (Double, Double) -> retrofit2.Response<NearbyVehiclesResponse>
+    ): Result<BookingDraftState> {
+        if (!NativeLocationEvaluator.isValidCoordinate(lat, lng) || source == PickupSource.UNSET) {
+            return Result.failure(IllegalArgumentException("Please select a valid pickup location."))
+        }
+
+        var resolvedAddress = address?.trim().orEmpty()
+        if (resolvedAddress.isBlank() && resolveAddressIfBlank) {
+            resolvedAddress = reverseGeocoder(lat, lng).getOrNull()?.trim().orEmpty()
+        }
+        if (resolvedAddress.isBlank()) {
+            resolvedAddress = formatCoordinateLabel(lat, lng)
+        }
+
         _bookingDraft.value = _bookingDraft.value.copy(
             pickupLat = lat,
             pickupLng = lng,
-            pickupAddress = address ?: _bookingDraft.value.pickupAddress
+            pickupAddress = resolvedAddress,
+            pickupSource = source
         )
+        _pickupStatusMessage.value = null
+        refreshPickupAvailabilityInternal(lat, lng, nearbyFetcher)
+        return Result.success(_bookingDraft.value)
     }
 
     fun updateDestination(address: String, lat: Double, lng: Double) {
@@ -259,38 +504,95 @@ object RiderRepository {
         return earthRadiusM * c
     }
 
-    suspend fun syncLiveLocationAndVehicles(lat: Double, lng: Double) {
-        if (!NativeLocationEvaluator.isValidCoordinate(lat, lng)) return
-        val existingAddr = _bookingDraft.value.pickupAddress
-        val needsPlaceholderReplace = existingAddr.startsWith("Fetching") ||
-            existingAddr.startsWith("Allow Location") ||
-            existingAddr.startsWith("Turn ON") ||
-            existingAddr.startsWith("Location service")
-        val initialAddr = if (needsPlaceholderReplace) {
-            String.format(java.util.Locale.US, "%.4f, %.4f", lat, lng)
-        } else {
-            null
-        }
-        updatePickupLocation(lat, lng, initialAddr)
+    suspend fun syncLiveLocationAndVehicles(
+        lat: Double,
+        lng: Double,
+        forceUseAsPickup: Boolean = false
+    ) {
+        syncLiveLocationAndVehiclesInternal(
+            lat = lat,
+            lng = lng,
+            forceUseAsPickup = forceUseAsPickup,
+            reverseGeocoder = { rLat, rLng -> reverseGeocodeCoordinates(rLat, rLng) },
+            nearbyFetcher = { nLat, nLng -> NetworkClient.apiService.getNearbyVehicles(nLat, nLng) }
+        )
+    }
 
-        val shouldReverseGeocode = !lastGeocodedLat.isFinite() ||
+    internal suspend fun syncLiveLocationAndVehiclesInternal(
+        lat: Double,
+        lng: Double,
+        forceUseAsPickup: Boolean = false,
+        reverseGeocoder: suspend (Double, Double) -> Result<String>,
+        nearbyFetcher: suspend (Double, Double) -> retrofit2.Response<NearbyVehiclesResponse>
+    ) {
+        if (!NativeLocationEvaluator.isValidCoordinate(lat, lng)) return
+
+        _liveDeviceLocation.value = RiderLocationSample(
+            latitude = lat,
+            longitude = lng,
+            provider = "gps",
+            accuracyMeters = 15f,
+            timestampMs = System.currentTimeMillis()
+        )
+
+        val currentDraft = _bookingDraft.value
+        // Once the rider confirms a manual pickup (MAP_PIN or SEARCH_RESULT), background GPS
+        // ticks must never overwrite it; refresh serviceability using the selected pickup instead.
+        if (!forceUseAsPickup && currentDraft.isPickupManuallyLocked) {
+            refreshPickupAvailabilityInternal(currentDraft.pickupLat, currentDraft.pickupLng, nearbyFetcher)
+            return
+        }
+
+        val movedFarEnough = !NativeLocationEvaluator.isValidCoordinate(currentDraft.pickupLat, currentDraft.pickupLng) ||
+            haversineMeters(currentDraft.pickupLat, currentDraft.pickupLng, lat, lng) >= 20.0
+        val shouldApplyPickup = forceUseAsPickup ||
+            currentDraft.pickupSource == PickupSource.UNSET ||
+            (currentDraft.pickupSource == PickupSource.CURRENT_LOCATION && movedFarEnough)
+
+        if (!shouldApplyPickup) {
+            val targetLat = if (currentDraft.hasValidPickup) currentDraft.pickupLat else lat
+            val targetLng = if (currentDraft.hasValidPickup) currentDraft.pickupLng else lng
+            refreshPickupAvailabilityInternal(targetLat, targetLng, nearbyFetcher)
+            return
+        }
+
+        val initialAddr = if (
+            !forceUseAsPickup &&
+            currentDraft.pickupSource == PickupSource.CURRENT_LOCATION &&
+            currentDraft.pickupAddress.isNotBlank() &&
+            !movedFarEnough
+        ) {
+            currentDraft.pickupAddress
+        } else {
+            formatCoordinateLabel(lat, lng)
+        }
+
+        _bookingDraft.value = currentDraft.copy(
+            pickupLat = lat,
+            pickupLng = lng,
+            pickupAddress = initialAddr,
+            pickupSource = PickupSource.CURRENT_LOCATION
+        )
+        _pickupStatusMessage.value = null
+
+        val shouldReverseGeocode = forceUseAsPickup ||
+            !lastGeocodedLat.isFinite() ||
             !lastGeocodedLng.isFinite() ||
-            needsPlaceholderReplace ||
+            initialAddr.startsWith("Selected Location") ||
             haversineMeters(lastGeocodedLat, lastGeocodedLng, lat, lng) >= 50.0
 
         coroutineScope {
             val geocodeJob = if (shouldReverseGeocode) {
                 async {
-                    try {
-                        val geoRes = NetworkClient.apiService.reverseGeocode(ReverseGeocodeRequest(lat, lng))
-                        if (geoRes.isSuccessful && geoRes.body() != null) {
-                            lastGeocodedLat = lat
-                            lastGeocodedLng = lng
-                            updatePickupLocation(lat, lng, geoRes.body()!!.formattedAddress)
+                    val resolved = reverseGeocoder(lat, lng).getOrNull()?.trim()
+                    if (!resolved.isNullOrBlank()) {
+                        val latest = _bookingDraft.value
+                        if (latest.pickupSource == PickupSource.CURRENT_LOCATION &&
+                            latest.pickupLat == lat &&
+                            latest.pickupLng == lng
+                        ) {
+                            _bookingDraft.value = latest.copy(pickupAddress = resolved)
                         }
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (_: Exception) {
                     }
                 }
             } else {
@@ -298,20 +600,7 @@ object RiderRepository {
             }
 
             val vehiclesJob = async {
-                try {
-                    val vehRes = NetworkClient.apiService.getNearbyVehicles(lat, lng)
-                    if (vehRes.isSuccessful && vehRes.body() != null) {
-                        val availability = vehRes.body()!!
-                        _pickupServiceability.value = availability
-                        _nearbyVehicles.value = availability.vehicles
-                    } else {
-                        _pickupServiceability.value = null
-                        _nearbyVehicles.value = emptyList()
-                    }
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (_: Exception) {
-                }
+                refreshPickupAvailabilityInternal(lat, lng, nearbyFetcher)
             }
 
             geocodeJob?.await()
@@ -861,13 +1150,67 @@ object RiderRepository {
         passengerPhone: String? = null,
         stops: List<IntermediateStopInput>? = _bookingDraft.value.stops.takeIf { it.isNotEmpty() }
     ): Result<ActiveRideDto> {
+        return createRideBookingInternal(
+            pickupAddress = pickupAddress,
+            destinationAddress = destinationAddress,
+            categoryId = categoryId,
+            estimateId = estimateId,
+            paymentMethod = paymentMethod,
+            bookingMode = bookingMode,
+            businessCostCenter = businessCostCenter,
+            pickupLat = pickupLat,
+            pickupLng = pickupLng,
+            destLat = destLat,
+            destLng = destLng,
+            bookingForSelf = bookingForSelf,
+            passengerName = passengerName,
+            passengerPhone = passengerPhone,
+            stops = stops
+        ) { req, idemKey ->
+            NetworkClient.apiService.requestRide(req, idemKey)
+        }
+    }
+
+    internal suspend fun createRideBookingInternal(
+        pickupAddress: String,
+        destinationAddress: String,
+        categoryId: String,
+        estimateId: String? = null,
+        paymentMethod: String = "UPI",
+        bookingMode: String = "STANDARD",
+        businessCostCenter: String? = null,
+        pickupLat: Double,
+        pickupLng: Double,
+        destLat: Double,
+        destLng: Double,
+        bookingForSelf: Boolean = true,
+        passengerName: String? = null,
+        passengerPhone: String? = null,
+        stops: List<IntermediateStopInput>? = _bookingDraft.value.stops.takeIf { it.isNotEmpty() },
+        userIdProvider: () -> String? = { NetworkClient.currentUserId() },
+        sessionStore: CheckoutSessionStore = NetworkClient.checkoutSessionStore,
+        onRideCreated: ((ActiveRideDto) -> Unit)? = { ride ->
+            _activeRide.value = ride
+            RiderWebSocketClient.connectRideTracking(ride.id)
+            startActiveRideSyncLoop(ride.id)
+        },
+        sender: suspend (RideBookingRequest, String) -> retrofit2.Response<ActiveRideDto>
+    ): Result<ActiveRideDto> {
+        val cleanPickup = pickupAddress.trim()
+        val cleanDest = destinationAddress.trim()
+        if (!NativeLocationEvaluator.isValidCoordinate(pickupLat, pickupLng) || cleanPickup.isBlank()) {
+            return Result.failure(IllegalStateException("Valid pickup location and coordinates are required before booking."))
+        }
+        if (!NativeLocationEvaluator.isValidCoordinate(destLat, destLng) || cleanDest.isBlank()) {
+            return Result.failure(IllegalStateException("Valid destination location and coordinates are required before booking."))
+        }
         return try {
             clearCompletedRide()
             val request = RideBookingRequest(
                 estimateId = estimateId,
                 categoryId = categoryId,
-                pickupAddress = pickupAddress,
-                destinationAddress = destinationAddress,
+                pickupAddress = cleanPickup,
+                destinationAddress = cleanDest,
                 pickupLatitude = pickupLat,
                 pickupLongitude = pickupLng,
                 destinationLatitude = destLat,
@@ -883,16 +1226,14 @@ object RiderRepository {
             val bookingFingerprint = MessageDigest.getInstance("SHA-256")
                 .digest(request.copy(estimateId = null).toString().toByteArray(Charsets.UTF_8))
                 .joinToString("") { "%02x".format(it.toInt() and 0xff) }
-            val bookingIntentKey = "RIDE_BOOKING_${NetworkClient.currentUserId() ?: "unknown"}_$bookingFingerprint"
-            val idempotencyKey = NetworkClient.checkoutSessionStore
+            val bookingIntentKey = "RIDE_BOOKING_${userIdProvider() ?: "unknown"}_$bookingFingerprint"
+            val idempotencyKey = sessionStore
                 .getOrCreateScopedIdempotencyKey(bookingIntentKey, "ride_booking")
-            val response = NetworkClient.apiService.requestRide(request, idempotencyKey)
+            val response = sender(request, idempotencyKey)
             if (response.isSuccessful && response.body() != null) {
                 val ride = resolveActiveRideFields(response.body()!!)
-                NetworkClient.checkoutSessionStore.clearScopedIdempotencyKey(bookingIntentKey)
-                _activeRide.value = ride
-                RiderWebSocketClient.connectRideTracking(ride.id)
-                startActiveRideSyncLoop(ride.id)
+                sessionStore.clearScopedIdempotencyKey(bookingIntentKey)
+                onRideCreated?.invoke(ride)
                 Result.success(ride)
             } else {
                 val raw = response.errorBody()?.string()
@@ -1280,23 +1621,31 @@ object RiderRepository {
         )
     )
 
-    suspend fun ensureMapboxTokenReady(): String {
-        val localToken = NetworkClient.mapboxPublicToken.trim()
-        val resolved = if (localToken.isNotBlank()) {
-            localToken
-        } else {
+    suspend fun ensureMapboxTokenReady(forceRefresh: Boolean = false): String {
+        val localToken = MapboxTokenAndErrorEvaluator.sanitizePublicToken(NetworkClient.mapboxPublicToken)
+        if (!forceRefresh && localToken.isNotBlank()) {
+            _mapboxPublicToken.value = localToken
             try {
-                val res = NetworkClient.apiService.getMapboxConfig()
-                (res.body()?.get("mapbox_public_token") as? String)?.trim().orEmpty()
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: Exception) {
-                ""
+                withContext(Dispatchers.Main) {
+                    com.mapbox.common.MapboxOptions.accessToken = localToken
+                }
+            } catch (_: Throwable) {
             }
+            return localToken
         }
+        val remoteToken = try {
+            val res = NetworkClient.apiService.getMapboxConfig()
+            val raw = (res.body()?.get("mapbox_public_token") as? String)?.trim().orEmpty()
+            MapboxTokenAndErrorEvaluator.sanitizePublicToken(raw)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            ""
+        }
+        val resolved = remoteToken.ifBlank { localToken }
+        NetworkClient.mapboxPublicToken = resolved
+        _mapboxPublicToken.value = resolved
         if (resolved.isNotBlank()) {
-            NetworkClient.mapboxPublicToken = resolved
-            _mapboxPublicToken.value = resolved
             try {
                 withContext(Dispatchers.Main) {
                     com.mapbox.common.MapboxOptions.accessToken = resolved
@@ -1307,7 +1656,54 @@ object RiderRepository {
         return resolved
     }
 
-    private suspend fun resolveMapboxPublicToken(): String = ensureMapboxTokenReady()
+    suspend fun verifyMapboxAccess(
+        styleUri: String = "mapbox://styles/mapbox/dark-v11",
+        forceRefresh: Boolean = false
+    ): MapboxAccessCheckResult {
+        val httpClient = NetworkClient.newDirectClient(6, 6, false)
+        return verifyMapboxAccessInternal(
+            styleUri = styleUri,
+            forceRefresh = forceRefresh,
+            tokenFetcher = { refresh -> ensureMapboxTokenReady(forceRefresh = refresh) },
+            httpProbe = { url ->
+                try {
+                    val req = Request.Builder().url(url).get().build()
+                    httpClient.newCall(req).execute().use { resp ->
+                        val err = if (resp.isSuccessful) null else resp.body?.string()?.take(200)
+                        resp.code to err
+                    }
+                } catch (e: Exception) {
+                    0 to (e.message ?: "Network error while verifying Mapbox endpoints")
+                }
+            }
+        )
+    }
+
+    internal suspend fun verifyMapboxAccessInternal(
+        styleUri: String = "mapbox://styles/mapbox/dark-v11",
+        forceRefresh: Boolean = false,
+        tokenFetcher: suspend (Boolean) -> String,
+        httpProbe: (String) -> Pair<Int, String?>
+    ): MapboxAccessCheckResult {
+        val initialToken = tokenFetcher(forceRefresh).trim()
+        var result = MapboxTokenAndErrorEvaluator.verifyEndpointAccess(initialToken, styleUri, httpProbe)
+        if (!result.isReady && !forceRefresh &&
+            result.classification?.kind in listOf(
+                MapboxErrorKind.INVALID_TOKEN,
+                MapboxErrorKind.UNAUTHORIZED_401,
+                MapboxErrorKind.FORBIDDEN_403
+            )
+        ) {
+            val refreshedToken = tokenFetcher(true).trim()
+            if (refreshedToken.isNotBlank() && refreshedToken != initialToken) {
+                result = MapboxTokenAndErrorEvaluator.verifyEndpointAccess(refreshedToken, styleUri, httpProbe)
+            }
+        }
+        _mapboxAccessState.value = result
+        return result
+    }
+
+    private suspend fun resolveMapboxPublicToken(): String = ensureMapboxTokenReady(forceRefresh = false)
 
     // --- Mapbox Live Places & Routing ---
     suspend fun suggestPlaces(
@@ -1563,23 +1959,57 @@ object RiderRepository {
         destLat: Double? = null,
         destLng: Double? = null
     ): Result<Boolean> {
+        return scheduleRideBookingInternal(
+            pickup = pickup,
+            dest = dest,
+            pickupTimeIso = pickupTimeIso,
+            pickupLat = pickupLat,
+            pickupLng = pickupLng,
+            destLat = destLat,
+            destLng = destLng,
+            categoriesProvider = { _categories.value },
+            categoriesFetcher = { fetchVehicleCategories() },
+            estimateFetcher = { req -> NetworkClient.apiService.getFareEstimate(req) },
+            scheduleSender = { payload, idemKey -> NetworkClient.apiService.scheduleRide(payload, idemKey) }
+        )
+    }
+
+    internal suspend fun scheduleRideBookingInternal(
+        pickup: String,
+        dest: String,
+        pickupTimeIso: String,
+        pickupLat: Double? = null,
+        pickupLng: Double? = null,
+        destLat: Double? = null,
+        destLng: Double? = null,
+        categoriesProvider: () -> List<VehicleCategoryDto> = { _categories.value },
+        categoriesFetcher: suspend () -> Result<List<VehicleCategoryDto>>,
+        estimateFetcher: suspend (FareEstimateRequest) -> retrofit2.Response<FareEstimateDetailDto>,
+        userIdProvider: () -> String? = { NetworkClient.currentUserId() },
+        sessionStore: CheckoutSessionStore = NetworkClient.checkoutSessionStore,
+        scheduleSender: suspend (Map<String, Any>, String) -> retrofit2.Response<Map<String, Any>>
+    ): Result<Boolean> {
         return try {
             val draft = _bookingDraft.value
+            val cleanPickup = pickup.trim().ifBlank { draft.pickupAddress.trim() }
+            val cleanDest = dest.trim().ifBlank { draft.destinationAddress.trim() }
             val pLat = pickupLat ?: draft.pickupLat
             val pLng = pickupLng ?: draft.pickupLng
             val dLat = destLat ?: draft.destinationLat
             val dLng = destLng ?: draft.destinationLng
 
             if (!NativeLocationEvaluator.isValidCoordinate(pLat, pLng) ||
-                !NativeLocationEvaluator.isValidCoordinate(dLat, dLng)
+                !NativeLocationEvaluator.isValidCoordinate(dLat, dLng) ||
+                cleanPickup.isBlank() ||
+                cleanDest.isBlank()
             ) {
                 return Result.failure(
                     IllegalStateException("Valid pickup and destination coordinates are required to schedule a ride.")
                 )
             }
 
-            if (_categories.value.isEmpty()) {
-                val categoriesResult = fetchVehicleCategories()
+            if (categoriesProvider().isEmpty()) {
+                val categoriesResult = categoriesFetcher()
                 if (categoriesResult.isFailure) {
                     return Result.failure(
                         categoriesResult.exceptionOrNull()
@@ -1587,13 +2017,14 @@ object RiderRepository {
                     )
                 }
             }
-            val selectedCategory = _categories.value.firstOrNull {
+            val availableCategories = categoriesProvider()
+            val selectedCategory = availableCategories.firstOrNull {
                 it.id == draft.selectedCategoryCode || it.code == draft.selectedCategoryCode
             } ?: return Result.failure(
                 IllegalStateException("Select an active vehicle category before scheduling a ride.")
             )
 
-            val estimateResponse = NetworkClient.apiService.getFareEstimate(
+            val estimateResponse = estimateFetcher(
                 FareEstimateRequest(
                     categoryId = selectedCategory.id,
                     pickupLatitude = pLat,
@@ -1611,11 +2042,11 @@ object RiderRepository {
                 return Result.failure(IllegalStateException(error))
             }
 
-            val bookingPayload = mapOf(
+            val bookingPayload = mapOf<String, Any>(
                 "estimate_id" to estimate.estimateId,
                 "category_id" to selectedCategory.id,
-                "pickup_address" to pickup,
-                "destination_address" to dest,
+                "pickup_address" to cleanPickup,
+                "destination_address" to cleanDest,
                 "pickup_latitude" to pLat,
                 "pickup_longitude" to pLng,
                 "destination_latitude" to dLat,
@@ -1630,12 +2061,12 @@ object RiderRepository {
                         .toByteArray(Charsets.UTF_8)
                 )
                 .joinToString("") { "%02x".format(it.toInt() and 0xff) }
-            val bookingIntentKey = "SCHEDULED_RIDE_${NetworkClient.currentUserId() ?: "unknown"}_$bookingFingerprint"
-            val idempotencyKey = NetworkClient.checkoutSessionStore
+            val bookingIntentKey = "SCHEDULED_RIDE_${userIdProvider() ?: "unknown"}_$bookingFingerprint"
+            val idempotencyKey = sessionStore
                 .getOrCreateScopedIdempotencyKey(bookingIntentKey, "scheduled_ride")
-            val res = NetworkClient.apiService.scheduleRide(bookingPayload, idempotencyKey)
+            val res = scheduleSender(bookingPayload, idempotencyKey)
             if (res.isSuccessful) {
-                NetworkClient.checkoutSessionStore.clearScopedIdempotencyKey(bookingIntentKey)
+                sessionStore.clearScopedIdempotencyKey(bookingIntentKey)
                 Result.success(true)
             } else {
                 val error = parseApiErrorMessage(
@@ -1644,6 +2075,8 @@ object RiderRepository {
                 )
                 Result.failure(IllegalStateException(error))
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Result.failure(e)
         }

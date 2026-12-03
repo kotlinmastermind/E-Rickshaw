@@ -8,6 +8,7 @@ import android.util.Base64
 import android.util.Log
 import androidx.core.content.edit
 import com.vaisentra.mobility.driver.BuildConfig
+import com.vaisentra.mobility.driver.R
 import okhttp3.Cache
 import okhttp3.ConnectionPool
 import okhttp3.Interceptor
@@ -53,6 +54,7 @@ object DriverNetworkClient {
     private var sharedPrefs: SharedPreferences? = null
     @Volatile private var pendingOtpPhone: String? = null
     @Volatile private var pendingOtpCooldownUntilMs: Long = 0L
+    @Volatile var mapboxPublicToken: String = ""
     var onAuthExpired: (() -> Unit)? = null
 
     fun init(context: Context) {
@@ -60,6 +62,18 @@ object DriverNetworkClient {
         val appCtx = context.applicationContext
         appContext = appCtx
         sharedPrefs = appCtx.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+        val resourceToken = try {
+            appCtx.getString(R.string.mapbox_access_token).trim()
+        } catch (_: Exception) {
+            ""
+        }
+        val buildToken = try {
+            BuildConfig.MAPBOX_PUBLIC_TOKEN.trim()
+        } catch (_: Exception) {
+            ""
+        }
+        val candidateToken = resourceToken.ifEmpty { buildToken }
+        mapboxPublicToken = DriverMapboxTokenAndErrorEvaluator.sanitizePublicToken(candidateToken)
         if (BuildConfig.DEBUG) {
             val savedBaseUrl = sharedPrefs?.getString(KEY_CUSTOM_BASE_URL, null)
             if (!savedBaseUrl.isNullOrBlank()) {

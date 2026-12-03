@@ -2,7 +2,6 @@ package com.vaisentra.mobility.driver
 
 import android.app.Application
 import android.util.Log
-import com.mapbox.common.MapboxOptions
 import com.vaisentra.mobility.driver.data.DriverLocationManager
 import com.vaisentra.mobility.driver.data.DriverNetworkClient
 import com.vaisentra.mobility.driver.data.DriverRepository
@@ -36,18 +35,14 @@ class DriverApplication : Application() {
         DriverLocationManager.init(this)
         DriverFcmManager.init(this)
 
-        // Seed build-time Mapbox token if present before first map render.
-        val buildTimeMapboxToken = getString(R.string.mapbox_access_token).trim()
-        if (buildTimeMapboxToken.isNotBlank()) {
-            MapboxOptions.accessToken = buildTimeMapboxToken
-            DriverRepository.setMapboxToken(buildTimeMapboxToken)
-        }
+        // Seed validated build-time public Mapbox token into repository without blocking startup UI thread.
+        DriverRepository.seedConfiguredMapboxToken(DriverNetworkClient.mapboxPublicToken)
 
-        // Defer non-critical disk/Firebase/network startup off pre-first-frame UI thread.
+        // Defer disk/Firebase/Mapbox SDK token binding off pre-first-frame UI thread.
         appScope.launch {
+            DriverRepository.ensureMapboxTokenReady()
             DriverRepository.initProfilePhoto()
             DriverFcmManager.syncTokenIfAuthenticated(this@DriverApplication)
-            DriverRepository.fetchMapConfig()
         }
 
         // Retrofit and WebSocket clients both read DriverNetworkClient.baseUrl.

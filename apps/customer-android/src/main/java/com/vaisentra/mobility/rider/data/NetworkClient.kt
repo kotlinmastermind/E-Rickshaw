@@ -67,11 +67,18 @@ object NetworkClient {
         val prefs = appCtx.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
         sharedPrefs = prefs
 
-        mapboxPublicToken = try {
+        val resourceToken = try {
             appCtx.getString(com.vaisentra.mobility.rider.R.string.mapbox_access_token).trim()
         } catch (_: Exception) {
             ""
         }
+        val buildToken = try {
+            com.vaisentra.mobility.rider.BuildConfig.MAPBOX_PUBLIC_TOKEN.trim()
+        } catch (_: Exception) {
+            ""
+        }
+        val candidateToken = resourceToken.ifEmpty { buildToken }
+        mapboxPublicToken = MapboxTokenAndErrorEvaluator.sanitizePublicToken(candidateToken)
 
         authToken = readTokenFromPrefs(prefs, KEY_TOKEN_ENC, KEY_TOKEN)
         refreshToken = readTokenFromPrefs(prefs, KEY_REFRESH_TOKEN_ENC, KEY_REFRESH_TOKEN)

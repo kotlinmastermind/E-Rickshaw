@@ -17,9 +17,13 @@ import java.util.concurrent.ConcurrentHashMap
 import okhttp3.MediaType.Companion.toMediaTypeOrNull
 import okhttp3.MultipartBody
 import okhttp3.RequestBody.Companion.toRequestBody
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.withContext
+import java.net.HttpURLConnection
+import java.net.URL
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -139,32 +143,142 @@ object DriverRepository {
     private val _mapboxAccessToken = MutableStateFlow("")
     val mapboxAccessToken: StateFlow<String> = _mapboxAccessToken.asStateFlow()
 
+    private val _mapboxAccessState = MutableStateFlow<DriverMapboxAccessCheckResult?>(null)
+    val mapboxAccessState: StateFlow<DriverMapboxAccessCheckResult?> = _mapboxAccessState.asStateFlow()
+
+    private val _mapboxTilesRenderedCount = MutableStateFlow(0)
+    val mapboxTilesRenderedCount: StateFlow<Int> = _mapboxTilesRenderedCount.asStateFlow()
+
+    internal fun recordMapboxTilesRendered() {
+        _mapboxTilesRenderedCount.value = _mapboxTilesRenderedCount.value + 1
+    }
+
     internal var elapsedRealtimeProvider: () -> Long = { SystemClock.elapsedRealtime() }
     private val otpCooldownDeadlinesMs = ConcurrentHashMap<String, Long>()
     private val otpIdempotencyKeys = ConcurrentHashMap<String, String>()
 
+    fun seedConfiguredMapboxToken(token: String) {
+        val valid = DriverMapboxTokenAndErrorEvaluator.sanitizePublicToken(token)
+        if (valid.isNotBlank()) {
+            DriverNetworkClient.mapboxPublicToken = valid
+            _mapboxAccessToken.value = valid
+        }
+    }
+
     fun setMapboxToken(token: String) {
-        val clean = token.trim()
-        if (clean.isNotBlank()) {
-            _mapboxAccessToken.value = clean
+        val valid = DriverMapboxTokenAndErrorEvaluator.sanitizePublicToken(token)
+        if (valid.isNotBlank()) {
+            DriverNetworkClient.mapboxPublicToken = valid
+            _mapboxAccessToken.value = valid
             try {
-                MapboxOptions.accessToken = clean
+                MapboxOptions.accessToken = valid
             } catch (_: Throwable) {
                 // Safe no-op in JVM unit test environments without Mapbox native libs.
             }
         }
     }
 
+    suspend fun ensureMapboxTokenReady(forceRefresh: Boolean = false): String {
+        val localToken = DriverMapboxTokenAndErrorEvaluator.sanitizePublicToken(
+            _mapboxAccessToken.value.ifBlank { DriverNetworkClient.mapboxPublicToken }
+        )
+        if (!forceRefresh && localToken.isNotBlank()) {
+            DriverNetworkClient.mapboxPublicToken = localToken
+            _mapboxAccessToken.value = localToken
+            try {
+                withContext(Dispatchers.Main) {
+                    MapboxOptions.accessToken = localToken
+                }
+            } catch (_: Throwable) {
+            }
+            return localToken
+        }
+        val remoteToken = try {
+            val res = DriverNetworkClient.apiService.getLocationConfig()
+            val raw = res.body()?.mapboxPublicToken?.trim().orEmpty()
+            DriverMapboxTokenAndErrorEvaluator.sanitizePublicToken(raw)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "ensureMapboxTokenReady remote fetch failed: ${e.message}")
+            ""
+        }
+        val resolved = remoteToken.ifBlank { localToken }
+        DriverNetworkClient.mapboxPublicToken = resolved
+        _mapboxAccessToken.value = resolved
+        if (resolved.isNotBlank()) {
+            try {
+                withContext(Dispatchers.Main) {
+                    MapboxOptions.accessToken = resolved
+                }
+            } catch (_: Throwable) {
+            }
+        }
+        return resolved
+    }
+
+    suspend fun verifyMapboxAccess(
+        styleUri: String = "mapbox://styles/mapbox/dark-v11",
+        forceRefresh: Boolean = false
+    ): DriverMapboxAccessCheckResult = withContext(Dispatchers.IO) {
+        verifyMapboxAccessWithDependencies(
+            styleUri = styleUri,
+            forceRefresh = forceRefresh,
+            tokenFetcher = { refresh -> ensureMapboxTokenReady(forceRefresh = refresh) },
+            httpProbe = { targetUrl ->
+                var conn: HttpURLConnection? = null
+                try {
+                    conn = (URL(targetUrl).openConnection() as HttpURLConnection).apply {
+                        connectTimeout = 6000
+                        readTimeout = 6000
+                        requestMethod = "GET"
+                    }
+                    val code = conn.responseCode
+                    val err = if (code >= 400) conn.errorStream?.bufferedReader()?.use { it.readText() } else null
+                    code to err
+                } catch (e: Exception) {
+                    0 to (e.message ?: "Network error")
+                } finally {
+                    conn?.disconnect()
+                }
+            }
+        )
+    }
+
+    internal suspend fun verifyMapboxAccessWithDependencies(
+        styleUri: String = "mapbox://styles/mapbox/dark-v11",
+        forceRefresh: Boolean = false,
+        tokenFetcher: suspend (Boolean) -> String,
+        httpProbe: (String) -> Pair<Int, String?>
+    ): DriverMapboxAccessCheckResult {
+        val initialToken = tokenFetcher(forceRefresh).trim()
+        var result = DriverMapboxTokenAndErrorEvaluator.verifyEndpointAccess(initialToken, styleUri, httpProbe)
+        if (!result.isReady && !forceRefresh &&
+            result.classification?.kind in listOf(
+                DriverMapboxErrorKind.INVALID_TOKEN,
+                DriverMapboxErrorKind.UNAUTHORIZED_401,
+                DriverMapboxErrorKind.FORBIDDEN_403
+            )
+        ) {
+            val refreshedToken = tokenFetcher(true).trim()
+            if (refreshedToken.isNotBlank() && refreshedToken != initialToken) {
+                result = DriverMapboxTokenAndErrorEvaluator.verifyEndpointAccess(refreshedToken, styleUri, httpProbe)
+            }
+        }
+        _mapboxAccessState.value = result
+        return result
+    }
+
     suspend fun fetchMapConfig(): Result<String> {
         return try {
-            val res = DriverNetworkClient.apiService.getLocationConfig()
-            val token = res.body()?.mapboxPublicToken?.trim().orEmpty()
-            if (res.isSuccessful && token.isNotBlank()) {
-                setMapboxToken(token)
+            val token = ensureMapboxTokenReady(forceRefresh = true)
+            if (token.isNotBlank()) {
                 Result.success(token)
             } else {
-                Result.failure(IllegalStateException("Map config unavailable: HTTP ${res.code()}"))
+                Result.failure(IllegalStateException("Valid public Mapbox (pk.) token unavailable"))
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Log.w(TAG, "fetchMapConfig exception: ${e.message}")
             Result.failure(e)

@@ -615,8 +615,22 @@ async def calculate_distance_matrix(payload: MatrixPayload):
 async def get_map_config():
     """Returns Mapbox client configuration, public token, and map style vector URLs."""
     from backend.core.config import settings
+    raw_token = (settings.MAPBOX_PUBLIC_TOKEN or "").strip()
+    is_secret_misconfig = raw_token.lower().startswith("sk.")
+    placeholder_fragments = ("placeholder", "changeme", "your_token", "your-token", "your_mapbox", "<mapbox", "example")
+    is_valid_public = (
+        not is_secret_misconfig
+        and raw_token.startswith("pk.")
+        and len(raw_token) >= 20
+        and not any(ch.isspace() for ch in raw_token)
+        and not any(frag in raw_token.lower() for frag in placeholder_fragments)
+    )
+    safe_public_token = raw_token if is_valid_public else ""
     return {
-        "mapbox_public_token": settings.MAPBOX_PUBLIC_TOKEN or "",
+        "mapbox_public_token": safe_public_token,
+        "token_configured": bool(safe_public_token),
+        "token_valid_prefix": is_valid_public,
+        "has_secret_token_misconfiguration": is_secret_misconfig,
         "default_center": {"latitude": 28.6139, "longitude": 77.2090},
         "styles": {
             "streets": "mapbox://styles/mapbox/streets-v12",

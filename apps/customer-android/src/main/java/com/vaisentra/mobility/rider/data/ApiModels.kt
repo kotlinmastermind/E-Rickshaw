@@ -541,17 +541,34 @@ data class RiderLogoutRequest(
     @SerializedName("fcm_token") val fcmToken: String? = null
 )
 
+enum class PickupSource {
+    UNSET,
+    CURRENT_LOCATION,
+    MAP_PIN,
+    SEARCH_RESULT
+}
+
 data class BookingDraftState(
-    val pickupAddress: String = "Fetching current location...",
+    val pickupAddress: String = "",
     val pickupLat: Double = 0.0,
     val pickupLng: Double = 0.0,
+    val pickupSource: PickupSource = PickupSource.UNSET,
     val destinationAddress: String = "",
     val destinationLat: Double = 0.0,
     val destinationLng: Double = 0.0,
     val selectedCategoryCode: String = "E_RICKSHAW_STANDARD",
     val paymentMethod: String = "UPI",
     val stops: List<IntermediateStopInput> = emptyList()
-)
+) {
+    val hasValidPickup: Boolean
+        get() = NativeLocationEvaluator.isValidCoordinate(pickupLat, pickupLng) &&
+            pickupSource != PickupSource.UNSET &&
+            pickupAddress.isNotBlank()
+
+    val isPickupManuallyLocked: Boolean
+        get() = (pickupSource == PickupSource.MAP_PIN || pickupSource == PickupSource.SEARCH_RESULT) &&
+            NativeLocationEvaluator.isValidCoordinate(pickupLat, pickupLng)
+}
 
 // --- B2B Corporate Billing & Enterprise DTOs ---
 data class CorporateRegistrationRequest(
