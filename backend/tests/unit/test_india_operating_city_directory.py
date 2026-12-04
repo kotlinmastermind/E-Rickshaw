@@ -851,3 +851,605 @@ async def test_geofence_update_and_activation_enforce_registered_active_city_and
             assert reactivate_ok.json()["is_active"] is True
     finally:
         app.dependency_overrides.pop(get_current_admin, None)
+
+
+def _run_alembic_cli(db_url: str, *args: str):
+    import os
+    import subprocess
+    import sys
+
+    env = os.environ.copy()
+    env["TESTING"] = "1"
+    env["DATABASE_URL_SYNC"] = db_url
+    return subprocess.run(
+        [sys.executable, "-m", "alembic", *args],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+
+def _sqlite_indexes(engine, table_name: str) -> set[str]:
+    from sqlalchemy import text
+
+    with engine.connect() as conn:
+        return set(
+            conn.execute(
+                text("SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = :tbl"),
+                {"tbl": table_name},
+            ).scalars()
+        )
+
+
+def _sqlite_columns(engine, table_name: str) -> set[str]:
+    from sqlalchemy import inspect
+
+    return {col["name"] for col in inspect(engine).get_columns(table_name)}
+
+
+def _create_legacy_multi_city_table(
+    engine,
+    *,
+    with_state_code: bool = False,
+    with_state_index: bool = False,
+    with_unique_city_index: bool = False,
+) -> None:
+    from sqlalchemy import text
+
+    state_col_sql = ", state_code VARCHAR(8)" if with_state_code else ""
+    with engine.begin() as conn:
+        conn.execute(text(
+            f"""
+            CREATE TABLE multi_city_operating_configs (
+                id VARCHAR(36) PRIMARY KEY,
+                city_code VARCHAR(32),
+                city_name VARCHAR(128),
+                country VARCHAR(64),
+                timezone VARCHAR(64),
+                tax_rate_percentage FLOAT,
+                min_fare_cents INTEGER,
+                is_active BOOLEAN
+                {state_col_sql}
+            )
+            """
+        ))
+        if with_state_index:
+            conn.execute(text(
+                "CREATE INDEX ix_multi_city_operating_configs_state_code "
+                "ON multi_city_operating_configs (state_code)"
+            ))
+        if with_unique_city_index:
+            conn.execute(text(
+                "CREATE UNIQUE INDEX ix_multi_city_operating_configs_city_code_unique "
+                "ON multi_city_operating_configs (lower(city_code)) "
+                "WHERE city_code IS NOT NULL"
+            ))
+
+
+def test_migration_20261204_01_legacy_table_upgrade_and_state_code_backfill(tmp_path):
+    import json
+    from sqlalchemy import create_engine, inspect, text
+
+    db_file = tmp_path / "legacy_backfill.db"
+    db_url = f"sqlite:///{db_file}"
+    engine = create_engine(db_url)
+    try:
+        _create_legacy_multi_city_table(engine)
+        with engine.begin() as conn:
+            conn.execute(text(
+                "INSERT INTO multi_city_operating_configs "
+                "(id, city_code, city_name, country, timezone, is_active) VALUES "
+                "('1', 'Patna', 'Patna', 'IND', 'Asia/Kolkata', 1), "
+                "('2', 'mumbai', 'Mumbai', 'IND', 'Asia/Kolkata', 1), "
+                "('3', 'LUCKNOW', 'Lucknow', 'IND', 'Asia/Kolkata', 1), "
+                "('4', 'Bengaluru', 'Bengaluru', 'IND', 'Asia/Kolkata', 1), "
+                "('5', 'CUSTOM', 'Custom Town', 'IND', 'Asia/Kolkata', 1), "
+                "('6', NULL, 'Null City Code', 'IND', 'Asia/Kolkata', 1)"
+            ))
+
+        stamp = _run_alembic_cli(db_url, "stamp", "20261202_01")
+        assert stamp.returncode == 0, stamp.stderr
+
+        up = _run_alembic_cli(db_url, "upgrade", "20261204_01")
+        assert up.returncode == 0, up.stderr
+
+        assert "state_code" in _sqlite_columns(engine, "multi_city_operating_configs")
+        indexes = _sqlite_indexes(engine, "multi_city_operating_configs")
+        assert "ix_multi_city_operating_configs_state_code" in indexes
+        assert "ix_multi_city_operating_configs_city_code_unique" in indexes
+        assert "_alembic_migration_ownership" in set(inspect(engine).get_table_names())
+
+        with engine.connect() as conn:
+            rows = dict(conn.execute(
+                text("SELECT id, state_code FROM multi_city_operating_configs")
+            ).all())
+            assert rows == {
+                "1": "BR",
+                "2": "MH",
+                "3": "UP",
+                "4": "KA",
+                "5": None,
+                "6": None,
+            }
+            ownership_raw = conn.execute(
+                text("SELECT ownership_json FROM _alembic_migration_ownership WHERE revision = '20261204_01'")
+            ).scalar_one()
+            assert json.loads(ownership_raw) == {
+                "created_ownership_table": True,
+                "created_table": False,
+                "created_state_code": True,
+                "created_state_code_index": True,
+                "created_city_code_unique_index": True,
+            }
+    finally:
+        engine.dispose()
+
+
+def test_migration_20261204_01_downgrade_removes_only_created_objects_and_cleans_metadata(tmp_path):
+    from sqlalchemy import create_engine, inspect, text
+
+    db_file = tmp_path / "legacy_downgrade.db"
+    db_url = f"sqlite:///{db_file}"
+    engine = create_engine(db_url)
+    try:
+        _create_legacy_multi_city_table(engine)
+        with engine.begin() as conn:
+            conn.execute(text(
+                "INSERT INTO multi_city_operating_configs "
+                "(id, city_code, city_name, country, timezone, is_active) VALUES "
+                "('1', 'PATNA', 'Patna', 'IND', 'Asia/Kolkata', 1)"
+            ))
+
+        assert _run_alembic_cli(db_url, "stamp", "20261202_01").returncode == 0
+        # Upgrade in process 1
+        up = _run_alembic_cli(db_url, "upgrade", "20261204_01")
+        assert up.returncode == 0, up.stderr
+
+        # Downgrade in separate process 2
+        down = _run_alembic_cli(db_url, "downgrade", "20261202_01")
+        assert down.returncode == 0, down.stderr
+
+        cols = _sqlite_columns(engine, "multi_city_operating_configs")
+        assert "state_code" not in cols
+        assert {"id", "city_code", "city_name", "country", "timezone", "is_active"}.issubset(cols)
+        indexes = _sqlite_indexes(engine, "multi_city_operating_configs")
+        assert "ix_multi_city_operating_configs_state_code" not in indexes
+        assert "ix_multi_city_operating_configs_city_code_unique" not in indexes
+        assert "_alembic_migration_ownership" not in set(inspect(engine).get_table_names())
+
+        with engine.connect() as conn:
+            city_name = conn.execute(
+                text("SELECT city_name FROM multi_city_operating_configs WHERE id = '1'")
+            ).scalar_one()
+            assert city_name == "Patna"
+    finally:
+        engine.dispose()
+
+
+def test_migration_20261204_01_preserves_preexisting_columns_and_indexes_on_downgrade(tmp_path):
+    from sqlalchemy import create_engine, inspect
+    from backend.domain.models.models import Base
+
+    # 1. Pre-existing schema created by Base.metadata.create_all()
+    db_meta = tmp_path / "metadata_created.db"
+    db_meta_url = f"sqlite:///{db_meta}"
+    meta_engine = create_engine(db_meta_url)
+    try:
+        Base.metadata.create_all(bind=meta_engine)
+        assert _run_alembic_cli(db_meta_url, "stamp", "20261202_01").returncode == 0
+        up = _run_alembic_cli(db_meta_url, "upgrade", "20261204_01")
+        assert up.returncode == 0, up.stderr
+        chk = _run_alembic_cli(db_meta_url, "check")
+        assert chk.returncode == 0, f"{chk.stdout}\n{chk.stderr}"
+
+        down = _run_alembic_cli(db_meta_url, "downgrade", "20261202_01")
+        assert down.returncode == 0, down.stderr
+        assert "state_code" in _sqlite_columns(meta_engine, "multi_city_operating_configs")
+        indexes = _sqlite_indexes(meta_engine, "multi_city_operating_configs")
+        assert "ix_multi_city_operating_configs_state_code" in indexes
+        assert "ix_multi_city_operating_configs_city_code_unique" in indexes
+        assert "_alembic_migration_ownership" not in set(inspect(meta_engine).get_table_names())
+    finally:
+        meta_engine.dispose()
+
+    # 2. Mixed legacy schema: state_code + state_code index pre-existed, unique index created by migration
+    db_mixed = tmp_path / "mixed_legacy.db"
+    db_mixed_url = f"sqlite:///{db_mixed}"
+    mixed_engine = create_engine(db_mixed_url)
+    try:
+        _create_legacy_multi_city_table(
+            mixed_engine,
+            with_state_code=True,
+            with_state_index=True,
+            with_unique_city_index=False,
+        )
+        assert _run_alembic_cli(db_mixed_url, "stamp", "20261202_01").returncode == 0
+        assert _run_alembic_cli(db_mixed_url, "upgrade", "20261204_01").returncode == 0
+        assert _run_alembic_cli(db_mixed_url, "downgrade", "20261202_01").returncode == 0
+
+        assert "state_code" in _sqlite_columns(mixed_engine, "multi_city_operating_configs")
+        mixed_indexes = _sqlite_indexes(mixed_engine, "multi_city_operating_configs")
+        assert "ix_multi_city_operating_configs_state_code" in mixed_indexes
+        assert "ix_multi_city_operating_configs_city_code_unique" not in mixed_indexes
+        assert "_alembic_migration_ownership" not in set(inspect(mixed_engine).get_table_names())
+    finally:
+        mixed_engine.dispose()
+
+
+def test_migration_20261204_01_rejects_case_insensitive_duplicate_city_codes(tmp_path):
+    import pytest
+    from sqlalchemy import create_engine, text
+    from sqlalchemy.exc import IntegrityError
+
+    # 1. Existing case-insensitive duplicates block upgrade without silent mutation or deletion
+    db_dup = tmp_path / "dup_legacy.db"
+    db_dup_url = f"sqlite:///{db_dup}"
+    dup_engine = create_engine(db_dup_url)
+    try:
+        _create_legacy_multi_city_table(dup_engine)
+        with dup_engine.begin() as conn:
+            conn.execute(text(
+                "INSERT INTO multi_city_operating_configs "
+                "(id, city_code, city_name, country, timezone, is_active) VALUES "
+                "('1', 'patna', 'Patna One', 'IND', 'Asia/Kolkata', 1), "
+                "('2', 'PATNA', 'Patna Two', 'IND', 'Asia/Kolkata', 1)"
+            ))
+        assert _run_alembic_cli(db_dup_url, "stamp", "20261202_01").returncode == 0
+        up_fail = _run_alembic_cli(db_dup_url, "upgrade", "20261204_01")
+        assert up_fail.returncode != 0
+
+        with dup_engine.connect() as conn:
+            rows = conn.execute(
+                text("SELECT id, city_code FROM multi_city_operating_configs ORDER BY id")
+            ).all()
+            assert rows == [("1", "patna"), ("2", "PATNA")]
+    finally:
+        dup_engine.dispose()
+
+    # 2. Upgraded table rejects case-insensitive duplicates while permitting NULL city_code rows
+    db_ok = tmp_path / "dup_enforced.db"
+    db_ok_url = f"sqlite:///{db_ok}"
+    ok_engine = create_engine(db_ok_url)
+    try:
+        _create_legacy_multi_city_table(ok_engine)
+        assert _run_alembic_cli(db_ok_url, "stamp", "20261202_01").returncode == 0
+        assert _run_alembic_cli(db_ok_url, "upgrade", "20261204_01").returncode == 0
+        with ok_engine.begin() as conn:
+            conn.execute(text(
+                "INSERT INTO multi_city_operating_configs "
+                "(id, city_code, city_name, country, timezone, is_active) VALUES "
+                "('1', 'Surat', 'Surat', 'IND', 'Asia/Kolkata', 1), "
+                "('2', NULL, 'Unassigned A', 'IND', 'Asia/Kolkata', 1), "
+                "('3', NULL, 'Unassigned B', 'IND', 'Asia/Kolkata', 1)"
+            ))
+        with pytest.raises(IntegrityError):
+            with ok_engine.begin() as conn:
+                conn.execute(text(
+                    "INSERT INTO multi_city_operating_configs "
+                    "(id, city_code, city_name, country, timezone, is_active) VALUES "
+                    "('4', 'surat', 'Surat Duplicate', 'IND', 'Asia/Kolkata', 1)"
+                ))
+    finally:
+        ok_engine.dispose()
+
+
+def test_migration_20261204_01_upgrade_after_downgrade(tmp_path):
+    import json
+    from sqlalchemy import create_engine, inspect, text
+
+    db_file = tmp_path / "reupgrade.db"
+    db_url = f"sqlite:///{db_file}"
+    engine = create_engine(db_url)
+    try:
+        _create_legacy_multi_city_table(engine)
+        with engine.begin() as conn:
+            conn.execute(text(
+                "INSERT INTO multi_city_operating_configs "
+                "(id, city_code, city_name, country, timezone, is_active) VALUES "
+                "('1', 'PATNA', 'Patna', 'IND', 'Asia/Kolkata', 1)"
+            ))
+
+        assert _run_alembic_cli(db_url, "stamp", "20261202_01").returncode == 0
+        assert _run_alembic_cli(db_url, "upgrade", "20261204_01").returncode == 0
+        assert _run_alembic_cli(db_url, "downgrade", "20261202_01").returncode == 0
+        assert "state_code" not in _sqlite_columns(engine, "multi_city_operating_configs")
+        assert "_alembic_migration_ownership" not in set(inspect(engine).get_table_names())
+
+        reup = _run_alembic_cli(db_url, "upgrade", "20261204_01")
+        assert reup.returncode == 0, reup.stderr
+        assert "state_code" in _sqlite_columns(engine, "multi_city_operating_configs")
+        indexes = _sqlite_indexes(engine, "multi_city_operating_configs")
+        assert "ix_multi_city_operating_configs_state_code" in indexes
+        assert "ix_multi_city_operating_configs_city_code_unique" in indexes
+
+        with engine.connect() as conn:
+            state_val = conn.execute(
+                text("SELECT state_code FROM multi_city_operating_configs WHERE id = '1'")
+            ).scalar_one()
+            assert state_val == "BR"
+            ownership_raw = conn.execute(
+                text("SELECT ownership_json FROM _alembic_migration_ownership WHERE revision = '20261204_01'")
+            ).scalar_one()
+            assert json.loads(ownership_raw) == {
+                "created_ownership_table": True,
+                "created_table": False,
+                "created_state_code": True,
+                "created_state_code_index": True,
+                "created_city_code_unique_index": True,
+            }
+    finally:
+        engine.dispose()
+
+
+def test_migration_20261204_01_creates_absent_table_and_blocks_nonempty_downgrade(tmp_path):
+    import json
+    import pytest
+    from sqlalchemy import create_engine, inspect, text
+    from sqlalchemy.exc import IntegrityError
+
+    db_file = tmp_path / "absent_table.db"
+    db_url = f"sqlite:///{db_file}"
+    engine = create_engine(db_url)
+    try:
+        assert "multi_city_operating_configs" not in set(inspect(engine).get_table_names())
+        assert _run_alembic_cli(db_url, "stamp", "20261202_01").returncode == 0
+
+        up = _run_alembic_cli(db_url, "upgrade", "20261204_01")
+        assert up.returncode == 0, up.stderr
+
+        assert "multi_city_operating_configs" in set(inspect(engine).get_table_names())
+        cols = {col["name"]: col for col in inspect(engine).get_columns("multi_city_operating_configs")}
+        expected_cols = {
+            "id", "city_code", "city_name", "state_code", "country",
+            "timezone", "tax_rate_percentage", "min_fare_cents", "is_active",
+        }
+        assert set(cols.keys()) == expected_cols
+        assert cols["id"]["primary_key"] == 1
+        for nullable_col in expected_cols - {"id"}:
+            assert cols[nullable_col]["nullable"] is True
+
+        indexes = _sqlite_indexes(engine, "multi_city_operating_configs")
+        assert "ix_multi_city_operating_configs_state_code" in indexes
+        assert "ix_multi_city_operating_configs_city_code_unique" in indexes
+
+        with engine.connect() as conn:
+            ownership_raw = conn.execute(
+                text("SELECT ownership_json FROM _alembic_migration_ownership WHERE revision = '20261204_01'")
+            ).scalar_one()
+            assert json.loads(ownership_raw) == {
+                "created_ownership_table": True,
+                "created_table": True,
+                "created_state_code": False,
+                "created_state_code_index": True,
+                "created_city_code_unique_index": True,
+            }
+
+        with engine.begin() as conn:
+            conn.execute(text(
+                "INSERT INTO multi_city_operating_configs "
+                "(id, city_code, city_name, state_code, country, timezone, is_active) VALUES "
+                "('1', 'Jaipur', 'Jaipur', 'RJ', 'IND', 'Asia/Kolkata', 1), "
+                "('2', NULL, 'Null City', NULL, 'IND', 'Asia/Kolkata', 1)"
+            ))
+        with pytest.raises(IntegrityError):
+            with engine.begin() as conn:
+                conn.execute(text(
+                    "INSERT INTO multi_city_operating_configs "
+                    "(id, city_code, city_name, state_code, country, timezone, is_active) VALUES "
+                    "('3', 'JAIPUR', 'Jaipur Duplicate', 'RJ', 'IND', 'Asia/Kolkata', 1)"
+                ))
+
+        # Downgrade must refuse while migration-created table has records and preserve table, indexes, data & ownership
+        blocked_down = _run_alembic_cli(db_url, "downgrade", "20261202_01")
+        assert blocked_down.returncode != 0
+        assert "contains operating-city records" in blocked_down.stderr
+        assert "multi_city_operating_configs" in set(inspect(engine).get_table_names())
+        assert "_alembic_migration_ownership" in set(inspect(engine).get_table_names())
+        preserved_indexes = _sqlite_indexes(engine, "multi_city_operating_configs")
+        assert "ix_multi_city_operating_configs_state_code" in preserved_indexes
+        assert "ix_multi_city_operating_configs_city_code_unique" in preserved_indexes
+        with engine.connect() as conn:
+            row_count = conn.execute(text("SELECT COUNT(*) FROM multi_city_operating_configs")).scalar_one()
+            assert int(row_count) == 2
+            version_num = conn.execute(text("SELECT version_num FROM alembic_version")).scalar_one()
+            assert version_num == "20261204_01"
+
+        # Once table is emptied, downgrade removes table, indexes, and migration-created ownership metadata
+        with engine.begin() as conn:
+            conn.execute(text("DELETE FROM multi_city_operating_configs"))
+
+        down = _run_alembic_cli(db_url, "downgrade", "20261202_01")
+        assert down.returncode == 0, down.stderr
+        remaining_tables = set(inspect(engine).get_table_names())
+        assert "multi_city_operating_configs" not in remaining_tables
+        assert "_alembic_migration_ownership" not in remaining_tables
+
+        # Upgrade again after full-table downgrade
+        reup = _run_alembic_cli(db_url, "upgrade", "20261204_01")
+        assert reup.returncode == 0, reup.stderr
+        assert "multi_city_operating_configs" in set(inspect(engine).get_table_names())
+    finally:
+        engine.dispose()
+
+
+def test_migration_20261204_01_preserves_preexisting_and_legacy_ownership_table(tmp_path):
+    import json
+    from alembic.migration import MigrationContext
+    from alembic.operations import Operations
+    import importlib.util
+    from sqlalchemy import create_engine, inspect, text
+
+    # 1. Pre-existing empty _alembic_migration_ownership survives upgrade + downgrade
+    db_pre = tmp_path / "preexisting_ownership_table.db"
+    db_pre_url = f"sqlite:///{db_pre}"
+    pre_engine = create_engine(db_pre_url)
+    try:
+        with pre_engine.begin() as conn:
+            conn.execute(text(
+                "CREATE TABLE _alembic_migration_ownership "
+                "(revision VARCHAR(128) PRIMARY KEY, ownership_json TEXT NOT NULL)"
+            ))
+        assert _run_alembic_cli(db_pre_url, "stamp", "20261202_01").returncode == 0
+        up = _run_alembic_cli(db_pre_url, "upgrade", "20261204_01")
+        assert up.returncode == 0, up.stderr
+        with pre_engine.connect() as conn:
+            ownership_raw = conn.execute(
+                text("SELECT ownership_json FROM _alembic_migration_ownership WHERE revision = '20261204_01'")
+            ).scalar_one()
+            assert json.loads(ownership_raw)["created_ownership_table"] is False
+
+        down = _run_alembic_cli(db_pre_url, "downgrade", "20261202_01")
+        assert down.returncode == 0, down.stderr
+        assert "multi_city_operating_configs" not in set(inspect(pre_engine).get_table_names())
+        assert "_alembic_migration_ownership" in set(inspect(pre_engine).get_table_names())
+        with pre_engine.connect() as conn:
+            remaining = conn.execute(text("SELECT COUNT(*) FROM _alembic_migration_ownership")).scalar_one()
+            assert int(remaining) == 0
+    finally:
+        pre_engine.dispose()
+
+    # 2. Older ownership record lacking created_ownership_table flag defaults to preserving ownership table
+    spec = importlib.util.spec_from_file_location(
+        "mig_20261204_01",
+        "database/migrations/versions/20261204_01_india_operating_city_directory.py",
+    )
+    mig = importlib.util.module_from_spec(spec)
+    assert spec.loader is not None
+    spec.loader.exec_module(mig)
+
+    db_old = tmp_path / "older_ownership_record.db"
+    old_engine = create_engine(f"sqlite:///{db_old}")
+    try:
+        _create_legacy_multi_city_table(old_engine, with_state_code=True, with_state_index=True, with_unique_city_index=True)
+        with old_engine.begin() as conn:
+            conn.execute(text(
+                "CREATE TABLE _alembic_migration_ownership "
+                "(revision VARCHAR(128) PRIMARY KEY, ownership_json TEXT NOT NULL)"
+            ))
+            conn.execute(text(
+                "INSERT INTO _alembic_migration_ownership (revision, ownership_json) VALUES "
+                "('20261204_01', '{\"created_table\": false, \"created_state_code\": false, \"created_state_code_index\": false, \"created_city_code_unique_index\": true}')"
+            ))
+        with old_engine.begin() as conn:
+            ctx = MigrationContext.configure(conn)
+            with Operations.context(ctx):
+                mig.downgrade()
+
+        assert "_alembic_migration_ownership" in set(inspect(old_engine).get_table_names())
+        with old_engine.connect() as conn:
+            remaining = conn.execute(text("SELECT COUNT(*) FROM _alembic_migration_ownership")).scalar_one()
+            assert int(remaining) == 0
+    finally:
+        old_engine.dispose()
+
+
+def test_migration_20261204_01_repeated_execution_and_cycles_are_safe(tmp_path):
+    import importlib.util
+    import json
+    from alembic.migration import MigrationContext
+    from alembic.operations import Operations
+    from sqlalchemy import create_engine, inspect, text
+
+    spec = importlib.util.spec_from_file_location(
+        "mig_20261204_01",
+        "database/migrations/versions/20261204_01_india_operating_city_directory.py",
+    )
+    mig = importlib.util.module_from_spec(spec)
+    assert spec.loader is not None
+    spec.loader.exec_module(mig)
+
+    db_file = tmp_path / "repeated_exec.db"
+    db_url = f"sqlite:///{db_file}"
+    engine = create_engine(db_url)
+    try:
+        # Repeated upgrade() calls directly when table started absent preserve created_table=True
+        for _ in range(2):
+            with engine.begin() as conn:
+                ctx = MigrationContext.configure(conn)
+                with Operations.context(ctx):
+                    mig.upgrade()
+
+        assert "multi_city_operating_configs" in set(inspect(engine).get_table_names())
+        with engine.connect() as conn:
+            ownership_raw = conn.execute(
+                text("SELECT ownership_json FROM _alembic_migration_ownership WHERE revision = '20261204_01'")
+            ).scalar_one()
+            assert json.loads(ownership_raw)["created_table"] is True
+
+        # Repeated downgrade() calls directly remove created table on 1st call and no-op safely on 2nd
+        for _ in range(2):
+            with engine.begin() as conn:
+                ctx = MigrationContext.configure(conn)
+                with Operations.context(ctx):
+                    mig.downgrade()
+
+        tables_after_down = set(inspect(engine).get_table_names())
+        assert "multi_city_operating_configs" not in tables_after_down
+        assert "_alembic_migration_ownership" not in tables_after_down
+
+        # Repeated Alembic CLI upgrade/downgrade cycles on an existing legacy table preserve pre-existing table
+        _create_legacy_multi_city_table(engine)
+        assert _run_alembic_cli(db_url, "stamp", "20261202_01").returncode == 0
+        for _ in range(2):
+            assert _run_alembic_cli(db_url, "upgrade", "20261204_01").returncode == 0
+            assert "state_code" in _sqlite_columns(engine, "multi_city_operating_configs")
+            assert _run_alembic_cli(db_url, "downgrade", "20261202_01").returncode == 0
+            assert "multi_city_operating_configs" in set(inspect(engine).get_table_names())
+            assert "state_code" not in _sqlite_columns(engine, "multi_city_operating_configs")
+            assert "_alembic_migration_ownership" not in set(inspect(engine).get_table_names())
+    finally:
+        engine.dispose()
+
+
+def test_migration_20261204_01_retains_ownership_record_when_other_revisions_exist(tmp_path):
+    import importlib.util
+    from alembic.migration import MigrationContext
+    from alembic.operations import Operations
+    from sqlalchemy import create_engine, inspect, text
+
+    migration_path = (
+        "database/migrations/versions/20261204_01_india_operating_city_directory.py"
+    )
+    spec = importlib.util.spec_from_file_location("mig_20261204_01_shared_ownership", migration_path)
+    migration = importlib.util.module_from_spec(spec)
+    assert spec.loader is not None
+    spec.loader.exec_module(migration)
+
+    engine = create_engine(f"sqlite:///{tmp_path / 'shared_ownership.db'}")
+    try:
+        _create_legacy_multi_city_table(
+            engine,
+            with_state_code=True,
+            with_state_index=True,
+            with_unique_city_index=True,
+        )
+
+        with engine.begin() as conn:
+            conn.execute(text(
+                "CREATE TABLE _alembic_migration_ownership "
+                "(revision VARCHAR(128) PRIMARY KEY, ownership_json TEXT NOT NULL)"
+            ))
+            conn.execute(text(
+                "INSERT INTO _alembic_migration_ownership "
+                "(revision, ownership_json) VALUES "
+                "('20261204_01', '{\"created_ownership_table\": true, "
+                "\"created_table\": false, \"created_state_code\": false, "
+                "\"created_state_code_index\": false, "
+                "\"created_city_code_unique_index\": false}'), "
+                "('other_revision', '{\"created_table\": true}')"
+            ))
+
+            context = MigrationContext.configure(conn)
+            with Operations.context(context):
+                migration.downgrade()
+
+        assert "_alembic_migration_ownership" in set(inspect(engine).get_table_names())
+
+        with engine.connect() as conn:
+            revisions = set(conn.execute(text(
+                "SELECT revision FROM _alembic_migration_ownership"
+            )).scalars())
+        assert revisions == {"20261204_01", "other_revision"}
+    finally:
+        engine.dispose()
