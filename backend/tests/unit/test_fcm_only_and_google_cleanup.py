@@ -416,7 +416,8 @@ async def test_google_fonts_removed_and_navigation_defaults_non_google(db_sessio
     admin_html = Path("backend/static/admin/index.html").read_text(encoding="utf-8")
     assert "fonts.googleapis.com" not in admin_html
     assert "fonts.gstatic.com" not in admin_html
-    assert "system-ui" in admin_html
+    admin_css = Path("backend/static/admin/tailwind.css").read_text(encoding="utf-8")
+    assert "system-ui" in admin_css
 
     studio_path = Path("docs/interactive_design_studio.html")
     if studio_path.exists():
