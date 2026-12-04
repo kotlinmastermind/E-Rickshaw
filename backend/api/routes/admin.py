@@ -5,6 +5,7 @@ from datetime import datetime, timezone, timedelta
 from fastapi import APIRouter, Depends, Query, HTTPException, status, Request
 from pydantic import BaseModel, Field, ConfigDict, model_validator
 from sqlalchemy import select, desc, func, or_, update
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from backend.infrastructure.database.session import get_db
 from backend.api.deps import get_current_admin
@@ -12,7 +13,8 @@ from backend.domain.state_machine.ride_state_machine import ACTIVE_RIDE_STATUSES
 from backend.domain.models import (
     User, Session, DriverProfile, CustomerProfile, Ride, VehicleCategory,
     DriverAvailability, DriverLocation, FareRule, Vehicle, DriverVehicleAssignment, DriverDocument,
-    AdministrativeAuditLog, CustomerKycDocument, CustomerKycAuditLog, GeofenceZone, RideAssignment
+    AdministrativeAuditLog, CustomerKycDocument, CustomerKycAuditLog, GeofenceZone, RideAssignment,
+    MultiCityOperatingConfig, AuditLog
 )
 from backend.infrastructure.security.crypto import create_jwt_token, decode_jwt_token,hash_secret , verify_password
 from backend.application.services.admin_service import AdminService
@@ -452,6 +454,317 @@ async def get_shared_ride_operational_analytics(
     db: AsyncSession = Depends(get_db),
 ):
     return await SharedRideAnalyticsService(db).get_operational_analytics(days)
+
+
+# India operating-city directory. A directory entry is geographic master data only:
+# booking eligibility is independently gated by an active service-area polygon and
+# active city/category fare rules.
+INDIA_ADMIN_REGIONS = {
+    "AP": ("Andhra Pradesh", "STATE"), "AR": ("Arunachal Pradesh", "STATE"),
+    "AS": ("Assam", "STATE"), "BR": ("Bihar", "STATE"),
+    "CG": ("Chhattisgarh", "STATE"), "GA": ("Goa", "STATE"),
+    "GJ": ("Gujarat", "STATE"), "HR": ("Haryana", "STATE"),
+    "HP": ("Himachal Pradesh", "STATE"), "JH": ("Jharkhand", "STATE"),
+    "KA": ("Karnataka", "STATE"), "KL": ("Kerala", "STATE"),
+    "MP": ("Madhya Pradesh", "STATE"), "MH": ("Maharashtra", "STATE"),
+    "MN": ("Manipur", "STATE"), "ML": ("Meghalaya", "STATE"),
+    "MZ": ("Mizoram", "STATE"), "NL": ("Nagaland", "STATE"),
+    "OD": ("Odisha", "STATE"), "PB": ("Punjab", "STATE"),
+    "RJ": ("Rajasthan", "STATE"), "SK": ("Sikkim", "STATE"),
+    "TN": ("Tamil Nadu", "STATE"), "TS": ("Telangana", "STATE"),
+    "TR": ("Tripura", "STATE"), "UP": ("Uttar Pradesh", "STATE"),
+    "UK": ("Uttarakhand", "STATE"), "WB": ("West Bengal", "STATE"),
+    "AN": ("Andaman and Nicobar Islands", "UNION_TERRITORY"),
+    "CH": ("Chandigarh", "UNION_TERRITORY"),
+    "DH": ("Dadra and Nagar Haveli and Daman and Diu", "UNION_TERRITORY"),
+    "DL": ("Delhi", "UNION_TERRITORY"),
+    "JK": ("Jammu and Kashmir", "UNION_TERRITORY"),
+    "LA": ("Ladakh", "UNION_TERRITORY"),
+    "LD": ("Lakshadweep", "UNION_TERRITORY"),
+    "PY": ("Puducherry", "UNION_TERRITORY"),
+}
+
+
+class OperatingCityCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    city_code: str = Field(..., min_length=2, max_length=32)
+    city_name: str = Field(..., min_length=2, max_length=128)
+    state_code: str = Field(..., min_length=2, max_length=8)
+    timezone: str = Field(default="Asia/Kolkata", min_length=1, max_length=64)
+
+    @model_validator(mode="after")
+    def validate_directory_values(self):
+        import re
+        from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+        self.city_code = self.city_code.strip().upper()
+        self.city_name = self.city_name.strip()
+        if len(self.city_name) < 2:
+            raise ValueError("city_name must contain at least 2 non-whitespace characters.")
+        self.state_code = self.state_code.strip().upper()
+        self.timezone = self.timezone.strip()
+        if not re.fullmatch(r"[A-Z0-9_]{2,32}", self.city_code):
+            raise ValueError("city_code must contain only A-Z, 0-9, and underscores.")
+        if self.state_code not in INDIA_ADMIN_REGIONS:
+            raise ValueError("state_code must be one of India's 28 states or 8 union territories.")
+        try:
+            ZoneInfo(self.timezone)
+        except (ZoneInfoNotFoundError, ValueError):
+            raise ValueError("timezone must be a valid IANA time-zone identifier.")
+        return self
+
+
+class OperatingCityUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    city_name: Optional[str] = Field(None, min_length=2, max_length=128)
+    state_code: Optional[str] = Field(None, min_length=2, max_length=8)
+    timezone: Optional[str] = Field(None, min_length=1, max_length=64)
+    is_active: Optional[bool] = None
+
+    @model_validator(mode="after")
+    def validate_update_values(self):
+        from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+        if not self.model_fields_set:
+            raise ValueError("At least one field must be supplied.")
+        if self.city_name is not None:
+            self.city_name = self.city_name.strip()
+            if len(self.city_name) < 2:
+                raise ValueError("city_name must contain at least 2 non-whitespace characters.")
+        if self.state_code is not None:
+            self.state_code = self.state_code.strip().upper()
+            if self.state_code not in INDIA_ADMIN_REGIONS:
+                raise ValueError("state_code must be one of India's 28 states or 8 union territories.")
+        if self.timezone is not None:
+            self.timezone = self.timezone.strip()
+            try:
+                ZoneInfo(self.timezone)
+            except (ZoneInfoNotFoundError, ValueError):
+                raise ValueError("timezone must be a valid IANA time-zone identifier.")
+        return self
+
+
+def _operating_city_payload(city, service_area_count: int, active_fare_count: int, active_category_count: int):
+    region = INDIA_ADMIN_REGIONS.get((city.state_code or "").upper())
+    return {
+        "id": city.id,
+        "city_code": city.city_code,
+        "city_name": city.city_name,
+        "state_code": city.state_code,
+        "state_name": region[0] if region else None,
+        "region_type": region[1] if region else None,
+        "country": city.country or "IND",
+        "timezone": city.timezone,
+        "catalog_active": bool(city.is_active),
+        "active_service_area_count": service_area_count,
+        "active_fare_rule_count": active_fare_count,
+        "active_vehicle_category_count": active_category_count,
+        "booking_ready": bool(
+            city.is_active and service_area_count > 0 and active_fare_count > 0 and active_category_count > 0
+        ),
+    }
+
+
+@router.get("/operating-cities")
+async def list_operating_cities(
+    admin: User = Depends(get_admin_actor),
+    db: AsyncSession = Depends(get_db),
+):
+    from backend.domain.models import VehicleCategory
+
+    cities = (await db.execute(
+        select(MultiCityOperatingConfig).order_by(
+            MultiCityOperatingConfig.country.asc(),
+            MultiCityOperatingConfig.state_code.asc(),
+            MultiCityOperatingConfig.city_name.asc(),
+        )
+    )).scalars().all()
+    city_codes = [city.city_code for city in cities if city.city_code]
+    service_counts = {}
+    fare_counts = {}
+    category_counts = {}
+    if city_codes:
+        service_rows = (await db.execute(
+            select(GeofenceZone.city_code, func.count(GeofenceZone.id))
+            .where(
+                GeofenceZone.city_code.in_(city_codes),
+                GeofenceZone.zone_type == "SERVICE_AREA",
+                GeofenceZone.is_active.is_(True),
+            ).group_by(GeofenceZone.city_code)
+        )).all()
+        service_counts = {code: int(count) for code, count in service_rows}
+        fare_rows = (await db.execute(
+            select(FareRule.city_code, func.count(FareRule.id))
+            .join(VehicleCategory, VehicleCategory.id == FareRule.category_id)
+            .where(
+                FareRule.city_code.in_(city_codes),
+                FareRule.is_active.is_(True),
+                FareRule.workflow_status.in_(["ACTIVE", "APPROVED"]),
+                FareRule.effective_from <= datetime.now(timezone.utc),
+                or_(FareRule.effective_until.is_(None), FareRule.effective_until > datetime.now(timezone.utc)),
+                VehicleCategory.is_active.is_(True),
+            ).group_by(FareRule.city_code)
+        )).all()
+        fare_counts = {code: int(count) for code, count in fare_rows}
+        category_rows = (await db.execute(
+            select(FareRule.city_code, func.count(func.distinct(FareRule.category_id)))
+            .join(VehicleCategory, VehicleCategory.id == FareRule.category_id)
+            .where(
+                FareRule.city_code.in_(city_codes),
+                FareRule.is_active.is_(True),
+                FareRule.workflow_status.in_(["ACTIVE", "APPROVED"]),
+                FareRule.effective_from <= datetime.now(timezone.utc),
+                or_(FareRule.effective_until.is_(None), FareRule.effective_until > datetime.now(timezone.utc)),
+                VehicleCategory.is_active.is_(True),
+            ).group_by(FareRule.city_code)
+        )).all()
+        category_counts = {code: int(count) for code, count in category_rows}
+    items = [
+        _operating_city_payload(
+            city,
+            service_counts.get(city.city_code, 0),
+            fare_counts.get(city.city_code, 0),
+            category_counts.get(city.city_code, 0),
+        )
+        for city in cities
+    ]
+    return {
+        "country": "IND",
+        "supported_regions": [
+            {"state_code": code, "state_name": name, "region_type": kind}
+            for code, (name, kind) in sorted(INDIA_ADMIN_REGIONS.items())
+        ],
+        "cities": items,
+        "count": len(items),
+    }
+
+
+@router.post("/operating-cities", status_code=status.HTTP_201_CREATED)
+async def create_operating_city(
+    payload: OperatingCityCreate,
+    admin: User = Depends(get_admin_actor),
+    db: AsyncSession = Depends(get_db),
+):
+    duplicate = (await db.execute(
+        select(MultiCityOperatingConfig).where(
+            func.upper(MultiCityOperatingConfig.city_code) == payload.city_code
+        ).limit(1)
+    )).scalar_one_or_none()
+    if duplicate:
+        raise HTTPException(status_code=409, detail="An operating-city directory entry already uses this city_code.")
+    city = MultiCityOperatingConfig(
+        city_code=payload.city_code,
+        city_name=payload.city_name,
+        state_code=payload.state_code,
+        country="IND",
+        timezone=payload.timezone,
+        tax_rate_percentage=None,
+        min_fare_cents=None,
+        is_active=True,
+    )
+    db.add(city)
+    try:
+        await db.flush()
+    except IntegrityError:
+        await db.rollback()
+        raise HTTPException(status_code=409, detail="An operating-city directory entry already uses this city_code.")
+    db.add(AuditLog(
+        actor_id=admin.id,
+        actor_role="admin",
+        action="OPERATING_CITY_CREATED",
+        target_resource="multi_city_operating_configs",
+        target_id=city.id,
+        status="SUCCESS",
+        metadata_json=json.dumps({
+            "city_code": city.city_code,
+            "state_code": city.state_code,
+            "country": "IND",
+            "booking_enabled": False,
+        }),
+    ))
+    await db.commit()
+    return _operating_city_payload(city, 0, 0, 0)
+
+
+@router.patch("/operating-cities/{city_id}")
+async def update_operating_city(
+    city_id: str,
+    payload: OperatingCityUpdate,
+    admin: User = Depends(get_admin_actor),
+    db: AsyncSession = Depends(get_db),
+):
+    city = await db.get(MultiCityOperatingConfig, city_id)
+    if not city:
+        raise HTTPException(status_code=404, detail="Operating-city directory entry not found.")
+    changes = payload.model_dump(exclude_unset=True)
+    if changes.get("is_active") is False:
+        active_service_areas = int((await db.execute(
+            select(func.count(GeofenceZone.id)).where(
+                GeofenceZone.city_code == city.city_code,
+                GeofenceZone.zone_type == "SERVICE_AREA",
+                GeofenceZone.is_active.is_(True),
+            )
+        )).scalar_one())
+        active_fares = int((await db.execute(
+            select(func.count(FareRule.id)).where(
+                FareRule.city_code == city.city_code,
+                FareRule.is_active.is_(True),
+                FareRule.workflow_status.in_(["ACTIVE", "APPROVED"]),
+            )
+        )).scalar_one())
+        if active_service_areas or active_fares:
+            raise HTTPException(
+                status_code=409,
+                detail="Deactivate this city's active service-area polygons and fare rules before deactivating its directory entry.",
+            )
+    before = {key: getattr(city, key) for key in changes}
+    for key, value in changes.items():
+        setattr(city, key, value)
+    db.add(AuditLog(
+        actor_id=admin.id,
+        actor_role="admin",
+        action="OPERATING_CITY_UPDATED",
+        target_resource="multi_city_operating_configs",
+        target_id=city.id,
+        status="SUCCESS",
+        metadata_json=json.dumps({"before": before, "after": changes}, ensure_ascii=False),
+    ))
+    await db.commit()
+    service_count = int((await db.execute(
+        select(func.count(GeofenceZone.id)).where(
+            GeofenceZone.city_code == city.city_code,
+            GeofenceZone.zone_type == "SERVICE_AREA",
+            GeofenceZone.is_active.is_(True),
+        )
+    )).scalar_one())
+    fare_count = int((await db.execute(
+        select(func.count(FareRule.id))
+        .join(VehicleCategory, VehicleCategory.id == FareRule.category_id)
+        .where(
+            FareRule.city_code == city.city_code,
+            FareRule.is_active.is_(True),
+            FareRule.workflow_status.in_(["ACTIVE", "APPROVED"]),
+            FareRule.effective_from <= datetime.now(timezone.utc),
+            or_(FareRule.effective_until.is_(None), FareRule.effective_until > datetime.now(timezone.utc)),
+            VehicleCategory.is_active.is_(True),
+        )
+    )).scalar_one())
+    category_count = int((await db.execute(
+        select(func.count(func.distinct(FareRule.category_id)))
+        .join(VehicleCategory, VehicleCategory.id == FareRule.category_id)
+        .where(
+            FareRule.city_code == city.city_code,
+            FareRule.is_active.is_(True),
+            FareRule.workflow_status.in_(["ACTIVE", "APPROVED"]),
+            FareRule.effective_from <= datetime.now(timezone.utc),
+            or_(FareRule.effective_until.is_(None), FareRule.effective_until > datetime.now(timezone.utc)),
+            VehicleCategory.is_active.is_(True),
+        )
+    )).scalar_one())
+    return _operating_city_payload(city, service_count, fare_count, category_count)
+
 
 class UserStatusUpdate(BaseModel):
     is_active: bool

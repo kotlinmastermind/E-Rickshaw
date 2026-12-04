@@ -212,6 +212,10 @@
                 <span id="badge-pending-payouts"
                     class="px-1.5 py-0.2 rounded-full bg-emerald-dim text-emerald-glow text-[10px] font-mono hidden">0</span>
             </button>
+            <button onclick="switchTab('operating-cities')" id="tab-btn-operating-cities"
+                class="tab-btn px-3 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 text-slate-400 hover:text-white transition-all whitespace-nowrap">
+                <i data-lucide="globe-2" class="w-3.5 h-3.5 text-cyan-glow"></i> India Operations
+            </button>
             <button onclick="switchTab('geofences')" id="tab-btn-geofences"
                 class="tab-btn px-3 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 text-slate-400 hover:text-white transition-all whitespace-nowrap">
                 <i data-lucide="map-pin" class="w-3.5 h-3.5 text-amber-glow"></i> Geofences & Surge
@@ -1293,6 +1297,37 @@
                         </table>
                     </div>
                 </div>
+            </div>
+        </section>
+
+        <!-- INDIA-WIDE OPERATING CITY DIRECTORY -->
+        <section id="section-operating-cities" class="tab-section hidden flex-1 p-6 overflow-y-auto space-y-6">
+            <div class="flex items-center justify-between">
+                <div>
+                    <h2 class="text-xl font-bold text-white flex items-center gap-2"><i data-lucide="globe-2" class="w-6 h-6 text-cyan-glow"></i> India Operating City Directory</h2>
+                    <p class="text-xs text-slate-400 mt-1">28 States + 8 Union Territories. Directory presence does not activate bookings.</p>
+                </div>
+                <button onclick="loadOperatingCities()" class="px-3 py-2 rounded-xl bg-card border border-border text-xs text-slate-200">Refresh Directory</button>
+            </div>
+            <div class="glass-card p-5 rounded-2xl border border-border space-y-3">
+                <h3 class="text-sm font-bold text-white">Register City / Town</h3>
+                <div class="grid grid-cols-1 md:grid-cols-4 gap-3">
+                    <input id="ops-city-code" maxlength="32" placeholder="CITY_CODE e.g. HAJIPUR" class="bg-card border border-border rounded-xl px-3 py-2 text-xs text-white font-mono">
+                    <input id="ops-city-name" maxlength="128" placeholder="City / Town name" class="bg-card border border-border rounded-xl px-3 py-2 text-xs text-white">
+                    <select id="ops-city-state" class="bg-card border border-border rounded-xl px-3 py-2 text-xs text-white"><option value="">Select State / UT</option></select>
+                    <button onclick="createOperatingCity()" class="rounded-xl bg-cyan-glow text-black font-bold text-xs px-4 py-2">Add to Directory</button>
+                </div>
+                <p class="text-[11px] text-slate-500">New entries are geographic master data only. Fare rules and verified operational polygons must be configured separately before bookings can be enabled.</p>
+            </div>
+            <div class="glass-card rounded-2xl overflow-hidden border border-border">
+                <div class="p-4 border-b border-border flex items-center justify-between">
+                    <h3 class="text-xs font-bold text-white uppercase tracking-wider">Registered Operating Cities</h3>
+                    <span id="ops-city-summary" class="text-[11px] text-slate-400 font-mono"></span>
+                </div>
+                <div class="overflow-x-auto"><table class="w-full text-left text-xs">
+                    <thead class="bg-surface text-slate-400 uppercase font-mono text-[10px]"><tr><th class="p-3">City</th><th class="p-3">State / UT</th><th class="p-3">Code</th><th class="p-3">Service Areas</th><th class="p-3">Active Tariffs</th><th class="p-3">Booking Readiness</th><th class="p-3">Catalog</th></tr></thead>
+                    <tbody id="ops-city-table-body" class="divide-y divide-border text-slate-300"><tr><td colspan="7" class="p-5 text-center text-slate-500">Load operating-city directory.</td></tr></tbody>
+                </table></div>
             </div>
         </section>
 
@@ -3059,6 +3094,8 @@
                 loadPayoutsData();
                 loadWelfareData();
                 loadCommissionsData();
+            } else if (tabId === 'operating-cities') {
+                loadOperatingCities();
             } else if (tabId === 'geofences') {
                 loadGeofencesData();
                 loadSurgeRulesData();
@@ -6569,6 +6606,67 @@
         // =========================================================================
         // DOMAIN: GEOFENCES & DYNAMIC SURGE PRICING SCHEDULER
         // =========================================================================
+        let OPERATING_CITY_REGIONS = [];
+        async function loadOperatingCities() {
+            const body = document.getElementById('ops-city-table-body');
+            if (!body) return;
+            body.innerHTML = '<tr><td colspan="7" class="p-5 text-center text-slate-400">Loading operating cities...</td></tr>';
+            try {
+                const headers = {};
+                if (STATE.adminToken) headers.Authorization = 'Bearer ' + STATE.adminToken;
+                const response = await fetch('/api/v1/admin/operating-cities', { headers: headers });
+                const data = await response.json();
+                if (!response.ok) throw new Error(data.detail || 'Unable to load operating-city directory.');
+                OPERATING_CITY_REGIONS = data.supported_regions || [];
+                const stateSelect = document.getElementById('ops-city-state');
+                if (stateSelect && stateSelect.options.length <= 1) {
+                    stateSelect.innerHTML = '<option value="">Select State / UT</option>' + OPERATING_CITY_REGIONS.map(function(region) {
+                        return '<option value="' + escHtml(region.state_code) + '">' + escHtml(region.state_name) + ' (' + escHtml(region.state_code) + ')</option>';
+                    }).join('');
+                }
+                const cities = data.cities || [];
+                document.getElementById('ops-city-summary').textContent = cities.length + ' registered / ' + OPERATING_CITY_REGIONS.length + ' States & UTs';
+                body.innerHTML = cities.length ? cities.map(function(city) {
+                    return '<tr><td class="p-3 font-semibold text-white">' + escHtml(city.city_name || '') + '</td>' +
+                        '<td class="p-3">' + escHtml(city.state_name || 'Multi-region / legacy') + '</td>' +
+                        '<td class="p-3 font-mono">' + escHtml(city.city_code || '') + '</td>' +
+                        '<td class="p-3">' + Number(city.active_service_area_count || 0) + '</td>' +
+                        '<td class="p-3">' + Number(city.active_fare_rule_count || 0) + '</td>' +
+                        '<td class="p-3">' + (city.booking_ready ? '<span class="text-emerald-400 font-bold">READY</span>' : '<span class="text-amber-400 font-bold">NOT READY</span>') + '</td>' +
+                        '<td class="p-3">' + (city.catalog_active ? '<span class="text-emerald-400">ACTIVE</span>' : '<span class="text-slate-500">INACTIVE</span>') + '</td></tr>';
+                }).join('') : '<tr><td colspan="7" class="p-5 text-center text-slate-500">No operating cities registered.</td></tr>';
+            } catch (error) {
+                body.innerHTML = '<tr><td colspan="7" class="p-5 text-center text-rose-400">' + escHtml(error.message || 'Directory request failed') + '</td></tr>';
+            }
+        }
+
+        async function createOperatingCity() {
+            const cityCode = document.getElementById('ops-city-code').value.trim().toUpperCase();
+            const cityName = document.getElementById('ops-city-name').value.trim();
+            const stateCode = document.getElementById('ops-city-state').value;
+            if (!cityCode || !cityName || !stateCode) {
+                showToast('City code, city name, and State / UT are required.', 'error');
+                return;
+            }
+            try {
+                const headers = { 'Content-Type': 'application/json' };
+                if (STATE.adminToken) headers.Authorization = 'Bearer ' + STATE.adminToken;
+                const response = await fetch('/api/v1/admin/operating-cities', {
+                    method: 'POST', headers: headers,
+                    body: JSON.stringify({ city_code: cityCode, city_name: cityName, state_code: stateCode, timezone: 'Asia/Kolkata' })
+                });
+                const data = await response.json();
+                if (!response.ok) throw new Error(data.detail || 'City registration failed.');
+                document.getElementById('ops-city-code').value = '';
+                document.getElementById('ops-city-name').value = '';
+                document.getElementById('ops-city-state').value = '';
+                showToast(data.city_name + ' added to India operating directory. Bookings remain disabled until service area and fares are configured.');
+                await loadOperatingCities();
+            } catch (error) {
+                showToast(error.message || 'City registration failed.', 'error');
+            }
+        }
+
         function setGeofencePreset(type) {
             if (type === 'airport') {
                 document.getElementById('geo-name').value = 'IGI Airport Terminal 3 Hub';
