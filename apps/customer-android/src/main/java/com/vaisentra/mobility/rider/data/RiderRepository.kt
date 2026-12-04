@@ -760,12 +760,20 @@ object RiderRepository {
     }
 
     suspend fun fetchCurrentUserMeResult(): UserMeFetchResult {
+        return fetchCurrentUserMeResultInternal {
+            NetworkClient.apiService.getCurrentUserMe()
+        }
+    }
+
+    internal suspend fun fetchCurrentUserMeResultInternal(
+        fetcher: suspend () -> retrofit2.Response<UserMeResponse>
+    ): UserMeFetchResult {
         return try {
-            val res = NetworkClient.apiService.getCurrentUserMe()
+            val res = fetcher()
             val body = res.body()
             when {
                 res.isSuccessful && body != null -> UserMeFetchResult.Success(body)
-                res.code() == 401 || res.code() == 403 -> UserMeFetchResult.Unauthorized(
+                res.code() == 401 -> UserMeFetchResult.Unauthorized(
                     parseApiErrorMessage(res.errorBody()?.string(), "Session expired. Please sign in again.")
                 )
                 else -> UserMeFetchResult.TransientError(

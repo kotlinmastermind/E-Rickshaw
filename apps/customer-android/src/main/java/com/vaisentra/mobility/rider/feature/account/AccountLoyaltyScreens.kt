@@ -869,7 +869,7 @@ fun AccountSettingsHubScreen(onNavigate: (String) -> Unit) {
             onClick = {
                 com.vaisentra.mobility.rider.fcm.RiderFcmManager.deactivateAndLogoutAsync(context)
                 DialogController.showToast("Session safely terminated.")
-                onNavigate("splash")
+                onNavigate("auth_phone")
             },
             backgroundColor = SurfaceDark,
             textColor = CrimsonRed

@@ -39,8 +39,11 @@ import com.vaisentra.mobility.rider.feature.trip.*
 import com.vaisentra.mobility.rider.feature.wallet.*
 import com.vaisentra.mobility.rider.fcm.RiderFcmManager
 import com.vaisentra.mobility.rider.theme.*
+import androidx.compose.ui.platform.LocalContext
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 
 private val AUTH_AND_LOCK_ROUTES = setOf(
     "splash",
@@ -66,6 +69,80 @@ private val TOP_LEVEL_TAB_ROUTES = setOf(
     "account_hub"
 )
 
+sealed interface CustomerStartupState {
+    data object Initializing : CustomerStartupState
+    data object Unauthenticated : CustomerStartupState
+    data class PendingOtp(val phone: String) : CustomerStartupState
+    data class Authenticated(val requiresAppLock: Boolean) : CustomerStartupState
+    data class RecoverableError(val message: String) : CustomerStartupState
+}
+
+internal fun resolveCustomerTargetRoute(state: CustomerStartupState): String? = when (state) {
+    is CustomerStartupState.Initializing,
+    is CustomerStartupState.RecoverableError -> null
+    is CustomerStartupState.Unauthenticated -> "auth_phone"
+    is CustomerStartupState.PendingOtp -> "auth_otp"
+    is CustomerStartupState.Authenticated -> if (state.requiresAppLock) "app_lock" else "map_home"
+}
+
+internal suspend fun resolveCustomerStartupState(
+    ensureInitialized: suspend () -> Unit,
+    isAuthenticated: () -> Boolean,
+    pendingOtpPhoneProvider: () -> String,
+    fetchUserMe: suspend () -> RiderRepository.UserMeFetchResult,
+    clearInvalidSession: () -> Unit,
+    sessionCheckTimeoutMs: Long = 8_000L
+): CustomerStartupState {
+    try {
+        ensureInitialized()
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        return CustomerStartupState.RecoverableError(
+            e.message?.takeIf { it.isNotBlank() } ?: "Unable to initialize local session. Please retry."
+        )
+    }
+
+    if (!isAuthenticated()) {
+        val pendingPhone = pendingOtpPhoneProvider().trim()
+        return if (pendingPhone.isNotBlank()) {
+            CustomerStartupState.PendingOtp(pendingPhone)
+        } else {
+            CustomerStartupState.Unauthenticated
+        }
+    }
+
+    val fetchResult = try {
+        withTimeoutOrNull(sessionCheckTimeoutMs) {
+            fetchUserMe()
+        }
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        RiderRepository.UserMeFetchResult.TransientError(
+            e.message?.takeIf { it.isNotBlank() } ?: "Network error while checking session."
+        )
+    }
+
+    return when (fetchResult) {
+        null -> CustomerStartupState.RecoverableError(
+            "Session verification timed out. Check your connection and try again."
+        )
+        is RiderRepository.UserMeFetchResult.Success -> {
+            CustomerStartupState.Authenticated(requiresAppLock = fetchResult.user.hasPin)
+        }
+        is RiderRepository.UserMeFetchResult.Unauthorized -> {
+            clearInvalidSession()
+            CustomerStartupState.Unauthenticated
+        }
+        is RiderRepository.UserMeFetchResult.TransientError -> {
+            CustomerStartupState.RecoverableError(
+                fetchResult.message.ifBlank { "Unable to verify session. Check your connection and try again." }
+            )
+        }
+    }
+}
+
 internal fun resolveCustomerStartDestination(): String = when {
     NetworkClient.isAuthenticated() -> "map_home"
     RiderRepository.pendingOtpPhone.isNotBlank() -> "auth_otp"
@@ -74,12 +151,20 @@ internal fun resolveCustomerStartDestination(): String = when {
 
 @Composable
 fun RiderAppNavigation() {
+    val context = LocalContext.current
     val navController = rememberNavController()
-    val startDestination = remember { resolveCustomerStartDestination() }
+    val startDestination = remember { "splash" }
     var authPhone by rememberSaveable {
         mutableStateOf(RiderRepository.pendingOtpPhone)
     }
-    var sessionChecked by rememberSaveable { mutableStateOf(!NetworkClient.isAuthenticated()) }
+    var startupAttempt by rememberSaveable { mutableIntStateOf(0) }
+    var startupHandledAttempt by rememberSaveable { mutableIntStateOf(-1) }
+    var sessionChecked by rememberSaveable { mutableStateOf(false) }
+    var startupState by remember {
+        mutableStateOf<CustomerStartupState>(
+            if (startupHandledAttempt >= 0) CustomerStartupState.Unauthenticated else CustomerStartupState.Initializing
+        )
+    }
     val pendingNotificationRoute by RiderFcmManager.pendingNotificationRoute.collectAsState()
 
     val backStackEntry by navController.currentBackStackEntryAsState()
@@ -100,6 +185,12 @@ fun RiderAppNavigation() {
         }
 
         when {
+            currentRoute == "splash" && route in setOf("auth_phone", "auth_otp", "app_lock", "map_home") -> {
+                navController.navigate(route) {
+                    popUpTo("splash") { inclusive = true }
+                    launchSingleTop = true
+                }
+            }
             route in setOf("splash", "auth_phone", "app_lock") -> {
                 navController.navigate(route) {
                     popUpTo(0) { inclusive = true }
@@ -160,7 +251,7 @@ fun RiderAppNavigation() {
     fun navigateBack() {
         val popped = navController.popBackStack()
         if (!popped) {
-            navigateTo(if (NetworkClient.isAuthenticated()) "map_home" else "splash")
+            navigateTo(if (NetworkClient.isAuthenticated()) "map_home" else "auth_phone")
         }
     }
 
@@ -185,22 +276,41 @@ fun RiderAppNavigation() {
         }
     }
 
-    // Verify active session without clearing valid tokens on transient network errors
-    LaunchedEffect(Unit) {
-        if (NetworkClient.isAuthenticated()) {
-            val userMe = withContext(Dispatchers.IO) {
-                RiderRepository.fetchCurrentUserMe()
-            }
-            if (userMe != null) {
-                if (userMe.hasPin && currentRoute != "app_lock") {
-                    navigateTo("app_lock")
+    // Resolve local session & auth state off the main thread once per startup/retry attempt
+    LaunchedEffect(startupAttempt) {
+        if (startupHandledAttempt == startupAttempt) return@LaunchedEffect
+        startupState = CustomerStartupState.Initializing
+        val resolved = resolveCustomerStartupState(
+            ensureInitialized = {
+                withContext(Dispatchers.IO) {
+                    NetworkClient.init(context.applicationContext)
+                    RiderRepository.restoreCheckoutStates()
                 }
-            } else if (!NetworkClient.isAuthenticated()) {
-                // Only redirect when 401 interceptor invalidated the token/refresh pair
-                navigateTo("auth_phone")
+            },
+            isAuthenticated = { NetworkClient.isAuthenticated() },
+            pendingOtpPhoneProvider = { RiderRepository.pendingOtpPhone },
+            fetchUserMe = {
+                withContext(Dispatchers.IO) {
+                    RiderRepository.fetchCurrentUserMeResult()
+                }
+            },
+            clearInvalidSession = {
+                RiderRepository.clearSessionState()
+                NetworkClient.clearAuthToken()
+            }
+        )
+        startupState = resolved
+        val targetRoute = resolveCustomerTargetRoute(resolved)
+        if (targetRoute != null) {
+            if (resolved is CustomerStartupState.PendingOtp) {
+                authPhone = resolved.phone
+            }
+            startupHandledAttempt = startupAttempt
+            sessionChecked = true
+            if (currentRoute == "splash" && targetRoute != "splash") {
+                navigateTo(targetRoute)
             }
         }
-        sessionChecked = true
     }
 
     // Restore the locked OTP stage even if Navigation Compose restored an older phone-entry back stack.
@@ -211,6 +321,7 @@ fun RiderAppNavigation() {
             backStackEntry != null &&
             !NetworkClient.isAuthenticated() &&
             pendingPhone.isNotBlank() &&
+            currentRoute != "splash" &&
             currentRoute != "auth_otp"
         ) {
             authPhone = pendingPhone
@@ -260,7 +371,19 @@ fun RiderAppNavigation() {
             ) {
                 // Category 1: Onboarding
                 composable("splash") {
-                    BrandSplashScreen { navigateTo(it) }
+                    BrandSplashScreen(
+                        startupState = startupState,
+                        onRetry = { startupAttempt += 1 },
+                        onSignInAgain = {
+                            RiderRepository.clearSessionState()
+                            NetworkClient.clearAuthToken()
+                            startupState = CustomerStartupState.Unauthenticated
+                            startupHandledAttempt = startupAttempt
+                            sessionChecked = true
+                            navigateTo("auth_phone")
+                        },
+                        onNavigate = { navigateTo(it) }
+                    )
                 }
                 composable("app_lock") {
                     AppLockScreen(
