@@ -15,14 +15,15 @@ depends_on = None
 
 def _index_names(bind) -> set[str]:
     """Read index names without relying on SQLite's expression-index reflection."""
-    inspector = sa.inspect(bind)
-    names = {index["name"] for index in inspector.get_indexes("multi_city_operating_configs")}
     if bind.dialect.name == "sqlite":
-        names.update(bind.execute(sa.text(
+        return set(bind.execute(sa.text(
             "SELECT name FROM sqlite_master "
             "WHERE type = 'index' AND tbl_name = :table_name"
         ), {"table_name": "multi_city_operating_configs"}).scalars())
-    return names
+    return {
+        index["name"]
+        for index in sa.inspect(bind).get_indexes("multi_city_operating_configs")
+    }
 
 
 def upgrade() -> None:
