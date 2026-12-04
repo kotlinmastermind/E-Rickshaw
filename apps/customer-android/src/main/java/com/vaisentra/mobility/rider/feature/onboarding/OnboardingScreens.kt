@@ -164,7 +164,10 @@ fun PhoneAuthScreen(
         RiderRepository.requestOtp(phone)
     }
 ) {
-    var phone by rememberSaveable { mutableStateOf(RiderRepository.pendingOtpPhone) }
+    // The field accepts the Indian national number only; keep any restored E.164 value editable.
+    var phone by rememberSaveable {
+        mutableStateOf(RiderRepository.pendingOtpPhone.filter { it.isDigit() }.takeLast(10))
+    }
     var isRequestingOtp by remember { mutableStateOf(false) }
     val coroutineScope = rememberCoroutineScope()
 
@@ -184,8 +187,11 @@ fun PhoneAuthScreen(
             Spacer(modifier = Modifier.height(8.dp))
             NeoTextField(
                 value = phone,
-                onValueChange = { phone = it },
-                placeholder = "+91 XXXXX XXXXX",
+                onValueChange = { input ->
+                    // Never retain more than the 10-digit Indian mobile number.
+                    phone = input.filter { it.isDigit() }.take(10)
+                },
+                placeholder = "10-digit mobile number",
                 leadingIcon = "📱",
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone)
             )
@@ -193,10 +199,11 @@ fun PhoneAuthScreen(
 
             NeoButton(
                 text = if (isRequestingOtp) "Sending OTP..." else "Send 6-Digit OTP",
+                enabled = phone.length == 10 && !isRequestingOtp,
                 onClick = {
                     val cleanPhone = phone.trim()
                     val digits = cleanPhone.filter { it.isDigit() }
-                    if (digits.length < 10) {
+                    if (digits.length != 10) {
                         DialogController.showToast("Please enter a valid mobile number")
                         return@NeoButton
                     }
