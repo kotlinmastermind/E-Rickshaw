@@ -19,6 +19,7 @@ def test_admin_csp_header_allows_mapbox_gl_without_unsafe_eval_or_wildcards():
 
     assert "https://api.mapbox.com" in directives["script-src"]
     assert "https://api.mapbox.com" in directives["style-src"]
+    assert "https://cdn.tailwindcss.com" not in directives["script-src"]
     assert "blob:" in directives["worker-src"]
     assert "blob:" in directives["child-src"]
     assert "'none'" in directives["frame-ancestors"]
@@ -60,3 +61,17 @@ async def test_location_config_exposes_only_public_mapbox_token(monkeypatch):
     serialized = response.text
     assert "sk." not in serialized
     assert "MAPBOX_DOWNLOADS_TOKEN" not in serialized
+
+
+@pytest.mark.asyncio
+async def test_admin_uses_locally_compiled_tailwind_asset():
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        html_response = await client.get("/admin")
+        css_response = await client.get("/static/admin/tailwind.css")
+
+    assert html_response.status_code == 200
+    assert "cdn.tailwindcss.com" not in html_response.text
+    assert '/static/admin/tailwind.css' in html_response.text
+    assert css_response.status_code == 200
+    assert "text-cyan-glow" in css_response.text
+    assert ".bg-obsidian" in css_response.text
