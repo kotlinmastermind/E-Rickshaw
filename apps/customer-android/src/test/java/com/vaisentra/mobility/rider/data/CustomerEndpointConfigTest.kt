@@ -6,11 +6,15 @@ import com.vaisentra.mobility.rider.navigation.resolveCustomerStartupState
 import com.vaisentra.mobility.rider.navigation.resolveCustomerTargetRoute
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.ResponseBody.Companion.toResponseBody
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import retrofit2.Response
+import java.util.Base64
 
 class CustomerEndpointConfigTest {
 
@@ -178,5 +182,61 @@ class CustomerEndpointConfigTest {
         assertTrue(state is CustomerStartupState.RecoverableError)
         assertFalse((state as CustomerStartupState.RecoverableError).message.isBlank())
         assertNull(resolveCustomerTargetRoute(state))
+    }
+
+    @Test
+    fun `fetchCurrentUserMeResult treats only 401 as Unauthorized and preserves session and pending OTP on 403`() = runBlocking {
+        val futureExp = (System.currentTimeMillis() / 1000L) + 3600L
+        val payloadJson = """{"sub":"cust-403","exp":$futureExp}"""
+        val encodedPayload = Base64.getUrlEncoder().withoutPadding()
+            .encodeToString(payloadJson.toByteArray(Charsets.UTF_8))
+        val validJwt = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.$encodedPayload.sig"
+        val validRefreshJwt = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.$encodedPayload.refresh"
+
+        NetworkClient.clearAuthToken()
+        try {
+            val unauthorizedResult = RiderRepository.fetchCurrentUserMeResultInternal {
+                Response.error(
+                    401,
+                    """{"detail":"Token expired"}""".toResponseBody("application/json".toMediaType())
+                )
+            }
+            assertTrue(unauthorizedResult is RiderRepository.UserMeFetchResult.Unauthorized)
+
+            NetworkClient.setAuthToken(validJwt, validRefreshJwt)
+            NetworkClient.savePendingOtpPhone("+919876543210")
+            NetworkClient.savePendingOtpCooldownSeconds("+919876543210", 45)
+
+            var clearCalls = 0
+            val state = resolveCustomerStartupState(
+                ensureInitialized = {},
+                isAuthenticated = { NetworkClient.isAuthenticated() },
+                pendingOtpPhoneProvider = { RiderRepository.pendingOtpPhone },
+                fetchUserMe = {
+                    RiderRepository.fetchCurrentUserMeResultInternal {
+                        Response.error(
+                            403,
+                            """{"detail":"Forbidden"}""".toResponseBody("application/json".toMediaType())
+                        )
+                    }
+                },
+                clearInvalidSession = {
+                    clearCalls++
+                    RiderRepository.clearSessionState()
+                    NetworkClient.clearAuthToken()
+                }
+            )
+
+            assertEquals(0, clearCalls)
+            assertTrue(state is CustomerStartupState.RecoverableError)
+            assertNull(resolveCustomerTargetRoute(state))
+            assertTrue(NetworkClient.isAuthenticated())
+            assertEquals(validJwt, NetworkClient.authToken)
+            assertEquals(validRefreshJwt, NetworkClient.refreshToken)
+            assertEquals("+919876543210", RiderRepository.pendingOtpPhone)
+            assertTrue(NetworkClient.getPendingOtpCooldownRemainingSeconds("+919876543210") > 0)
+        } finally {
+            NetworkClient.clearAuthToken()
+        }
     }
 }
