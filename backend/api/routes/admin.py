@@ -546,8 +546,40 @@ class OperatingCityUpdate(BaseModel):
         return self
 
 
-def _operating_city_payload(city, service_area_count: int, active_fare_count: int, active_category_count: int):
+def _operating_city_payload(
+    city,
+    service_area_count: int,
+    active_fare_count: int,
+    active_category_count: int,
+    invalid_service_area_count: int = 0,
+    total_active_category_count: int = 0,
+):
     region = INDIA_ADMIN_REGIONS.get((city.state_code or "").upper())
+    not_ready_reasons: List[str] = []
+    if not city.is_active:
+        not_ready_reasons.append("City directory entry is inactive")
+    if service_area_count <= 0:
+        if invalid_service_area_count > 0:
+            not_ready_reasons.append("Active service-area polygon has invalid coordinates")
+        else:
+            not_ready_reasons.append("No active SERVICE_AREA polygon configured")
+    if total_active_category_count <= 0:
+        not_ready_reasons.append("No active vehicle categories configured")
+    elif active_fare_count <= 0 or active_category_count <= 0:
+        not_ready_reasons.append("No applicable active fare rules for active vehicle categories")
+    elif active_category_count < total_active_category_count:
+        missing_count = total_active_category_count - active_category_count
+        not_ready_reasons.append(
+            f"Missing applicable active fare rules for {missing_count} of {total_active_category_count} active vehicle categories"
+        )
+    booking_ready = bool(
+        city.is_active
+        and service_area_count > 0
+        and total_active_category_count > 0
+        and active_fare_count > 0
+        and active_category_count >= total_active_category_count
+        and len(not_ready_reasons) == 0
+    )
     return {
         "id": city.id,
         "city_code": city.city_code,
@@ -559,12 +591,67 @@ def _operating_city_payload(city, service_area_count: int, active_fare_count: in
         "timezone": city.timezone,
         "catalog_active": bool(city.is_active),
         "active_service_area_count": service_area_count,
+        "invalid_service_area_count": invalid_service_area_count,
         "active_fare_rule_count": active_fare_count,
         "active_vehicle_category_count": active_category_count,
-        "booking_ready": bool(
-            city.is_active and service_area_count > 0 and active_fare_count > 0 and active_category_count > 0
-        ),
+        "total_active_vehicle_category_count": total_active_category_count,
+        "booking_ready": booking_ready,
+        "not_ready_reasons": not_ready_reasons,
     }
+
+
+async def _build_operating_city_metrics(db: AsyncSession, city_codes: List[str]):
+    now = datetime.now(timezone.utc)
+    normalized_codes = sorted({code.strip().upper() for code in city_codes if code and code.strip()})
+    total_active_categories = int((await db.execute(
+        select(func.count(VehicleCategory.id)).where(VehicleCategory.is_active.is_(True))
+    )).scalar_one())
+    valid_service_counts: Dict[str, int] = {}
+    invalid_service_counts: Dict[str, int] = {}
+    fare_counts: Dict[str, int] = {}
+    category_counts: Dict[str, int] = {}
+    if normalized_codes:
+        service_zones = (await db.execute(
+            select(GeofenceZone).where(
+                func.upper(GeofenceZone.city_code).in_(normalized_codes),
+                GeofenceZone.zone_type == "SERVICE_AREA",
+                GeofenceZone.is_active.is_(True),
+            )
+        )).scalars().all()
+        for zone in service_zones:
+            code = (zone.city_code or "").strip().upper()
+            try:
+                AdminGovernanceService._parse_zone_coordinates(zone.coordinates_json)
+                valid_service_counts[code] = valid_service_counts.get(code, 0) + 1
+            except (KeyError, TypeError, ValueError, json.JSONDecodeError):
+                invalid_service_counts[code] = invalid_service_counts.get(code, 0) + 1
+        fare_rows = (await db.execute(
+            select(func.upper(FareRule.city_code), func.count(FareRule.id))
+            .join(VehicleCategory, VehicleCategory.id == FareRule.category_id)
+            .where(
+                func.upper(FareRule.city_code).in_(normalized_codes),
+                FareRule.is_active.is_(True),
+                FareRule.workflow_status.in_(["ACTIVE", "APPROVED"]),
+                FareRule.effective_from <= now,
+                or_(FareRule.effective_until.is_(None), FareRule.effective_until > now),
+                VehicleCategory.is_active.is_(True),
+            ).group_by(func.upper(FareRule.city_code))
+        )).all()
+        fare_counts = {str(code): int(count) for code, count in fare_rows if code}
+        category_rows = (await db.execute(
+            select(func.upper(FareRule.city_code), func.count(func.distinct(FareRule.category_id)))
+            .join(VehicleCategory, VehicleCategory.id == FareRule.category_id)
+            .where(
+                func.upper(FareRule.city_code).in_(normalized_codes),
+                FareRule.is_active.is_(True),
+                FareRule.workflow_status.in_(["ACTIVE", "APPROVED"]),
+                FareRule.effective_from <= now,
+                or_(FareRule.effective_until.is_(None), FareRule.effective_until > now),
+                VehicleCategory.is_active.is_(True),
+            ).group_by(func.upper(FareRule.city_code))
+        )).all()
+        category_counts = {str(code): int(count) for code, count in category_rows if code}
+    return total_active_categories, valid_service_counts, invalid_service_counts, fare_counts, category_counts
 
 
 @router.get("/operating-cities")
@@ -572,8 +659,6 @@ async def list_operating_cities(
     admin: User = Depends(get_admin_actor),
     db: AsyncSession = Depends(get_db),
 ):
-    from backend.domain.models import VehicleCategory
-
     cities = (await db.execute(
         select(MultiCityOperatingConfig).order_by(
             MultiCityOperatingConfig.country.asc(),
@@ -582,51 +667,17 @@ async def list_operating_cities(
         )
     )).scalars().all()
     city_codes = [city.city_code for city in cities if city.city_code]
-    service_counts = {}
-    fare_counts = {}
-    category_counts = {}
-    if city_codes:
-        service_rows = (await db.execute(
-            select(GeofenceZone.city_code, func.count(GeofenceZone.id))
-            .where(
-                GeofenceZone.city_code.in_(city_codes),
-                GeofenceZone.zone_type == "SERVICE_AREA",
-                GeofenceZone.is_active.is_(True),
-            ).group_by(GeofenceZone.city_code)
-        )).all()
-        service_counts = {code: int(count) for code, count in service_rows}
-        fare_rows = (await db.execute(
-            select(FareRule.city_code, func.count(FareRule.id))
-            .join(VehicleCategory, VehicleCategory.id == FareRule.category_id)
-            .where(
-                FareRule.city_code.in_(city_codes),
-                FareRule.is_active.is_(True),
-                FareRule.workflow_status.in_(["ACTIVE", "APPROVED"]),
-                FareRule.effective_from <= datetime.now(timezone.utc),
-                or_(FareRule.effective_until.is_(None), FareRule.effective_until > datetime.now(timezone.utc)),
-                VehicleCategory.is_active.is_(True),
-            ).group_by(FareRule.city_code)
-        )).all()
-        fare_counts = {code: int(count) for code, count in fare_rows}
-        category_rows = (await db.execute(
-            select(FareRule.city_code, func.count(func.distinct(FareRule.category_id)))
-            .join(VehicleCategory, VehicleCategory.id == FareRule.category_id)
-            .where(
-                FareRule.city_code.in_(city_codes),
-                FareRule.is_active.is_(True),
-                FareRule.workflow_status.in_(["ACTIVE", "APPROVED"]),
-                FareRule.effective_from <= datetime.now(timezone.utc),
-                or_(FareRule.effective_until.is_(None), FareRule.effective_until > datetime.now(timezone.utc)),
-                VehicleCategory.is_active.is_(True),
-            ).group_by(FareRule.city_code)
-        )).all()
-        category_counts = {code: int(count) for code, count in category_rows}
+    total_active_categories, service_counts, invalid_counts, fare_counts, category_counts = (
+        await _build_operating_city_metrics(db, city_codes)
+    )
     items = [
         _operating_city_payload(
             city,
-            service_counts.get(city.city_code, 0),
-            fare_counts.get(city.city_code, 0),
-            category_counts.get(city.city_code, 0),
+            service_counts.get((city.city_code or "").strip().upper(), 0),
+            fare_counts.get((city.city_code or "").strip().upper(), 0),
+            category_counts.get((city.city_code or "").strip().upper(), 0),
+            invalid_service_area_count=invalid_counts.get((city.city_code or "").strip().upper(), 0),
+            total_active_category_count=total_active_categories,
         )
         for city in cities
     ]
@@ -685,7 +736,10 @@ async def create_operating_city(
         }),
     ))
     await db.commit()
-    return _operating_city_payload(city, 0, 0, 0)
+    total_active_categories = int((await db.execute(
+        select(func.count(VehicleCategory.id)).where(VehicleCategory.is_active.is_(True))
+    )).scalar_one())
+    return _operating_city_payload(city, 0, 0, 0, invalid_service_area_count=0, total_active_category_count=total_active_categories)
 
 
 @router.patch("/operating-cities/{city_id}")
@@ -699,19 +753,22 @@ async def update_operating_city(
     if not city:
         raise HTTPException(status_code=404, detail="Operating-city directory entry not found.")
     changes = payload.model_dump(exclude_unset=True)
+    normalized_city_code = (city.city_code or "").strip().upper()
     if changes.get("is_active") is False:
+        now = datetime.now(timezone.utc)
         active_service_areas = int((await db.execute(
             select(func.count(GeofenceZone.id)).where(
-                GeofenceZone.city_code == city.city_code,
+                func.upper(GeofenceZone.city_code) == normalized_city_code,
                 GeofenceZone.zone_type == "SERVICE_AREA",
                 GeofenceZone.is_active.is_(True),
             )
         )).scalar_one())
         active_fares = int((await db.execute(
             select(func.count(FareRule.id)).where(
-                FareRule.city_code == city.city_code,
+                func.upper(FareRule.city_code) == normalized_city_code,
                 FareRule.is_active.is_(True),
                 FareRule.workflow_status.in_(["ACTIVE", "APPROVED"]),
+                or_(FareRule.effective_until.is_(None), FareRule.effective_until > now),
             )
         )).scalar_one())
         if active_service_areas or active_fares:
@@ -732,38 +789,17 @@ async def update_operating_city(
         metadata_json=json.dumps({"before": before, "after": changes}, ensure_ascii=False),
     ))
     await db.commit()
-    service_count = int((await db.execute(
-        select(func.count(GeofenceZone.id)).where(
-            GeofenceZone.city_code == city.city_code,
-            GeofenceZone.zone_type == "SERVICE_AREA",
-            GeofenceZone.is_active.is_(True),
-        )
-    )).scalar_one())
-    fare_count = int((await db.execute(
-        select(func.count(FareRule.id))
-        .join(VehicleCategory, VehicleCategory.id == FareRule.category_id)
-        .where(
-            FareRule.city_code == city.city_code,
-            FareRule.is_active.is_(True),
-            FareRule.workflow_status.in_(["ACTIVE", "APPROVED"]),
-            FareRule.effective_from <= datetime.now(timezone.utc),
-            or_(FareRule.effective_until.is_(None), FareRule.effective_until > datetime.now(timezone.utc)),
-            VehicleCategory.is_active.is_(True),
-        )
-    )).scalar_one())
-    category_count = int((await db.execute(
-        select(func.count(func.distinct(FareRule.category_id)))
-        .join(VehicleCategory, VehicleCategory.id == FareRule.category_id)
-        .where(
-            FareRule.city_code == city.city_code,
-            FareRule.is_active.is_(True),
-            FareRule.workflow_status.in_(["ACTIVE", "APPROVED"]),
-            FareRule.effective_from <= datetime.now(timezone.utc),
-            or_(FareRule.effective_until.is_(None), FareRule.effective_until > datetime.now(timezone.utc)),
-            VehicleCategory.is_active.is_(True),
-        )
-    )).scalar_one())
-    return _operating_city_payload(city, service_count, fare_count, category_count)
+    total_active_categories, service_counts, invalid_counts, fare_counts, category_counts = (
+        await _build_operating_city_metrics(db, [city.city_code] if city.city_code else [])
+    )
+    return _operating_city_payload(
+        city,
+        service_counts.get(normalized_city_code, 0),
+        fare_counts.get(normalized_city_code, 0),
+        category_counts.get(normalized_city_code, 0),
+        invalid_service_area_count=invalid_counts.get(normalized_city_code, 0),
+        total_active_category_count=total_active_categories,
+    )
 
 
 class UserStatusUpdate(BaseModel):
@@ -1049,10 +1085,12 @@ async def get_ride_admin_details(
 
 @router.get("/fares")
 async def list_fare_rules(
+    include_drafts: bool = Query(False),
+    city_code: Optional[str] = Query(None, min_length=2, max_length=32),
     admin: User = Depends(get_current_admin),
     db: AsyncSession = Depends(get_db)
 ):
-    return await AdminGovernanceService(db).list_fare_rules()
+    return await AdminGovernanceService(db).list_fare_rules(include_drafts=include_drafts, city_code=city_code)
 
 @router.post("/fares")
 async def create_fare_rule(
@@ -1123,8 +1161,7 @@ async def activate_fare_draft(
     db: AsyncSession = Depends(get_db)
 ):
     service = AdminGovernanceService(db)
-    effective_from = payload.effective_from or datetime.now(timezone.utc)
-    return await service.activate_fare_draft(admin.id, rule_id, effective_from)
+    return await service.activate_fare_draft(admin.id, rule_id, payload.effective_from)
 
 # ==================== PHASE 2 ADMIN FEATURES ====================
 from backend.application.services.admin_advanced_service import AdminAdvancedService

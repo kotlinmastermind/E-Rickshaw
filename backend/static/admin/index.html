@@ -909,16 +909,115 @@
                         class="px-4 py-2 rounded-xl bg-cyan-glow text-black font-bold text-xs hover:opacity-90 shadow-lg shadow-cyan-glow/20 flex items-center gap-1.5">
                         + Add Vehicle Category
                     </button>
-                    <button onclick="loadInitialData()"
+                    <button onclick="loadInitialData(); ensureOperatingCitiesLoaded(true); loadFareWorkflowRules();"
                         class="px-3 py-2 rounded-xl bg-surface border border-border text-xs text-slate-300 hover:text-white">
                         Refresh
                     </button>
                 </div>
             </div>
 
+            <!-- City-Aware Tariff Scope Bar -->
+            <div class="glass-card p-4 rounded-2xl border border-border flex flex-wrap items-center justify-between gap-3">
+                <div class="flex flex-wrap items-center gap-3">
+                    <label for="tariff-city-filter" class="text-xs font-semibold text-slate-300">Operating City Scope:</label>
+                    <select id="tariff-city-filter" onchange="onTariffCityFilterChange(this.value)"
+                        class="bg-card border border-border rounded-xl px-3 py-2 text-xs text-white font-mono min-w-52">
+                        <option value="">All Registered Operating Cities</option>
+                    </select>
+                    <span id="tariff-city-scope-status" class="text-[11px] text-slate-400 font-mono">Showing active tariffs across all cities.</span>
+                </div>
+                <button type="button" onclick="switchTab('operating-cities')"
+                    class="px-3 py-1.5 rounded-xl bg-surface border border-border text-xs text-slate-300 hover:text-cyan-glow">
+                    India Operations Directory
+                </button>
+            </div>
+
             <!-- Vehicle Category Tariff Cards -->
             <div id="tariff-cards-grid" class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
                 <!-- Dynamically populated from Supabase VehicleCategory rows -->
+            </div>
+
+            <!-- City-Aware Fare Draft, Approval & Activation Workflow -->
+            <div class="glass-card p-5 rounded-2xl border border-border space-y-5">
+                <div class="flex flex-wrap items-center justify-between gap-3 border-b border-border pb-3">
+                    <div>
+                        <h3 class="text-sm font-bold text-white">City Fare Governance &amp; Draft Workflow</h3>
+                        <p class="text-xs text-slate-400">Create explicit city fare drafts for active vehicle categories, record governance approval, and activate intentionally. No default fares or automatic activation.</p>
+                    </div>
+                    <button type="button" onclick="loadFareWorkflowRules()"
+                        class="px-3 py-1.5 rounded-xl bg-surface border border-border text-xs text-slate-200 hover:text-cyan-glow">
+                        Refresh Fare Rules
+                    </button>
+                </div>
+
+                <div class="grid grid-cols-1 md:grid-cols-4 lg:grid-cols-8 gap-3 items-end">
+                    <div class="lg:col-span-2">
+                        <label for="fare-draft-city" class="block text-[11px] text-slate-400 mb-1">Active Operating City</label>
+                        <select id="fare-draft-city" class="w-full bg-card border border-border rounded-xl px-3 py-2 text-xs text-white font-mono">
+                            <option value="">Select active city</option>
+                        </select>
+                    </div>
+                    <div class="lg:col-span-2">
+                        <label for="fare-draft-category" class="block text-[11px] text-slate-400 mb-1">Active Vehicle Category</label>
+                        <select id="fare-draft-category" class="w-full bg-card border border-border rounded-xl px-3 py-2 text-xs text-white">
+                            <option value="">Select active vehicle category</option>
+                        </select>
+                    </div>
+                    <div>
+                        <label for="fare-draft-base" class="block text-[11px] text-slate-400 mb-1">Base (₹)</label>
+                        <input id="fare-draft-base" type="number" min="0" step="1" placeholder="Required"
+                            class="w-full bg-card border border-border rounded-xl px-3 py-2 text-xs text-white font-mono">
+                    </div>
+                    <div>
+                        <label for="fare-draft-per-km" class="block text-[11px] text-slate-400 mb-1">Per Km (₹)</label>
+                        <input id="fare-draft-per-km" type="number" min="0" step="0.5" placeholder="Required"
+                            class="w-full bg-card border border-border rounded-xl px-3 py-2 text-xs text-white font-mono">
+                    </div>
+                    <div>
+                        <label for="fare-draft-per-min" class="block text-[11px] text-slate-400 mb-1">Per Min (₹)</label>
+                        <input id="fare-draft-per-min" type="number" min="0" step="0.1" placeholder="Required"
+                            class="w-full bg-card border border-border rounded-xl px-3 py-2 text-xs text-white font-mono">
+                    </div>
+                    <div>
+                        <label for="fare-draft-min-fare" class="block text-[11px] text-slate-400 mb-1">Min Fare (₹)</label>
+                        <input id="fare-draft-min-fare" type="number" min="0" step="1" placeholder="Required"
+                            class="w-full bg-card border border-border rounded-xl px-3 py-2 text-xs text-white font-mono">
+                    </div>
+                    <div>
+                        <label for="fare-draft-surge" class="block text-[11px] text-slate-400 mb-1">Surge (&ge; 1.0x)</label>
+                        <input id="fare-draft-surge" type="number" min="1.0" max="5.0" step="0.1" placeholder="Required"
+                            class="w-full bg-card border border-border rounded-xl px-3 py-2 text-xs text-amber-glow font-mono">
+                    </div>
+                    <div>
+                        <label for="fare-draft-cap" class="block text-[11px] text-slate-400 mb-1">Fare Cap (₹ opt)</label>
+                        <input id="fare-draft-cap" type="number" min="0" step="1" placeholder="Optional"
+                            class="w-full bg-card border border-border rounded-xl px-3 py-2 text-xs text-white font-mono">
+                    </div>
+                    <div class="lg:col-span-2">
+                        <button type="button" onclick="submitCreateFareDraft()"
+                            class="w-full px-4 py-2 rounded-xl bg-cyan-glow text-black font-bold text-xs hover:opacity-90">
+                            Create Fare Draft
+                        </button>
+                    </div>
+                </div>
+
+                <div class="overflow-x-auto border border-border rounded-xl">
+                    <table class="w-full text-left text-xs">
+                        <thead class="bg-surface text-slate-400 uppercase font-mono text-[10px]">
+                            <tr>
+                                <th class="p-3">Category &amp; Version</th>
+                                <th class="p-3">City Code</th>
+                                <th class="p-3">Rates</th>
+                                <th class="p-3">Workflow Status</th>
+                                <th class="p-3">Governance / Effective</th>
+                                <th class="p-3 text-right">Actions</th>
+                            </tr>
+                        </thead>
+                        <tbody id="fare-rules-workflow-body" class="divide-y divide-border text-slate-300">
+                            <tr><td colspan="6" class="p-4 text-center text-slate-500 font-mono">Load fare rules and drafts to inspect city workflow status.</td></tr>
+                        </tbody>
+                    </table>
+                </div>
             </div>
 
             <!-- Corridor Surge Multiplier Slider Controls -->
@@ -1325,8 +1424,8 @@
                     <span id="ops-city-summary" class="text-[11px] text-slate-400 font-mono"></span>
                 </div>
                 <div class="overflow-x-auto"><table class="w-full text-left text-xs">
-                    <thead class="bg-surface text-slate-400 uppercase font-mono text-[10px]"><tr><th class="p-3">City</th><th class="p-3">State / UT</th><th class="p-3">Code</th><th class="p-3">Service Areas</th><th class="p-3">Active Tariffs</th><th class="p-3">Booking Readiness</th><th class="p-3">Catalog</th></tr></thead>
-                    <tbody id="ops-city-table-body" class="divide-y divide-border text-slate-300"><tr><td colspan="7" class="p-5 text-center text-slate-500">Load operating-city directory.</td></tr></tbody>
+                    <thead class="bg-surface text-slate-400 uppercase font-mono text-[10px]"><tr><th class="p-3">City</th><th class="p-3">State / UT</th><th class="p-3">Code</th><th class="p-3">Service Areas</th><th class="p-3">Active Fare Rules</th><th class="p-3">Active Categories</th><th class="p-3">Booking Readiness</th><th class="p-3 text-right">Actions</th></tr></thead>
+                    <tbody id="ops-city-table-body" class="divide-y divide-border text-slate-300"><tr><td colspan="8" class="p-5 text-center text-slate-500">Load operating-city directory.</td></tr></tbody>
                 </table></div>
             </div>
         </section>
@@ -1335,42 +1434,58 @@
         <!-- TAB 9: GEOFENCES & DYNAMIC SURGE RULES SCHEDULER               -->
         <!-- ============================================================== -->
         <section id="section-geofences" class="tab-section hidden flex-1 p-6 overflow-y-auto space-y-6">
-            <div class="flex items-center justify-between">
+            <div class="flex flex-wrap items-center justify-between gap-3">
                 <div>
                     <h2 class="text-xl font-bold text-white flex items-center gap-2 text-amber-glow">
                         <i data-lucide="map-pin" class="w-6 h-6 text-amber-glow"></i>
                         Ray-Casting Geo-Fences & Dynamic Surge Multiplier Scheduler
                     </h2>
-                    <p class="text-xs text-slate-400">Point-in-polygon spatial boundaries, priority airport queues &
+                    <p class="text-xs text-slate-400">Point-in-polygon spatial boundaries, priority airport queues &amp;
                         automated surge rules</p>
                 </div>
-                <button onclick="loadGeofencesData(); loadSurgeRulesData();"
-                    class="px-3 py-1.5 rounded-xl bg-card border border-border text-xs text-slate-300 hover:text-cyan-glow flex items-center gap-1.5 transition-all">
-                    <i data-lucide="refresh-cw" class="w-3.5 h-3.5"></i> Refresh Zones
-                </button>
+                <div class="flex flex-wrap items-center gap-2">
+                    <div id="geo-city-scope-banner" class="hidden items-center gap-2 px-3 py-1.5 rounded-xl bg-cyan-dim border border-cyan-glow/30 text-xs text-cyan-glow font-mono">
+                        <span id="geo-city-scope-label">City:</span>
+                        <button type="button" onclick="clearGeofenceCityFilter()" class="underline hover:text-white">Show All</button>
+                    </div>
+                    <button type="button" onclick="switchTab('operating-cities')"
+                        class="px-3 py-1.5 rounded-xl bg-surface border border-border text-xs text-slate-300 hover:text-cyan-glow">
+                        India Operations
+                    </button>
+                    <button onclick="loadGeofencesData(); loadSurgeRulesData();"
+                        class="px-3 py-1.5 rounded-xl bg-card border border-border text-xs text-slate-300 hover:text-cyan-glow flex items-center gap-1.5 transition-all">
+                        <i data-lucide="refresh-cw" class="w-3.5 h-3.5"></i> Refresh Zones
+                    </button>
+                </div>
             </div>
 
             <!-- Geofence & Surge Builder Cards -->
             <div class="grid grid-cols-1 lg:grid-cols-2 gap-6">
                 <!-- Zone Creator Card -->
                 <div class="glass-card p-5 rounded-2xl border border-border space-y-4">
-                    <h3 class="text-sm font-bold text-white flex items-center gap-2">
-                        <i data-lucide="shield-check" class="w-4 h-4 text-cyan-glow"></i> Create High-Precision Geofence
-                        Zone
-                    </h3>
+                    <div class="flex items-center justify-between">
+                        <h3 id="geo-editor-title" class="text-sm font-bold text-white flex items-center gap-2">
+                            <i data-lucide="shield-check" class="w-4 h-4 text-cyan-glow"></i> Create High-Precision Geofence
+                            Zone
+                        </h3>
+                        <button type="button" id="geo-cancel-edit-btn" onclick="resetGeofenceEditor()"
+                            class="hidden px-2.5 py-1 rounded-lg bg-surface border border-border text-[11px] text-slate-300 hover:text-white">
+                            Cancel Edit
+                        </button>
+                    </div>
 
                     <div class="space-y-3">
                         <div class="grid grid-cols-2 gap-3">
                             <div>
                                 <label class="block text-[11px] text-slate-400 mb-1">Zone Identifier Name</label>
-                                <input type="text" id="geo-name" placeholder="e.g. IGI Airport Terminal 3"
+                                <input type="text" id="geo-name" placeholder="e.g. Hajipur Central Zone"
                                     class="w-full bg-card border border-border rounded-xl px-3 py-2 text-xs text-white focus:outline-none focus:border-cyan-glow/50">
                             </div>
                             <div>
                                 <label class="block text-[11px] text-slate-400 mb-1">Zone Policy Type</label>
-                                <select id="geo-type"
+                                <select id="geo-type" onchange="onGeoTypeChange()"
                                     class="w-full bg-card border border-border rounded-xl px-3 py-2 text-xs text-white focus:outline-none focus:border-cyan-glow/50 font-mono">
-                                    <option value="SERVICE_AREA">SERVICE_AREA (Operational Booking & Dispatch)</option>
+                                    <option value="SERVICE_AREA">SERVICE_AREA (Operational Booking &amp; Dispatch)</option>
                                     <option value="AIRPORT_ZONE">AIRPORT_ZONE (Priority Queue)</option>
                                     <option value="HIGH_DENSITY_CORRIDOR">HIGH_DENSITY_CORRIDOR (Auto-Surge)</option>
                                     <option value="RESTRICTED_ZONE">RESTRICTED_ZONE (No-Go VIP/Hold)</option>
@@ -1379,15 +1494,16 @@
                         </div>
 
                         <div>
-                            <label class="block text-[11px] text-slate-400 mb-1">City Code (required for SERVICE_AREA tariff mapping)</label>
-                            <input type="text" id="geo-city-code" placeholder="e.g. PATNA"
+                            <label class="block text-[11px] text-slate-400 mb-1">Registered Operating City (required &amp; active for SERVICE_AREA)</label>
+                            <select id="geo-city-code"
                                 class="w-full bg-card border border-border rounded-xl px-3 py-2 text-xs text-white font-mono">
+                                <option value="">Select registered active operating city</option>
+                            </select>
                         </div>
                         <div>
-                            <div class="flex justify-between items-center mb-1">
-                                <label class="text-[11px] text-slate-400">Coordinate Polygon Vertices (Lat/Lng
-                                    JSON)</label>
-                                <div class="space-x-1">
+                            <div class="flex justify-between items-center mb-1 gap-2">
+                                <label class="text-[11px] text-slate-400">Administrator-Supplied Coordinate Polygon Vertices (Lat/Lng JSON)</label>
+                                <div id="geo-preset-controls" class="space-x-1 hidden">
                                     <button type="button" onclick="setGeofencePreset('airport')"
                                         class="px-2 py-0.5 rounded bg-surface border border-border text-[10px] text-cyan-glow hover:bg-card">IGI
                                         T3</button>
@@ -1399,21 +1515,32 @@
                                         Delhi</button>
                                 </div>
                             </div>
-                            <textarea id="geo-coords" rows="3"
-                                placeholder='[{"lat": 28.5562, "lng": 77.1000}, {"lat": 28.5580, "lng": 77.1050}, {"lat": 28.5520, "lng": 77.1080}]'
+                            <p id="geo-preset-disabled-notice" class="text-[10px] text-amber-300/90 mb-1.5">
+                                Operational SERVICE_AREA boundaries require administrator-supplied polygon coordinates; sample presets cannot be used.
+                            </p>
+                            <textarea id="geo-coords" rows="3" oninput="onGeoCoordsInput()"
+                                placeholder='Enter JSON array of >= 3 distinct vertices, e.g. [{"lat": ..., "lng": ...}, ...]'
                                 class="w-full bg-card border border-border rounded-xl px-3 py-2 text-xs text-slate-200 font-mono focus:outline-none focus:border-cyan-glow/50"></textarea>
                         </div>
 
-                        <div class="flex items-center justify-between pt-1">
+                        <div id="geo-overlap-preview" class="hidden p-2.5 rounded-xl border text-xs font-mono"></div>
+
+                        <div class="flex flex-wrap items-center justify-between gap-2 pt-1">
                             <div class="flex items-center gap-2">
                                 <label class="text-[11px] text-slate-400">Base Surge:</label>
-                                <input type="number" id="geo-surge" min="1.0" max="3.0" step="0.1" value="1.2"
+                                <input type="number" id="geo-surge" min="1.0" max="3.0" step="0.1" value="1.0"
                                     class="w-20 bg-card border border-border rounded-xl px-2 py-1 text-xs text-amber-glow font-mono text-center">
                             </div>
-                            <button onclick="submitCreateGeofence()"
-                                class="px-5 py-2 rounded-xl bg-cyan-glow text-black font-bold text-xs hover:opacity-90 shadow-lg shadow-cyan-glow/20">
-                                Deploy Geofence Polygon
-                            </button>
+                            <div class="flex items-center gap-2">
+                                <button type="button" onclick="previewGeofenceBoundary()"
+                                    class="px-3.5 py-2 rounded-xl bg-surface border border-border text-xs text-slate-200 hover:text-cyan-glow font-semibold">
+                                    Preview Overlaps
+                                </button>
+                                <button id="geo-submit-btn" onclick="submitCreateGeofence()"
+                                    class="px-5 py-2 rounded-xl bg-cyan-glow text-black font-bold text-xs hover:opacity-90 shadow-lg shadow-cyan-glow/20">
+                                    Deploy Geofence Polygon
+                                </button>
+                            </div>
                         </div>
                     </div>
                 </div>
@@ -2535,9 +2662,10 @@
                 <div class="col-span-2">
                     <label class="block text-[11px] text-cyan-glow font-semibold mb-1">Target Operating City (India-Wide
                         Multi-City)</label>
-                    <input id="tariff-input-city" type="text" required minlength="2" maxlength="32"
-                        autocomplete="off" placeholder="Enter operating city code (e.g. PATNA)"
-                        class="w-full bg-card border border-border rounded-xl px-3 py-2 text-xs text-white focus:outline-none focus:border-cyan-glow font-bold">
+                    <select id="tariff-input-city" required
+                        class="w-full bg-card border border-border rounded-xl px-3 py-2 text-xs text-white focus:outline-none focus:border-cyan-glow font-bold font-mono">
+                        <option value="">Select active operating city</option>
+                    </select>
                 </div>
                 <div>
                     <label class="block text-[11px] text-slate-300 font-semibold mb-1">Base Fare (₹)</label>
@@ -2583,6 +2711,53 @@
                     Apply Live to Fleet & Mobile Apps 🚀
                 </button>
                 <button onclick="closeTariffEditModal()"
+                    class="px-4 py-2.5 rounded-xl bg-surface border border-border text-slate-400 hover:text-white text-xs">Cancel</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- Modal: Edit India Operating City -->
+    <div id="modal-operating-city-edit"
+        class="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm hidden p-4">
+        <div class="glass-panel w-full max-w-md rounded-2xl border border-cyan-glow/30 p-6 shadow-2xl space-y-4">
+            <div class="flex items-center justify-between border-b border-border pb-3">
+                <div>
+                    <h3 class="text-base font-bold text-white">Edit Operating City</h3>
+                    <p id="opcity-edit-code" class="text-[11px] font-mono text-cyan-glow"></p>
+                </div>
+                <button type="button" onclick="closeEditOperatingCityModal()"
+                    class="w-8 h-8 rounded-lg bg-surface border border-border flex items-center justify-center text-slate-400 hover:text-white">
+                    <i data-lucide="x" class="w-4 h-4"></i>
+                </button>
+            </div>
+            <div class="space-y-3 text-xs">
+                <div>
+                    <label for="opcity-edit-name" class="block text-[11px] text-slate-300 font-semibold mb-1">City / Town Name</label>
+                    <input id="opcity-edit-name" type="text" maxlength="128"
+                        class="w-full bg-card border border-border rounded-xl px-3 py-2 text-xs text-white">
+                </div>
+                <div>
+                    <label for="opcity-edit-state" class="block text-[11px] text-slate-300 font-semibold mb-1">State / Union Territory</label>
+                    <select id="opcity-edit-state"
+                        class="w-full bg-card border border-border rounded-xl px-3 py-2 text-xs text-white"></select>
+                </div>
+                <div>
+                    <label for="opcity-edit-timezone" class="block text-[11px] text-slate-300 font-semibold mb-1">IANA Timezone</label>
+                    <input id="opcity-edit-timezone" type="text" maxlength="64" placeholder="Asia/Kolkata"
+                        class="w-full bg-card border border-border rounded-xl px-3 py-2 text-xs text-white font-mono">
+                </div>
+                <label class="flex items-center gap-2 text-xs text-slate-200 pt-1">
+                    <input id="opcity-edit-active" type="checkbox" class="rounded border-border bg-card">
+                    <span>Catalog Entry Active (deactivation blocked while active service areas or fare rules exist)</span>
+                </label>
+                <div id="opcity-edit-error" class="hidden p-2.5 rounded-xl bg-rose-500/15 border border-rose-500/30 text-rose-300 text-[11px]"></div>
+            </div>
+            <div class="flex gap-3 pt-2 border-t border-border">
+                <button type="button" onclick="submitEditOperatingCity()"
+                    class="flex-1 py-2.5 rounded-xl bg-cyan-glow text-black font-extrabold text-xs hover:opacity-90">
+                    Save Changes
+                </button>
+                <button type="button" onclick="closeEditOperatingCityModal()"
                     class="px-4 py-2.5 rounded-xl bg-surface border border-border text-slate-400 hover:text-white text-xs">Cancel</button>
             </div>
         </div>
@@ -3097,8 +3272,19 @@
             } else if (tabId === 'operating-cities') {
                 loadOperatingCities();
             } else if (tabId === 'geofences') {
+                ensureOperatingCitiesLoaded().then(() => {
+                    populateOperatingCitySelectors();
+                    onGeoTypeChange();
+                });
                 loadGeofencesData();
                 loadSurgeRulesData();
+            } else if (tabId === 'tariffs') {
+                ensureOperatingCitiesLoaded().then(() => {
+                    populateOperatingCitySelectors();
+                    renderTariffCards();
+                    loadFareWorkflowRules();
+                });
+                renderTariffCards();
             } else if (tabId === 'places') {
                 loadVerifiedPlacesData();
             } else if (tabId === 'disputes') {
@@ -3726,24 +3912,23 @@
         async function prefillGeofenceFromPlace(place) {
             const resolved = await _resolvePlaceCoords(place);
             if (!resolved || !Number.isFinite(Number(resolved.latitude)) || !Number.isFinite(Number(resolved.longitude))) {
-                showToast('Coordinates unavailable to generate geofence', 'error');
+                showToast('Coordinates unavailable for this place', 'error');
                 return;
             }
-            const lat = Number(resolved.latitude);
-            const lng = Number(resolved.longitude);
-            const delta = 0.008;
-            const polygon = [
-                { lat: Number((lat + delta).toFixed(6)), lng: Number((lng - delta).toFixed(6)) },
-                { lat: Number((lat + delta).toFixed(6)), lng: Number((lng + delta).toFixed(6)) },
-                { lat: Number((lat - delta).toFixed(6)), lng: Number((lng + delta).toFixed(6)) },
-                { lat: Number((lat - delta).toFixed(6)), lng: Number((lng - delta).toFixed(6)) },
-            ];
-            document.getElementById('geo-name').value = resolved.name || 'New Service Zone';
-            document.getElementById('geo-type').value = 'SERVICE_AREA';
-            document.getElementById('geo-city-code').value = String(resolved.city || resolved.pincode || 'INDIA').toUpperCase().replace(/[^A-Z0-9_]/g, '_').slice(0, 32);
-            document.getElementById('geo-coords').value = JSON.stringify(polygon, null, 2);
+            await ensureOperatingCitiesLoaded();
+            populateOperatingCitySelectors();
+            resetGeofenceEditor();
+            document.getElementById('geo-name').value = resolved.name || 'New Geofence Zone';
+            document.getElementById('geo-type').value = 'HIGH_DENSITY_CORRIDOR';
+            const candidateCode = String(resolved.city || '').toUpperCase().replace(/[^A-Z0-9_]/g, '_').slice(0, 32);
+            const citySelect = document.getElementById('geo-city-code');
+            if (citySelect) {
+                const matched = OPERATING_CITIES_LIST.find(c => c.city_code === candidateCode && c.catalog_active);
+                citySelect.value = matched ? matched.city_code : '';
+            }
+            onGeoTypeChange();
             switchTab('geofences');
-            showToast(`Prefilled geofence boundary around ${resolved.name}`);
+            showToast(`Loaded "${resolved.name || 'place'}" into Geofence editor. Enter administrator-supplied polygon coordinates.`);
         }
 
         async function quickSaveVerifiedPlace(place) {
@@ -4476,21 +4661,295 @@
             return '';
         }
 
+        let TARIFF_CITY_FILTER = '';
+        let FARE_WORKFLOW_RULES = [];
+
+        function populateFareDraftCategorySelector() {
+            const catSelect = document.getElementById('fare-draft-category');
+            if (!catSelect) return;
+            const currentVal = catSelect.value;
+            const activeCats = (Array.isArray(STATE.vehicleCategories) ? STATE.vehicleCategories : [])
+                .filter((vc) => vc.is_active !== false);
+            catSelect.innerHTML = '<option value="">Select active vehicle category</option>' + activeCats.map((vc) => (
+                `<option value="${escHtml(vc.id)}">${escHtml(vc.name)} (${escHtml(vc.code)})</option>`
+            )).join('');
+            if (currentVal && activeCats.some((vc) => vc.id === currentVal)) {
+                catSelect.value = currentVal;
+            }
+        }
+
+        function onTariffCityFilterChange(cityCode) {
+            TARIFF_CITY_FILTER = String(cityCode || '').trim().toUpperCase();
+            const draftCity = document.getElementById('fare-draft-city');
+            if (draftCity && TARIFF_CITY_FILTER) {
+                const match = OPERATING_CITIES_LIST.find((c) => c.city_code === TARIFF_CITY_FILTER && c.catalog_active);
+                if (match) draftCity.value = TARIFF_CITY_FILTER;
+            }
+            updateTariffCityScopeStatus();
+            renderTariffCards();
+            loadFareWorkflowRules();
+        }
+
+        function updateTariffCityScopeStatus() {
+            const el = document.getElementById('tariff-city-scope-status');
+            if (!el) return;
+            if (!TARIFF_CITY_FILTER) {
+                el.textContent = 'Showing tariffs across all cities. Select an operating city to manage city drafts & activation.';
+                return;
+            }
+            const city = OPERATING_CITIES_LIST.find((c) => c.city_code === TARIFF_CITY_FILTER);
+            if (!city) {
+                el.textContent = `City scope: ${TARIFF_CITY_FILTER}`;
+                return;
+            }
+            const readyText = city.booking_ready ? 'BOOKING READY' : 'NOT READY';
+            const reasonText = (city.not_ready_reasons || []).join('; ');
+            el.textContent = `${city.city_name} (${city.city_code}) • ${city.active_fare_rule_count} active rule(s) • ${readyText}${reasonText ? ' — ' + reasonText : ''}`;
+        }
+
+        function openFareDraftCreator(categoryId, cityCode) {
+            populateFareDraftCategorySelector();
+            populateOperatingCitySelectors();
+            const catEl = document.getElementById('fare-draft-category');
+            const cityEl = document.getElementById('fare-draft-city');
+            const cleanCity = String(cityCode || TARIFF_CITY_FILTER || '').trim().toUpperCase();
+            if (cityEl && cleanCity) cityEl.value = cleanCity;
+            if (catEl && categoryId) catEl.value = categoryId;
+            document.getElementById('fare-draft-base')?.focus();
+            document.getElementById('fare-draft-base')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+            showToast('Enter explicit fare rates below and create a draft. Drafts require approval and activation before going live.');
+        }
+
+        async function loadFareWorkflowRules() {
+            const tbody = document.getElementById('fare-rules-workflow-body');
+            if (!tbody) return;
+            try {
+                const headers = {};
+                if (STATE.adminToken) headers['Authorization'] = `Bearer ${STATE.adminToken}`;
+                const qs = new URLSearchParams({ include_drafts: 'true' });
+                if (TARIFF_CITY_FILTER) qs.set('city_code', TARIFF_CITY_FILTER);
+                const res = await fetch(`/api/v1/admin/fares?${qs.toString()}`, {
+                    credentials: 'same-origin',
+                    headers
+                });
+                const payload = await res.json().catch(() => ([]));
+                if (!res.ok) {
+                    tbody.innerHTML = `<tr><td colspan="6" class="p-4 text-center text-rose-400">${escHtml(payload.detail || 'Failed to load fare workflow rules')}</td></tr>`;
+                    return;
+                }
+                FARE_WORKFLOW_RULES = Array.isArray(payload) ? payload : [];
+                renderFareWorkflowTable();
+            } catch (e) {
+                tbody.innerHTML = '<tr><td colspan="6" class="p-4 text-center text-rose-400">Network error while loading fare rules.</td></tr>';
+            }
+        }
+
+        function renderFareWorkflowTable() {
+            const tbody = document.getElementById('fare-rules-workflow-body');
+            if (!tbody) return;
+            tbody.innerHTML = '';
+            if (!FARE_WORKFLOW_RULES.length) {
+                const scopeNote = TARIFF_CITY_FILTER ? ` for ${escHtml(TARIFF_CITY_FILTER)}` : '';
+                tbody.innerHTML = `<tr><td colspan="6" class="p-4 text-center text-slate-500 font-mono">No fare rules or drafts found${scopeNote}. No default fares are created automatically.</td></tr>`;
+                return;
+            }
+            FARE_WORKFLOW_RULES.forEach((rule) => {
+                const tr = document.createElement('tr');
+                tr.className = 'hover:bg-surface/40';
+                const statusBadge = rule.workflow_status === 'ACTIVE' && rule.is_active
+                    ? '<span class="px-2 py-0.5 rounded bg-emerald-dim text-emerald-glow font-mono text-[10px] font-bold">ACTIVE</span>'
+                    : rule.workflow_status === 'APPROVED'
+                        ? '<span class="px-2 py-0.5 rounded bg-cyan-dim text-cyan-glow font-mono text-[10px] font-bold">APPROVED</span>'
+                        : rule.workflow_status === 'DRAFT'
+                            ? '<span class="px-2 py-0.5 rounded bg-amber-500/15 text-amber-300 font-mono text-[10px] font-bold">DRAFT</span>'
+                            : `<span class="px-2 py-0.5 rounded bg-slate-800 text-slate-400 font-mono text-[10px] font-bold">${escHtml(rule.workflow_status || 'INACTIVE')}</span>`;
+
+                const ratesText = `Base ₹${(Number(rule.base_fare_cents || 0) / 100).toFixed(0)} · ₹${(Number(rule.per_km_cents || 0) / 100).toFixed(1)}/km · ₹${(Number(rule.per_minute_cents || 0) / 100).toFixed(1)}/min · Min ₹${(Number(rule.minimum_fare_cents || 0) / 100).toFixed(0)} · ${(Number(rule.surge_multiplier || 1.0)).toFixed(1)}x`;
+                const inactiveCatBadge = rule.category_is_active === false ? ' <span class="text-[10px] text-rose-400">(Inactive Category)</span>' : '';
+                const governanceText = rule.approval_reason
+                    ? `${escHtml(rule.approval_reason)}`
+                    : (rule.effective_from ? `Effective ${escHtml(String(rule.effective_from).slice(0, 16).replace('T', ' '))}` : 'Awaiting approval');
+
+                let actionHtml = '<span class="text-[10px] text-slate-500 font-mono">—</span>';
+                if (rule.workflow_status === 'DRAFT') {
+                    actionHtml = `<button type="button" data-approve-fare-id="${escHtml(rule.id)}" class="px-2.5 py-1 rounded-lg bg-cyan-glow text-black font-bold text-[11px] hover:opacity-90">Approve Draft</button>`;
+                } else if (rule.workflow_status === 'APPROVED') {
+                    actionHtml = `<button type="button" data-activate-fare-id="${escHtml(rule.id)}" class="px-2.5 py-1 rounded-lg bg-emerald-glow text-black font-bold text-[11px] hover:opacity-90">Activate Rule</button>`;
+                } else if (rule.workflow_status === 'ACTIVE' && rule.is_active) {
+                    actionHtml = '<span class="text-[10px] text-emerald-400 font-mono font-bold">LIVE</span>';
+                }
+
+                tr.innerHTML = `
+                    <td class="p-3">
+                        <div class="font-semibold text-white">${escHtml(rule.category_name || '')} <span class="text-[10px] font-mono text-slate-400">v${Number(rule.version || 1)}</span>${inactiveCatBadge}</div>
+                        <div class="text-[10px] font-mono text-cyan-glow/80">${escHtml(rule.category_code || '')}</div>
+                    </td>
+                    <td class="p-3 font-mono text-slate-200">${escHtml(rule.city_code || 'UNIVERSAL')}</td>
+                    <td class="p-3 font-mono text-[11px] text-slate-300">${escHtml(ratesText)}</td>
+                    <td class="p-3">${statusBadge}</td>
+                    <td class="p-3 text-[11px] text-slate-400">${governanceText}</td>
+                    <td class="p-3 text-right whitespace-nowrap">${actionHtml}</td>
+                `;
+                tr.querySelector('[data-approve-fare-id]')?.addEventListener('click', () => approveFareDraft(rule.id));
+                tr.querySelector('[data-activate-fare-id]')?.addEventListener('click', () => activateFareDraft(rule.id));
+                tbody.appendChild(tr);
+            });
+        }
+
+        async function submitCreateFareDraft() {
+            const cityCode = (document.getElementById('fare-draft-city')?.value || '').trim().toUpperCase();
+            const categoryId = (document.getElementById('fare-draft-category')?.value || '').trim();
+            const baseRaw = (document.getElementById('fare-draft-base')?.value || '').trim();
+            const perKmRaw = (document.getElementById('fare-draft-per-km')?.value || '').trim();
+            const perMinRaw = (document.getElementById('fare-draft-per-min')?.value || '').trim();
+            const minFareRaw = (document.getElementById('fare-draft-min-fare')?.value || '').trim();
+            const surgeRaw = (document.getElementById('fare-draft-surge')?.value || '').trim();
+            const capRaw = (document.getElementById('fare-draft-cap')?.value || '').trim();
+
+            if (!cityCode) {
+                showToast('Select an active operating city before creating a fare draft.', 'error');
+                return;
+            }
+            const city = OPERATING_CITIES_LIST.find((c) => c.city_code === cityCode && c.catalog_active);
+            if (!city) {
+                showToast('Selected operating city must be registered and active.', 'error');
+                return;
+            }
+            if (!categoryId) {
+                showToast('Select an active vehicle category before creating a fare draft.', 'error');
+                return;
+            }
+            const baseVal = parseFloat(baseRaw);
+            const perKmVal = parseFloat(perKmRaw);
+            const perMinVal = parseFloat(perMinRaw);
+            const minFareVal = parseFloat(minFareRaw);
+            const surgeVal = parseFloat(surgeRaw);
+            if (!baseRaw || !perKmRaw || !perMinRaw || !minFareRaw || !surgeRaw ||
+                !Number.isFinite(baseVal) || baseVal < 0 ||
+                !Number.isFinite(perKmVal) || perKmVal < 0 ||
+                !Number.isFinite(perMinVal) || perMinVal < 0 ||
+                !Number.isFinite(minFareVal) || minFareVal < 0 ||
+                !Number.isFinite(surgeVal) || surgeVal < 1.0) {
+                showToast('Enter explicit valid base, per-km, per-minute, minimum fare (>= 0), and surge (>= 1.0) values.', 'error');
+                return;
+            }
+            let fareCapCents = null;
+            if (capRaw) {
+                const capVal = parseFloat(capRaw);
+                if (!Number.isFinite(capVal) || capVal < 0) {
+                    showToast('Fare cap must be non-negative.', 'error');
+                    return;
+                }
+                fareCapCents = Math.round(capVal * 100);
+            }
+
+            try {
+                const headers = { 'Content-Type': 'application/json' };
+                if (STATE.adminToken) headers['Authorization'] = `Bearer ${STATE.adminToken}`;
+                const res = await fetch('/api/v1/admin/fares', {
+                    method: 'POST',
+                    credentials: 'same-origin',
+                    headers,
+                    body: JSON.stringify({
+                        category_id: categoryId,
+                        city_code: cityCode,
+                        base_fare_cents: Math.round(baseVal * 100),
+                        per_km_cents: Math.round(perKmVal * 100),
+                        per_minute_cents: Math.round(perMinVal * 100),
+                        minimum_fare_cents: Math.round(minFareVal * 100),
+                        surge_multiplier: surgeVal,
+                        fare_cap_cents: fareCapCents,
+                    })
+                });
+                const body = await res.json().catch(() => ({}));
+                if (!res.ok) {
+                    showToast(body.detail || 'Failed to create fare draft', 'error');
+                    return;
+                }
+                ['fare-draft-base', 'fare-draft-per-km', 'fare-draft-per-min', 'fare-draft-min-fare', 'fare-draft-surge', 'fare-draft-cap'].forEach((id) => {
+                    const el = document.getElementById(id);
+                    if (el) el.value = '';
+                });
+                showToast(`Fare draft v${body.version} created for ${cityCode} (DRAFT). Approve and activate explicitly when ready.`);
+                await loadFareWorkflowRules();
+            } catch (e) {
+                showToast('Network error while creating fare draft', 'error');
+            }
+        }
+
+        async function approveFareDraft(ruleId) {
+            const reason = prompt('Enter governance approval reason (minimum 10 characters):');
+            if (!reason || reason.trim().length < 10) {
+                showToast('Approval reason of at least 10 characters is required.', 'error');
+                return;
+            }
+            try {
+                const headers = { 'Content-Type': 'application/json' };
+                if (STATE.adminToken) headers['Authorization'] = `Bearer ${STATE.adminToken}`;
+                const res = await fetch(`/api/v1/admin/fares/${encodeURIComponent(ruleId)}/approve`, {
+                    method: 'POST',
+                    credentials: 'same-origin',
+                    headers,
+                    body: JSON.stringify({ reason: reason.trim() })
+                });
+                const body = await res.json().catch(() => ({}));
+                if (!res.ok) {
+                    showToast(body.detail || 'Failed to approve fare draft', 'error');
+                    return;
+                }
+                showToast('Fare draft approved. Click Activate Rule to make it active.');
+                await loadFareWorkflowRules();
+            } catch (e) {
+                showToast('Network error while approving fare draft', 'error');
+            }
+        }
+
+        async function activateFareDraft(ruleId) {
+            try {
+                const headers = { 'Content-Type': 'application/json' };
+                if (STATE.adminToken) headers['Authorization'] = `Bearer ${STATE.adminToken}`;
+                const res = await fetch(`/api/v1/admin/fares/${encodeURIComponent(ruleId)}/activate`, {
+                    method: 'POST',
+                    credentials: 'same-origin',
+                    headers,
+                    body: JSON.stringify({})
+                });
+                const body = await res.json().catch(() => ({}));
+                if (!res.ok) {
+                    showToast(body.detail || 'Failed to activate fare rule', 'error');
+                    return;
+                }
+                showToast(`Fare rule activated for ${body.city_code || 'city'}!`);
+                await loadInitialData();
+                await loadFareWorkflowRules();
+                await loadOperatingCities();
+                updateTariffCityScopeStatus();
+            } catch (e) {
+                showToast('Network error while activating fare rule', 'error');
+            }
+        }
+
         // Render Tariff & Vehicle Category Cards from Live Supabase Data (no hardcoded demo cards)
         function renderTariffCards() {
+            populateFareDraftCategorySelector();
             const grid = document.getElementById('tariff-cards-grid');
             if (!grid) return;
 
             const tariffs = Array.isArray(STATE.categories) ? STATE.categories : [];
             const vehicleCats = Array.isArray(STATE.vehicleCategories) ? STATE.vehicleCategories : [];
+            const cityFilter = String(TARIFF_CITY_FILTER || '').trim().toUpperCase();
+            const filteredTariffs = cityFilter
+                ? tariffs.filter((t) => String(t.cityCode || '').trim().toUpperCase() === cityFilter)
+                : tariffs;
 
             // Build unified list: every VehicleCategory + any tariff-only entries
             const merged = [];
             const seenCatIds = new Set();
 
             vehicleCats.forEach((vc) => {
+                if (cityFilter && vc.is_active === false) return;
                 seenCatIds.add(vc.id);
-                const matchingTariffs = tariffs.filter((t) => t.id === vc.id || t.code === vc.code);
+                const matchingTariffs = filteredTariffs.filter((t) => t.id === vc.id || t.code === vc.code);
                 if (matchingTariffs.length > 0) {
                     matchingTariffs.forEach((t) => {
                         merged.push({
@@ -4512,7 +4971,7 @@
                     merged.push({
                         id: vc.id,
                         ruleId: null,
-                        cityCode: '',
+                        cityCode: cityFilter || '',
                         code: vc.code,
                         name: vc.name,
                         desc: vc.description || '',
@@ -4531,7 +4990,7 @@
                 }
             });
 
-            tariffs.forEach((t) => {
+            filteredTariffs.forEach((t) => {
                 if (!seenCatIds.has(t.id)) {
                     merged.push({ ...t, hasFareRule: true });
                 }
@@ -4544,9 +5003,9 @@
                 grid.innerHTML = `
                     <div class="col-span-full glass-card p-8 rounded-2xl border border-dashed border-cyan-glow/30 text-center space-y-3">
                         <div class="text-4xl">🛺</div>
-                        <h3 class="text-sm font-bold text-white">No Vehicle Categories Found in Supabase</h3>
+                        <h3 class="text-sm font-bold text-white">No Active Vehicle Categories Found</h3>
                         <p class="text-xs text-slate-400 max-w-md mx-auto">
-                            Database is clean. Add your first Vehicle Category (e.g. Standard E-Rickshaw) with its image and capacity, then set its city-wise Fare Rules.
+                            Add an active Vehicle Category first, then create explicit city-wise Fare Drafts.
                         </p>
                         <button onclick="openCategoryModal()" class="px-5 py-2.5 rounded-xl bg-cyan-glow text-black font-bold text-xs hover:opacity-90 shadow-lg shadow-cyan-glow/20">
                             + Create First Vehicle Category
@@ -4563,11 +5022,20 @@
                     ? `<span class="px-2 py-0.5 rounded-md bg-rose-500/15 text-rose-300 border border-rose-500/30 text-[10px] font-mono font-bold">INACTIVE</span>`
                     : (cat.hasFareRule
                         ? `<span class="px-2 py-0.5 rounded-md bg-emerald-dim text-emerald-glow text-[10px] font-mono font-bold">${escHtml(cat.cityCode || 'ACTIVE TARIFF')}</span>`
-                        : `<span class="px-2 py-0.5 rounded-md bg-amber-500/15 text-amber-300 border border-amber-500/30 text-[10px] font-mono font-bold">NO FARE RULE</span>`);
+                        : `<span class="px-2 py-0.5 rounded-md bg-amber-500/15 text-amber-300 border border-amber-500/30 text-[10px] font-mono font-bold">${cityFilter ? 'NO RULE IN ' + escHtml(cityFilter) : 'NO FARE RULE'}</span>`);
 
                 const mediaHtml = safeImg
                     ? `<img src="${escHtml(safeImg)}" alt="${escHtml(cat.name || '')}" class="w-12 h-12 rounded-xl object-cover border border-border bg-surface">`
                     : `<span class="w-12 h-12 rounded-xl bg-surface border border-border flex items-center justify-center text-2xl">${escHtml(cat.icon || '🛺')}</span>`;
+
+                const primaryActionBtn = !isActive
+                    ? '<span class="block text-center py-1.5 rounded-lg bg-surface/60 border border-border text-[11px] text-slate-500 font-mono">Category Inactive</span>'
+                    : (cat.hasFareRule
+                        ? `<div class="grid grid-cols-2 gap-2">
+                               <button type="button" onclick="openFareDraftCreator('${escHtml(cat.id || '')}', '${escHtml(cat.cityCode || cityFilter)}')" class="py-1.5 rounded-lg bg-cyan-dim hover:bg-cyan-glow/20 border border-cyan-glow/30 text-[11px] text-cyan-glow font-semibold">New Draft</button>
+                               <button type="button" onclick="openTariffEditModal(${idx})" class="py-1.5 rounded-lg bg-surface hover:bg-card border border-border text-[11px] text-slate-200 hover:text-cyan-glow font-semibold">Adjust Live ⚙️</button>
+                           </div>`
+                        : `<button type="button" onclick="openFareDraftCreator('${escHtml(cat.id || '')}', '${escHtml(cityFilter || cat.cityCode || '')}')" class="w-full py-1.5 rounded-lg bg-cyan-glow text-black font-bold text-xs hover:opacity-90">Create Fare Draft</button>`);
 
                 const card = document.createElement('div');
                 card.className = 'glass-card p-4 rounded-2xl border border-border flex flex-col justify-between space-y-3';
@@ -4605,9 +5073,7 @@
                     </div>
 
                     <div class="space-y-2 pt-1">
-                        <button onclick="openTariffEditModal(${idx})" class="w-full py-1.5 rounded-lg bg-surface hover:bg-card border border-border text-xs text-slate-200 hover:text-cyan-glow font-semibold transition-all">
-                            Adjust Rates ⚙️
-                        </button>
+                        ${primaryActionBtn}
                         <div class="grid grid-cols-2 gap-2">
                             <button onclick="openCategoryModal('${escHtml(cat.id || '')}')" class="py-1.5 rounded-lg bg-surface hover:bg-card border border-border text-[11px] text-slate-300 hover:text-white font-medium">
                                 Edit Category
@@ -4777,24 +5243,30 @@
             if (!cat) return;
             ACTIVE_EDIT_TARIFF = cat;
 
+            ensureOperatingCitiesLoaded().then(() => {
+                populateOperatingCitySelectors();
+                const citySelect = document.getElementById('tariff-input-city');
+                if (citySelect) citySelect.value = cat.cityCode || TARIFF_CITY_FILTER || '';
+            });
+
             document.getElementById('tariff-edit-icon').innerText = cat.icon || '🛺';
             document.getElementById('tariff-edit-name').innerText = `Configure ${cat.name}`;
             document.getElementById('tariff-edit-code').innerText = cat.code || cat.id;
 
-            const parseNum = (str, fallback) => {
+            const parseNum = (str) => {
                 if (typeof str === 'number') return str;
-                if (!str) return fallback;
+                if (!str) return '';
                 const m = String(str).match(/[\d.]+/);
-                return m ? parseFloat(m[0]) : fallback;
+                return m ? parseFloat(m[0]) : '';
             };
 
-            document.getElementById('tariff-input-base').value = cat.baseFareRupees ?? parseNum(cat.base, 20);
-            document.getElementById('tariff-input-per-km').value = cat.perKmRupees ?? parseNum(cat.perKm, 10);
-            document.getElementById('tariff-input-per-min').value = cat.perMinuteRupees ?? parseNum(cat.perMin, 1);
-            document.getElementById('tariff-input-min-fare').value = cat.minimumFareRupees ?? parseNum(cat.minFare, 20);
-            document.getElementById('tariff-input-surge').value = cat.surgeMultiplier ?? 1.0;
-            document.getElementById('tariff-input-cancellation').value = 10;
-            document.getElementById('tariff-input-city').value = cat.cityCode || '';
+            document.getElementById('tariff-input-base').value = cat.hasFareRule ? (cat.baseFareRupees ?? parseNum(cat.base)) : '';
+            document.getElementById('tariff-input-per-km').value = cat.hasFareRule ? (cat.perKmRupees ?? parseNum(cat.perKm)) : '';
+            document.getElementById('tariff-input-per-min').value = cat.hasFareRule ? (cat.perMinuteRupees ?? parseNum(cat.perMin)) : '';
+            document.getElementById('tariff-input-min-fare').value = cat.hasFareRule ? (cat.minimumFareRupees ?? parseNum(cat.minFare)) : '';
+            document.getElementById('tariff-input-surge').value = cat.hasFareRule ? (cat.surgeMultiplier ?? 1.0) : '';
+            document.getElementById('tariff-input-cancellation').value = cat.hasFareRule ? 10 : '';
+            document.getElementById('tariff-input-city').value = cat.cityCode || TARIFF_CITY_FILTER || '';
             document.getElementById('tariff-input-reason').value = '';
 
             document.getElementById('modal-tariff-edit').classList.remove('hidden');
@@ -4811,15 +5283,25 @@
             const cat = ACTIVE_EDIT_TARIFF;
             const targetId = cat.id || cat.code;
 
-            const baseFare = parseFloat(document.getElementById('tariff-input-base').value) || 0;
-            const perKm = parseFloat(document.getElementById('tariff-input-per-km').value) || 0;
-            const perMin = parseFloat(document.getElementById('tariff-input-per-min').value) || 0;
-            const minFare = parseFloat(document.getElementById('tariff-input-min-fare').value) || 0;
-            const surge = parseFloat(document.getElementById('tariff-input-surge').value) || 1.0;
-            const cancellation = parseFloat(document.getElementById('tariff-input-cancellation').value) || 10;
+            const baseRaw = document.getElementById('tariff-input-base').value;
+            const perKmRaw = document.getElementById('tariff-input-per-km').value;
+            const perMinRaw = document.getElementById('tariff-input-per-min').value;
+            const minFareRaw = document.getElementById('tariff-input-min-fare').value;
+            const surgeRaw = document.getElementById('tariff-input-surge').value;
+            const cancelRaw = document.getElementById('tariff-input-cancellation').value;
+            const baseFare = parseFloat(baseRaw);
+            const perKm = parseFloat(perKmRaw);
+            const perMin = parseFloat(perMinRaw);
+            const minFare = parseFloat(minFareRaw);
+            const surge = parseFloat(surgeRaw);
+            const cancellation = cancelRaw === '' ? 0 : parseFloat(cancelRaw);
+            if ([baseFare, perKm, perMin, minFare].some((v) => !Number.isFinite(v) || v < 0) || !Number.isFinite(surge) || surge < 1.0) {
+                showToast('Enter explicit valid base, per-km, per-minute, minimum fare (>= 0) and surge (>= 1.0) rates.', 'error');
+                return;
+            }
             const cityCode = (document.getElementById('tariff-input-city')?.value || '').trim().toUpperCase();
             if (cityCode.length < 2 || cityCode.length > 32) {
-                showToast('Enter a valid operating city code before updating the tariff.', 'error');
+                showToast('Select a valid registered operating city code before updating the tariff.', 'error');
                 return;
             }
             const reason = document.getElementById('tariff-input-reason').value.trim() || 'Admin runtime tariff adjustment via Controls Center';
@@ -4851,6 +5333,8 @@
                     closeTariffEditModal();
                     await loadInitialData();
                     renderTariffCards();
+                    await loadFareWorkflowRules();
+                    await loadOperatingCities();
                 } else {
                     const err = await res.json().catch(() => ({}));
                     showToast(err.detail || 'Failed to update tariff rates', 'error');
@@ -6607,36 +7091,288 @@
         // DOMAIN: GEOFENCES & DYNAMIC SURGE PRICING SCHEDULER
         // =========================================================================
         let OPERATING_CITY_REGIONS = [];
+        let OPERATING_CITIES_LIST = [];
+        let OPERATING_CITIES_LOADED = false;
+        let ACTIVE_EDIT_OPERATING_CITY_ID = null;
+        let GEO_CITY_FILTER = '';
+        let ACTIVE_EDIT_GEOFENCE_ID = null;
+        let ACTIVE_EDIT_GEOFENCE_IS_ACTIVE = true;
+        let GEO_SAMPLE_PRESET_ACTIVE = false;
+
+        const KNOWN_GEOFENCE_PRESETS = {
+            airport: [
+                { lat: 28.5562, lng: 77.0850 },
+                { lat: 28.5650, lng: 77.1020 },
+                { lat: 28.5480, lng: 77.1080 },
+                { lat: 28.5420, lng: 77.0880 }
+            ],
+            cybercity: [
+                { lat: 28.4900, lng: 77.0800 },
+                { lat: 28.4980, lng: 77.0950 },
+                { lat: 28.4870, lng: 77.1000 },
+                { lat: 28.4800, lng: 77.0850 }
+            ],
+            cp: [
+                { lat: 28.6360, lng: 77.2150 },
+                { lat: 28.6360, lng: 77.2250 },
+                { lat: 28.6270, lng: 77.2250 },
+                { lat: 28.6270, lng: 77.2150 }
+            ]
+        };
+
+        async function ensureOperatingCitiesLoaded(force = false) {
+            if (!OPERATING_CITIES_LOADED || force) {
+                await loadOperatingCities();
+            }
+        }
+
+        function populateOperatingCitySelectors() {
+            const cities = Array.isArray(OPERATING_CITIES_LIST) ? OPERATING_CITIES_LIST : [];
+            const activeCities = cities.filter((c) => Boolean(c.catalog_active));
+
+            const geoType = document.getElementById('geo-type')?.value || 'SERVICE_AREA';
+            const geoSelect = document.getElementById('geo-city-code');
+            if (geoSelect) {
+                const prev = geoSelect.value;
+                const placeholderLabel = geoType === 'SERVICE_AREA'
+                    ? 'Select registered active operating city'
+                    : 'Optional: link to registered operating city';
+                geoSelect.innerHTML = `<option value="">${placeholderLabel}</option>` + cities.map((c) => {
+                    const inactiveAttr = (!c.catalog_active && geoType === 'SERVICE_AREA') ? ' disabled' : '';
+                    const suffix = c.catalog_active ? '' : ' [INACTIVE]';
+                    return `<option value="${escHtml(c.city_code)}"${inactiveAttr}>${escHtml(c.city_name)} (${escHtml(c.city_code)})${suffix}</option>`;
+                }).join('');
+                if (prev && cities.some((c) => c.city_code === prev && (geoType !== 'SERVICE_AREA' || c.catalog_active))) {
+                    geoSelect.value = prev;
+                }
+            }
+
+            const tariffFilter = document.getElementById('tariff-city-filter');
+            if (tariffFilter) {
+                tariffFilter.innerHTML = '<option value="">All Registered Operating Cities</option>' + cities.map((c) => (
+                    `<option value="${escHtml(c.city_code)}">${escHtml(c.city_name)} (${escHtml(c.city_code)})${c.catalog_active ? '' : ' [INACTIVE]'}</option>`
+                )).join('');
+                if (TARIFF_CITY_FILTER && cities.some((c) => c.city_code === TARIFF_CITY_FILTER)) {
+                    tariffFilter.value = TARIFF_CITY_FILTER;
+                }
+            }
+
+            const draftCity = document.getElementById('fare-draft-city');
+            if (draftCity) {
+                const prevDraft = draftCity.value || TARIFF_CITY_FILTER;
+                draftCity.innerHTML = '<option value="">Select active city</option>' + activeCities.map((c) => (
+                    `<option value="${escHtml(c.city_code)}">${escHtml(c.city_name)} (${escHtml(c.city_code)})</option>`
+                )).join('');
+                if (prevDraft && activeCities.some((c) => c.city_code === prevDraft)) {
+                    draftCity.value = prevDraft;
+                }
+            }
+
+            const modalCity = document.getElementById('tariff-input-city');
+            if (modalCity) {
+                const prevModal = modalCity.value;
+                modalCity.innerHTML = '<option value="">Select active operating city</option>' + activeCities.map((c) => (
+                    `<option value="${escHtml(c.city_code)}">${escHtml(c.city_name)} (${escHtml(c.city_code)})</option>`
+                )).join('');
+                if (prevModal && activeCities.some((c) => c.city_code === prevModal)) {
+                    modalCity.value = prevModal;
+                }
+            }
+        }
+
         async function loadOperatingCities() {
             const body = document.getElementById('ops-city-table-body');
-            if (!body) return;
-            body.innerHTML = '<tr><td colspan="7" class="p-5 text-center text-slate-400">Loading operating cities...</td></tr>';
             try {
+                if (body && !OPERATING_CITIES_LOADED) {
+                    body.innerHTML = '<tr><td colspan="8" class="p-5 text-center text-slate-400">Loading operating cities...</td></tr>';
+                }
                 const headers = {};
                 if (STATE.adminToken) headers.Authorization = 'Bearer ' + STATE.adminToken;
-                const response = await fetch('/api/v1/admin/operating-cities', { headers: headers });
+                const response = await fetch('/api/v1/admin/operating-cities', { credentials: 'same-origin', headers: headers });
                 const data = await response.json();
                 if (!response.ok) throw new Error(data.detail || 'Unable to load operating-city directory.');
                 OPERATING_CITY_REGIONS = data.supported_regions || [];
+                OPERATING_CITIES_LIST = Array.isArray(data.cities) ? data.cities : [];
+                OPERATING_CITIES_LOADED = true;
+
                 const stateSelect = document.getElementById('ops-city-state');
                 if (stateSelect && stateSelect.options.length <= 1) {
                     stateSelect.innerHTML = '<option value="">Select State / UT</option>' + OPERATING_CITY_REGIONS.map(function(region) {
                         return '<option value="' + escHtml(region.state_code) + '">' + escHtml(region.state_name) + ' (' + escHtml(region.state_code) + ')</option>';
                     }).join('');
                 }
-                const cities = data.cities || [];
-                document.getElementById('ops-city-summary').textContent = cities.length + ' registered / ' + OPERATING_CITY_REGIONS.length + ' States & UTs';
-                body.innerHTML = cities.length ? cities.map(function(city) {
-                    return '<tr><td class="p-3 font-semibold text-white">' + escHtml(city.city_name || '') + '</td>' +
-                        '<td class="p-3">' + escHtml(city.state_name || 'Multi-region / legacy') + '</td>' +
-                        '<td class="p-3 font-mono">' + escHtml(city.city_code || '') + '</td>' +
-                        '<td class="p-3">' + Number(city.active_service_area_count || 0) + '</td>' +
-                        '<td class="p-3">' + Number(city.active_fare_rule_count || 0) + '</td>' +
-                        '<td class="p-3">' + (city.booking_ready ? '<span class="text-emerald-400 font-bold">READY</span>' : '<span class="text-amber-400 font-bold">NOT READY</span>') + '</td>' +
-                        '<td class="p-3">' + (city.catalog_active ? '<span class="text-emerald-400">ACTIVE</span>' : '<span class="text-slate-500">INACTIVE</span>') + '</td></tr>';
-                }).join('') : '<tr><td colspan="7" class="p-5 text-center text-slate-500">No operating cities registered.</td></tr>';
+                populateOperatingCitySelectors();
+                updateTariffCityScopeStatus();
+
+                const summaryEl = document.getElementById('ops-city-summary');
+                if (summaryEl) {
+                    const readyCount = OPERATING_CITIES_LIST.filter((c) => c.booking_ready).length;
+                    summaryEl.textContent = OPERATING_CITIES_LIST.length + ' registered (' + readyCount + ' ready) / ' + OPERATING_CITY_REGIONS.length + ' States & UTs';
+                }
+
+                if (!body) return;
+                body.innerHTML = '';
+                if (!OPERATING_CITIES_LIST.length) {
+                    body.innerHTML = '<tr><td colspan="8" class="p-5 text-center text-slate-500">No operating cities registered.</td></tr>';
+                    return;
+                }
+
+                OPERATING_CITIES_LIST.forEach((city) => {
+                    const tr = document.createElement('tr');
+                    tr.className = 'hover:bg-surface/40';
+                    const reasons = Array.isArray(city.not_ready_reasons) ? city.not_ready_reasons : [];
+                    const readinessHtml = city.booking_ready
+                        ? '<span class="px-2 py-0.5 rounded bg-emerald-dim text-emerald-glow font-mono text-[10px] font-bold">READY</span>'
+                        : '<div class="space-y-1"><span class="px-2 py-0.5 rounded bg-amber-500/15 text-amber-300 font-mono text-[10px] font-bold">NOT READY</span>' +
+                          (reasons.length ? '<div class="text-[10px] text-amber-200/80">' + reasons.map((r) => escHtml(r)).join('<br>') + '</div>' : '') + '</div>';
+                    const catalogBadge = city.catalog_active
+                        ? '<span class="text-[10px] text-emerald-400 font-mono">ACTIVE</span>'
+                        : '<span class="text-[10px] text-slate-500 font-mono">INACTIVE</span>';
+
+                    tr.innerHTML = `
+                        <td class="p-3">
+                            <div class="font-semibold text-white">${escHtml(city.city_name || '')}</div>
+                            <div class="text-[10px] font-mono text-slate-400">${escHtml(city.timezone || 'Asia/Kolkata')} · ${catalogBadge}</div>
+                        </td>
+                        <td class="p-3">${escHtml(city.state_name || 'Multi-region / legacy')}${city.state_code ? ' <span class="text-[10px] font-mono text-slate-400">(' + escHtml(city.state_code) + ')</span>' : ''}</td>
+                        <td class="p-3 font-mono text-cyan-glow">${escHtml(city.city_code || '')}</td>
+                        <td class="p-3 font-mono">${Number(city.active_service_area_count || 0)}</td>
+                        <td class="p-3 font-mono">${Number(city.active_fare_rule_count || 0)}</td>
+                        <td class="p-3 font-mono">${Number(city.active_vehicle_category_count || 0)} / ${Number(city.total_active_vehicle_category_count ?? city.active_vehicle_category_count ?? 0)}</td>
+                        <td class="p-3">${readinessHtml}</td>
+                        <td class="p-3 text-right whitespace-nowrap space-x-1">
+                            <button type="button" data-city-edit="${escHtml(city.id)}" class="px-2.5 py-1 rounded-lg bg-surface hover:bg-card border border-border text-[11px] text-slate-200 font-semibold">Edit</button>
+                            <button type="button" data-city-areas="${escHtml(city.city_code || '')}" class="px-2.5 py-1 rounded-lg bg-surface hover:bg-card border border-border text-[11px] text-cyan-glow font-semibold">Manage Service Areas</button>
+                            <button type="button" data-city-tariffs="${escHtml(city.city_code || '')}" class="px-2.5 py-1 rounded-lg bg-cyan-dim hover:bg-cyan-glow/20 border border-cyan-glow/30 text-[11px] text-cyan-glow font-semibold">Manage Tariffs</button>
+                        </td>
+                    `;
+                    tr.querySelector('[data-city-edit]')?.addEventListener('click', () => openEditOperatingCityModal(city.id));
+                    tr.querySelector('[data-city-areas]')?.addEventListener('click', () => manageCityServiceAreas(city.city_code));
+                    tr.querySelector('[data-city-tariffs]')?.addEventListener('click', () => manageCityTariffs(city.city_code));
+                    body.appendChild(tr);
+                });
             } catch (error) {
-                body.innerHTML = '<tr><td colspan="7" class="p-5 text-center text-rose-400">' + escHtml(error.message || 'Directory request failed') + '</td></tr>';
+                if (body) {
+                    body.innerHTML = '<tr><td colspan="8" class="p-5 text-center text-rose-400">' + escHtml(error.message || 'Directory request failed') + '</td></tr>';
+                }
+            }
+        }
+
+        function openEditOperatingCityModal(cityId) {
+            const city = OPERATING_CITIES_LIST.find((c) => c.id === cityId);
+            if (!city) return;
+            ACTIVE_EDIT_OPERATING_CITY_ID = city.id;
+            document.getElementById('opcity-edit-code').textContent = city.city_code || '';
+            document.getElementById('opcity-edit-name').value = city.city_name || '';
+            document.getElementById('opcity-edit-timezone').value = city.timezone || 'Asia/Kolkata';
+            document.getElementById('opcity-edit-active').checked = Boolean(city.catalog_active);
+            const stateSelect = document.getElementById('opcity-edit-state');
+            if (stateSelect) {
+                stateSelect.innerHTML = OPERATING_CITY_REGIONS.map((region) => (
+                    `<option value="${escHtml(region.state_code)}">${escHtml(region.state_name)} (${escHtml(region.state_code)})</option>`
+                )).join('');
+                if (city.state_code) stateSelect.value = city.state_code;
+            }
+            const errBox = document.getElementById('opcity-edit-error');
+            if (errBox) {
+                errBox.classList.add('hidden');
+                errBox.textContent = '';
+            }
+            document.getElementById('modal-operating-city-edit').classList.remove('hidden');
+            if (window.lucide) lucide.createIcons();
+        }
+
+        function closeEditOperatingCityModal() {
+            document.getElementById('modal-operating-city-edit').classList.add('hidden');
+            ACTIVE_EDIT_OPERATING_CITY_ID = null;
+        }
+
+        async function submitEditOperatingCity() {
+            if (!ACTIVE_EDIT_OPERATING_CITY_ID) return;
+            const cityName = document.getElementById('opcity-edit-name').value.trim();
+            const stateCode = document.getElementById('opcity-edit-state').value;
+            const tz = document.getElementById('opcity-edit-timezone').value.trim();
+            const isActive = Boolean(document.getElementById('opcity-edit-active').checked);
+            const errBox = document.getElementById('opcity-edit-error');
+            if (cityName.length < 2 || !stateCode || !tz) {
+                if (errBox) {
+                    errBox.textContent = 'City name, State / UT, and valid IANA timezone are required.';
+                    errBox.classList.remove('hidden');
+                }
+                return;
+            }
+            try {
+                const headers = { 'Content-Type': 'application/json' };
+                if (STATE.adminToken) headers.Authorization = 'Bearer ' + STATE.adminToken;
+                const response = await fetch(`/api/v1/admin/operating-cities/${encodeURIComponent(ACTIVE_EDIT_OPERATING_CITY_ID)}`, {
+                    method: 'PATCH',
+                    credentials: 'same-origin',
+                    headers,
+                    body: JSON.stringify({
+                        city_name: cityName,
+                        state_code: stateCode,
+                        timezone: tz,
+                        is_active: isActive,
+                    })
+                });
+                const data = await response.json().catch(() => ({}));
+                if (!response.ok) {
+                    if (errBox) {
+                        errBox.textContent = data.detail || 'Unable to update operating city.';
+                        errBox.classList.remove('hidden');
+                    }
+                    showToast(data.detail || 'Unable to update operating city.', 'error');
+                    return;
+                }
+                closeEditOperatingCityModal();
+                showToast(`Updated operating city ${data.city_name} (${data.city_code}).`);
+                await loadOperatingCities();
+            } catch (e) {
+                showToast('Network error while updating operating city.', 'error');
+            }
+        }
+
+        async function manageCityServiceAreas(cityCode) {
+            const cleanCode = String(cityCode || '').trim().toUpperCase();
+            GEO_CITY_FILTER = cleanCode;
+            resetGeofenceEditor();
+            await ensureOperatingCitiesLoaded();
+            document.getElementById('geo-type').value = 'SERVICE_AREA';
+            populateOperatingCitySelectors();
+            const cityEl = document.getElementById('geo-city-code');
+            if (cityEl && cleanCode) cityEl.value = cleanCode;
+            onGeoTypeChange();
+            updateGeofenceScopeBanner();
+            switchTab('geofences');
+            const city = OPERATING_CITIES_LIST.find((c) => c.city_code === cleanCode);
+            if (city && !city.catalog_active) {
+                showToast(`${cleanCode} is currently inactive in the directory. Activate the city before creating an operational SERVICE_AREA.`, 'error');
+            }
+        }
+
+        function manageCityTariffs(cityCode) {
+            const cleanCode = String(cityCode || '').trim().toUpperCase();
+            TARIFF_CITY_FILTER = cleanCode;
+            switchTab('tariffs');
+        }
+
+        function clearGeofenceCityFilter() {
+            GEO_CITY_FILTER = '';
+            updateGeofenceScopeBanner();
+            renderGeofencesTable();
+        }
+
+        function updateGeofenceScopeBanner() {
+            const banner = document.getElementById('geo-city-scope-banner');
+            const label = document.getElementById('geo-city-scope-label');
+            if (!banner || !label) return;
+            if (GEO_CITY_FILTER) {
+                label.textContent = `City Filter: ${GEO_CITY_FILTER}`;
+                banner.classList.remove('hidden');
+                banner.classList.add('flex');
+            } else {
+                banner.classList.add('hidden');
+                banner.classList.remove('flex');
             }
         }
 
@@ -6667,39 +7403,218 @@
             }
         }
 
+        function _coordsMatchKnownPreset(coords) {
+            if (!Array.isArray(coords)) return false;
+            const serialize = (arr) => JSON.stringify(arr.map((p) => ({ lat: Number(p.lat), lng: Number(p.lng) })));
+            const candidate = serialize(coords);
+            return Object.values(KNOWN_GEOFENCE_PRESETS).some((preset) => serialize(preset) === candidate);
+        }
+
+        function onGeoTypeChange() {
+            const zoneType = document.getElementById('geo-type')?.value || 'SERVICE_AREA';
+            const presetControls = document.getElementById('geo-preset-controls');
+            const presetNotice = document.getElementById('geo-preset-disabled-notice');
+            if (zoneType === 'SERVICE_AREA') {
+                presetControls?.classList.add('hidden');
+                presetNotice?.classList.remove('hidden');
+                if (GEO_SAMPLE_PRESET_ACTIVE) {
+                    document.getElementById('geo-coords').value = '';
+                    GEO_SAMPLE_PRESET_ACTIVE = false;
+                    hideGeofenceOverlapPreview();
+                    showToast('Cleared sample preset coordinates. Enter administrator-supplied polygon coordinates for SERVICE_AREA.');
+                }
+            } else {
+                presetControls?.classList.remove('hidden');
+                presetNotice?.classList.add('hidden');
+            }
+            populateOperatingCitySelectors();
+        }
+
+        function onGeoCoordsInput() {
+            GEO_SAMPLE_PRESET_ACTIVE = false;
+            hideGeofenceOverlapPreview();
+        }
+
+        function hideGeofenceOverlapPreview() {
+            const box = document.getElementById('geo-overlap-preview');
+            if (box) {
+                box.classList.add('hidden');
+                box.textContent = '';
+            }
+        }
+
+        function _parseAndValidateGeoCoords(coordsText, zoneType) {
+            if (!coordsText) {
+                throw new Error('Administrator-supplied polygon coordinates JSON is required.');
+            }
+            let coords;
+            try {
+                coords = JSON.parse(coordsText);
+            } catch (e) {
+                throw new Error('Invalid JSON coordinate format. Use [{"lat": ..., "lng": ...}, ...]');
+            }
+            if (!Array.isArray(coords) || coords.length < 3 || coords.length > 200) {
+                throw new Error('A boundary requires 3 to 200 valid coordinate vertices.');
+            }
+            const normalized = [];
+            const distinct = new Set();
+            for (const pt of coords) {
+                if (!pt || typeof pt !== 'object') {
+                    throw new Error('Each vertex must be a {"lat": number, "lng": number} object.');
+                }
+                const lat = Number(pt.lat);
+                const lng = Number(pt.lng);
+                if (!Number.isFinite(lat) || !Number.isFinite(lng) || lat < -90 || lat > 90 || lng < -180 || lng > 180) {
+                    throw new Error('All polygon coordinates must have finite lat in [-90, 90] and lng in [-180, 180].');
+                }
+                distinct.add(`${lat}:${lng}`);
+                normalized.push({ lat, lng });
+            }
+            if (distinct.size < 3) {
+                throw new Error('Boundary requires at least 3 distinct coordinate points.');
+            }
+            let area2 = 0;
+            for (let i = 0; i < normalized.length; i += 1) {
+                const a = normalized[i];
+                const b = normalized[(i + 1) % normalized.length];
+                area2 += (a.lng * b.lat) - (b.lng * a.lat);
+            }
+            if (Math.abs(area2) <= 1e-12) {
+                throw new Error('Boundary polygon vertices cannot be collinear.');
+            }
+            if (zoneType === 'SERVICE_AREA' && (GEO_SAMPLE_PRESET_ACTIVE || _coordsMatchKnownPreset(normalized))) {
+                throw new Error('Sample or preset coordinates cannot be used as an operational SERVICE_AREA boundary.');
+            }
+            return normalized;
+        }
+
         function setGeofencePreset(type) {
+            const currentType = document.getElementById('geo-type')?.value || 'SERVICE_AREA';
+            if (currentType === 'SERVICE_AREA') {
+                showToast('Sample presets cannot be used for operational SERVICE_AREA boundaries.', 'error');
+                return;
+            }
             if (type === 'airport') {
                 document.getElementById('geo-name').value = 'IGI Airport Terminal 3 Hub';
                 document.getElementById('geo-type').value = 'AIRPORT_ZONE';
                 document.getElementById('geo-surge').value = '1.3';
-                document.getElementById('geo-coords').value = JSON.stringify([
-                    { lat: 28.5562, lng: 77.0850 },
-                    { lat: 28.5650, lng: 77.1020 },
-                    { lat: 28.5480, lng: 77.1080 },
-                    { lat: 28.5420, lng: 77.0880 }
-                ], null, 2);
+                document.getElementById('geo-coords').value = JSON.stringify(KNOWN_GEOFENCE_PRESETS.airport, null, 2);
             } else if (type === 'cybercity') {
                 document.getElementById('geo-name').value = 'DLF Cyber City Tech Park';
                 document.getElementById('geo-type').value = 'HIGH_DENSITY_CORRIDOR';
                 document.getElementById('geo-surge').value = '1.5';
-                document.getElementById('geo-coords').value = JSON.stringify([
-                    { lat: 28.4900, lng: 77.0800 },
-                    { lat: 28.4980, lng: 77.0950 },
-                    { lat: 28.4870, lng: 77.1000 },
-                    { lat: 28.4800, lng: 77.0850 }
-                ], null, 2);
+                document.getElementById('geo-coords').value = JSON.stringify(KNOWN_GEOFENCE_PRESETS.cybercity, null, 2);
             } else if (type === 'cp') {
                 document.getElementById('geo-name').value = 'Connaught Place Central Hub';
                 document.getElementById('geo-type').value = 'HIGH_DENSITY_CORRIDOR';
                 document.getElementById('geo-surge').value = '1.4';
-                document.getElementById('geo-coords').value = JSON.stringify([
-                    { lat: 28.6360, lng: 77.2150 },
-                    { lat: 28.6360, lng: 77.2250 },
-                    { lat: 28.6270, lng: 77.2250 },
-                    { lat: 28.6270, lng: 77.2150 }
-                ], null, 2);
+                document.getElementById('geo-coords').value = JSON.stringify(KNOWN_GEOFENCE_PRESETS.cp, null, 2);
             }
+            GEO_SAMPLE_PRESET_ACTIVE = true;
+            onGeoTypeChange();
             showToast(`Loaded ${type.toUpperCase()} geofence boundary coordinates`);
+        }
+
+        async function previewGeofenceBoundary() {
+            const zoneType = document.getElementById('geo-type').value;
+            const coordsText = document.getElementById('geo-coords').value.trim();
+            const box = document.getElementById('geo-overlap-preview');
+            let coords;
+            try {
+                coords = _parseAndValidateGeoCoords(coordsText, zoneType);
+            } catch (err) {
+                showToast(err.message, 'error');
+                if (box) {
+                    box.className = 'p-2.5 rounded-xl border border-rose-500/30 bg-rose-500/10 text-rose-300 text-xs font-mono';
+                    box.textContent = err.message;
+                }
+                return null;
+            }
+            try {
+                const headers = { 'Content-Type': 'application/json' };
+                if (STATE.adminToken) headers['Authorization'] = `Bearer ${STATE.adminToken}`;
+                const res = await fetch('/api/v1/admin/geofences/preview', {
+                    method: 'POST',
+                    credentials: 'same-origin',
+                    headers,
+                    body: JSON.stringify({
+                        coordinates: coords,
+                        zone_id: ACTIVE_EDIT_GEOFENCE_ID || null
+                    })
+                });
+                const payload = await res.json().catch(() => ({}));
+                if (!res.ok) {
+                    const msg = payload.detail || 'Overlap preview failed (fail-closed validation).';
+                    showToast(msg, 'error');
+                    if (box) {
+                        box.className = 'p-2.5 rounded-xl border border-rose-500/30 bg-rose-500/10 text-rose-300 text-xs font-mono';
+                        box.textContent = msg;
+                    }
+                    return null;
+                }
+                const warnings = Array.isArray(payload.overlap_warnings) ? payload.overlap_warnings : [];
+                if (box) {
+                    if (warnings.length === 0) {
+                        box.className = 'p-2.5 rounded-xl border border-emerald-glow/30 bg-emerald-dim text-emerald-glow text-xs font-mono';
+                        box.textContent = 'Preview OK: No overlaps with existing active geofence zones.';
+                    } else {
+                        const hasServiceAreaOverlap = warnings.some((w) => String(w.zone_type || '').toUpperCase() === 'SERVICE_AREA');
+                        box.className = 'p-2.5 rounded-xl border border-amber-500/40 bg-amber-500/10 text-amber-300 text-xs font-mono';
+                        box.textContent = `Overlap warnings (${warnings.length}): ` +
+                            warnings.map((w) => `${w.name} (${w.zone_type})`).join(', ') +
+                            (hasServiceAreaOverlap && zoneType === 'SERVICE_AREA' ? ' — Overlapping SERVICE_AREA zones are blocked on save.' : '');
+                    }
+                }
+                return warnings;
+            } catch (e) {
+                showToast('Network error during geofence overlap preview', 'error');
+                return null;
+            }
+        }
+
+        function resetGeofenceEditor() {
+            ACTIVE_EDIT_GEOFENCE_ID = null;
+            ACTIVE_EDIT_GEOFENCE_IS_ACTIVE = true;
+            GEO_SAMPLE_PRESET_ACTIVE = false;
+            const titleEl = document.getElementById('geo-editor-title');
+            if (titleEl) {
+                titleEl.innerHTML = '<i data-lucide="shield-check" class="w-4 h-4 text-cyan-glow"></i> Create High-Precision Geofence Zone';
+            }
+            const submitBtn = document.getElementById('geo-submit-btn');
+            if (submitBtn) submitBtn.textContent = 'Deploy Geofence Polygon';
+            document.getElementById('geo-cancel-edit-btn')?.classList.add('hidden');
+            document.getElementById('geo-name').value = '';
+            document.getElementById('geo-coords').value = '';
+            document.getElementById('geo-surge').value = '1.0';
+            if (!GEO_CITY_FILTER) {
+                document.getElementById('geo-city-code').value = '';
+            }
+            hideGeofenceOverlapPreview();
+            onGeoTypeChange();
+        }
+
+        function editGeofenceZone(zone) {
+            if (!zone) return;
+            ACTIVE_EDIT_GEOFENCE_ID = zone.id;
+            ACTIVE_EDIT_GEOFENCE_IS_ACTIVE = zone.is_active !== false;
+            GEO_SAMPLE_PRESET_ACTIVE = false;
+            const titleEl = document.getElementById('geo-editor-title');
+            if (titleEl) {
+                titleEl.innerHTML = `<i data-lucide="shield-check" class="w-4 h-4 text-cyan-glow"></i> Edit Geofence: ${escHtml(zone.name || '')}`;
+            }
+            const submitBtn = document.getElementById('geo-submit-btn');
+            if (submitBtn) submitBtn.textContent = 'Save Geofence Changes';
+            document.getElementById('geo-cancel-edit-btn')?.classList.remove('hidden');
+            document.getElementById('geo-name').value = zone.name || '';
+            document.getElementById('geo-type').value = zone.zone_type || 'SERVICE_AREA';
+            onGeoTypeChange();
+            const citySelect = document.getElementById('geo-city-code');
+            if (citySelect) citySelect.value = zone.city_code || '';
+            document.getElementById('geo-surge').value = String(zone.surge_multiplier ?? 1.0);
+            const coordsObj = typeof zone.coordinates === 'string' ? JSON.parse(zone.coordinates) : (zone.coordinates || []);
+            document.getElementById('geo-coords').value = JSON.stringify(coordsObj, null, 2);
+            hideGeofenceOverlapPreview();
+            document.getElementById('geo-name')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
         }
 
         async function loadGeofencesData() {
@@ -6932,10 +7847,16 @@
         function renderGeofencesTable() {
             const tbody = document.getElementById('geofences-table-body');
             if (!tbody) return;
-            const list = STATE.geofences || [];
+            const rawList = STATE.geofences || [];
+            const list = GEO_CITY_FILTER
+                ? rawList.filter((z) => String(z.city_code || '').trim().toUpperCase() === GEO_CITY_FILTER)
+                : rawList;
             tbody.innerHTML = '';
             if (list.length === 0) {
-                tbody.innerHTML = `<tr><td colspan="7" class="py-6 text-center text-slate-500 font-mono">No geofence boundaries configured yet.</td></tr>`;
+                const emptyText = GEO_CITY_FILTER
+                    ? `No geofence boundaries configured for ${escHtml(GEO_CITY_FILTER)}. Enter administrator-supplied polygon coordinates above.`
+                    : 'No geofence boundaries configured yet.';
+                tbody.innerHTML = `<tr><td colspan="7" class="py-6 text-center text-slate-500 font-mono">${emptyText}</td></tr>`;
                 return;
             }
             list.forEach(z => {
@@ -6952,7 +7873,7 @@
                 const safeZoneType = escHtml(z.zone_type || '');
                 const safeCityCode = escHtml(z.city_code || '—');
                 const toggleBtn = z.zone_type === 'SERVICE_AREA'
-                    ? `<button type="button" data-toggle-zone-id="${escHtml(z.id || '')}" class="px-2.5 py-1 rounded-lg ${z.is_active ? 'bg-crimson-dim text-crimson-glow border border-crimson-glow/30 hover:opacity-90' : 'bg-emerald-dim text-emerald-glow border border-emerald-glow/30 hover:opacity-90'} text-[11px] font-semibold mr-2">${z.is_active ? 'Deactivate' : 'Activate'}</button>`
+                    ? `<button type="button" data-toggle-zone-id="${escHtml(z.id || '')}" class="px-2.5 py-1 rounded-lg ${z.is_active ? 'bg-crimson-dim text-crimson-glow border border-crimson-glow/30 hover:opacity-90' : 'bg-emerald-dim text-emerald-glow border border-emerald-glow/30 hover:opacity-90'} text-[11px] font-semibold mr-1.5">${z.is_active ? 'Deactivate' : 'Activate'}</button>`
                     : '';
 
                 tr.innerHTML = `
@@ -6973,12 +7894,16 @@
                         </span>
                     </td>
                     <td class="py-3 px-4 text-right whitespace-nowrap">
+                        <button type="button" data-edit-zone-id="${escHtml(z.id || '')}" class="px-2.5 py-1 rounded-lg bg-surface hover:bg-card border border-border text-slate-200 hover:text-cyan-glow text-[11px] mr-1.5">
+                            Edit
+                        </button>
                         ${toggleBtn}
                         <button type="button" data-preview-zone-name="${safeZoneName}" class="px-2.5 py-1 rounded-lg bg-surface hover:bg-card border border-border text-slate-300 hover:text-cyan-glow text-[11px]">
                             View Map
                         </button>
                     </td>
                 `;
+                tr.querySelector('[data-edit-zone-id]')?.addEventListener('click', () => editGeofenceZone(z));
                 const toggleControl = tr.querySelector('[data-toggle-zone-id]');
                 if (toggleControl) {
                     toggleControl.addEventListener('click', () => toggleServiceAreaStatus(z.id));
@@ -7023,6 +7948,7 @@
                 renderGeofencesTable();
                 renderGeofencePolygons();
                 updateSurgeZoneDropdown();
+                await loadOperatingCities();
                 const updatedZone = (STATE.geofences || []).find(item => item.id === zoneId);
                 const isNowActive = updatedZone ? Boolean(updatedZone.is_active) : Boolean(payload.is_active);
                 showToast(isNowActive ? 'Service area activated' : 'Service area deactivated');
@@ -7035,50 +7961,65 @@
             const zoneType = document.getElementById('geo-type').value;
             const surge = parseFloat(document.getElementById('geo-surge').value) || 1.0;
             const coordsText = document.getElementById('geo-coords').value.trim();
+            const cityCode = (document.getElementById('geo-city-code').value || '').trim().toUpperCase() || null;
 
             if (!name) {
                 showToast('Please enter a zone identifier name', 'error');
                 return;
             }
-            let coords = [];
-            try {
-                coords = JSON.parse(coordsText);
-                if (!Array.isArray(coords) || coords.length < 3) {
-                    showToast('A boundary requires at least 3 valid coordinate vertices', 'error');
+            if (zoneType === 'SERVICE_AREA') {
+                if (!cityCode) {
+                    showToast('Select a registered active operating city before saving a SERVICE_AREA.', 'error');
                     return;
                 }
-            } catch (e) {
-                showToast('Invalid JSON coordinate format. Use [{"lat": ..., "lng": ...}, ...]', 'error');
+                const dirCity = OPERATING_CITIES_LIST.find((c) => c.city_code === cityCode && c.catalog_active);
+                if (!dirCity) {
+                    showToast(`City '${cityCode}' must be registered and active in India Operations before configuring SERVICE_AREA.`, 'error');
+                    return;
+                }
+            }
+            let coords;
+            try {
+                coords = _parseAndValidateGeoCoords(coordsText, zoneType);
+            } catch (err) {
+                showToast(err.message, 'error');
                 return;
             }
 
-            showToast(`Deploying geofence "${name}" to Supabase...`);
+            const isEdit = Boolean(ACTIVE_EDIT_GEOFENCE_ID);
+            const url = isEdit
+                ? `/api/v1/admin/geofences/${encodeURIComponent(ACTIVE_EDIT_GEOFENCE_ID)}`
+                : '/api/v1/admin/geofences';
+            const method = isEdit ? 'PUT' : 'POST';
+
+            showToast(`${isEdit ? 'Updating' : 'Deploying'} geofence "${name}"...`);
             try {
                 const headers = { 'Content-Type': 'application/json' };
                 if (STATE.adminToken) headers['Authorization'] = `Bearer ${STATE.adminToken}`;
-                const res = await fetch('/api/v1/admin/geofences', {
-                    method: 'POST',
+                const res = await fetch(url, {
+                    method,
+                    credentials: 'same-origin',
                     headers: headers,
                     body: JSON.stringify({
                         name: name,
                         zone_type: zoneType,
-                        city_code: document.getElementById("geo-city-code").value.trim().toUpperCase() || null,
+                        city_code: cityCode,
                         surge_multiplier: surge,
-                        coordinates: coords
+                        coordinates: coords,
+                        is_active: isEdit ? ACTIVE_EDIT_GEOFENCE_IS_ACTIVE : true
                     })
                 });
                 if (res.ok) {
-                    showToast(`Geofence "${name}" successfully deployed and active!`);
-                    document.getElementById('geo-name').value = '';
-                    document.getElementById('geo-coords').value = '';
-                    document.getElementById('geo-city-code').value = '';
+                    showToast(`Geofence "${name}" ${isEdit ? 'updated' : 'successfully deployed and active'}!`);
+                    resetGeofenceEditor();
                     await loadGeofencesData();
+                    await loadOperatingCities();
                 } else {
-                    const err = await res.json();
-                    showToast(err.detail || 'Geofence creation failed', 'error');
+                    const err = await res.json().catch(() => ({}));
+                    showToast(err.detail || 'Geofence save failed', 'error');
                 }
             } catch (err) {
-                showToast('Network error while deploying geofence', 'error');
+                showToast('Network error while saving geofence', 'error');
             }
         }
 

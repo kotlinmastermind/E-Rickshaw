@@ -123,6 +123,20 @@ async def test_phase2_customer_and_admin_workflows(db_session):
         app.dependency_overrides[get_current_admin] = lambda: admin_user
 
         try:
+            from backend.domain.models import MultiCityOperatingConfig
+
+            db_session.add(
+                MultiCityOperatingConfig(
+                    city_code="JAIPUR",
+                    city_name="Jaipur",
+                    state_code="RJ",
+                    country="IND",
+                    timezone="Asia/Kolkata",
+                    is_active=True,
+                )
+            )
+            await db_session.commit()
+
             # 6. Admin Geofence CRUD & Point Verification
             geo_resp = await client.post("/api/v1/admin/geofences", json={
                 "name": "Jaipur Test Service Corridor",
