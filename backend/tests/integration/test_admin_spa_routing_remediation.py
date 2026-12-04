@@ -97,6 +97,14 @@ async def test_admin_console_does_not_advertise_unverified_live_state():
     assert "scheduleAdminOperationalSnapshotRefresh();" in html
     assert "eventType === 'DRIVER_DUTY_UPDATED'" in html
     assert "_nativeFetch('/api/v1/admin/live-feed'" in html
+    # Expired access tokens must be refreshed once; if refresh fails, the console
+    # must clear stale credentials and request a fresh password + MFA login.
+    assert "if (res.status === 401 && STATE.adminRefreshToken)" in html
+    assert "const refreshed = await refreshAdminSession();" in html
+    assert "clearAdminSessionState();" in html
+    assert "Administrator session expired. Sign in again with your password and authenticator code." in html
+    # Geofence API is admin-protected and must receive the same bearer session as live-feed.
+    assert "fetch('/api/v1/admin/geofences', { headers: geoHeaders })" in html
     assert "STATE.activeRides = Array.isArray(data.active_rides) ? data.active_rides : [];" in html
     assert "ride.current_offer" in html
     assert "Dispatch: ${dispatchState}" in html
