@@ -13,6 +13,18 @@ branch_labels = None
 depends_on = None
 
 
+def _index_names(bind) -> set[str]:
+    """Read index names without relying on SQLite's expression-index reflection."""
+    inspector = sa.inspect(bind)
+    names = {index["name"] for index in inspector.get_indexes("multi_city_operating_configs")}
+    if bind.dialect.name == "sqlite":
+        names.update(bind.execute(sa.text(
+            "SELECT name FROM sqlite_master "
+            "WHERE type = 'index' AND tbl_name = :table_name"
+        ), {"table_name": "multi_city_operating_configs"}).scalars())
+    return names
+
+
 def upgrade() -> None:
     bind = op.get_bind()
     if "multi_city_operating_configs" not in sa.inspect(bind).get_table_names():
@@ -23,7 +35,7 @@ def upgrade() -> None:
             "multi_city_operating_configs",
             sa.Column("state_code", sa.String(length=8), nullable=True),
         )
-    indexes = {index["name"] for index in sa.inspect(bind).get_indexes("multi_city_operating_configs")}
+    indexes = _index_names(bind)
     if "ix_multi_city_operating_configs_state_code" not in indexes:
         op.create_index(
             "ix_multi_city_operating_configs_state_code",
@@ -57,7 +69,7 @@ def downgrade() -> None:
     bind = op.get_bind()
     if "multi_city_operating_configs" not in sa.inspect(bind).get_table_names():
         return
-    indexes = {index["name"] for index in sa.inspect(bind).get_indexes("multi_city_operating_configs")}
+    indexes = _index_names(bind)
     if "ix_multi_city_operating_configs_city_code_unique" in indexes:
         op.drop_index("ix_multi_city_operating_configs_city_code_unique", table_name="multi_city_operating_configs")
     if "ix_multi_city_operating_configs_state_code" in indexes:
