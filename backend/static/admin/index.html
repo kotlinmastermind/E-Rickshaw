@@ -11,45 +11,8 @@
 
     <!-- System UI Font Stack (no external Google Fonts requests) -->
 
-    <!-- Tailwind CSS CDN -->
-    <script src="https://cdn.tailwindcss.com"></script>
-    <script>
-        tailwind.config = {
-            darkMode: 'class',
-            theme: {
-                extend: {
-                    fontFamily: {
-                        sans: ['"Plus Jakarta Sans"', 'Inter', 'system-ui', '-apple-system', 'BlinkMacSystemFont', '"Segoe UI"', 'sans-serif'],
-                        mono: ['"JetBrains Mono"', 'ui-monospace', 'SFMono-Regular', 'Menlo', 'Monaco', 'Consolas', 'monospace'],
-                    },
-                    colors: {
-                        obsidian: '#07090E',
-                        surface: '#0D111A',
-                        card: '#131926',
-                        elevated: '#1A2234',
-                        border: 'rgba(255, 255, 255, 0.08)',
-                        borderHighlight: 'rgba(0, 242, 254, 0.3)',
-                        cyan: {
-                            glow: '#00F2FE',
-                            dim: 'rgba(0, 242, 254, 0.15)',
-                        },
-                        emerald: {
-                            glow: '#10B981',
-                            dim: 'rgba(16, 185, 129, 0.15)',
-                        },
-                        amber: {
-                            glow: '#F59E0B',
-                            dim: 'rgba(245, 158, 11, 0.15)',
-                        },
-                        crimson: {
-                            glow: '#EF4444',
-                            dim: 'rgba(239, 68, 68, 0.15)',
-                        }
-                    }
-                }
-            }
-        }
-    </script>
+    <!-- Locally compiled Tailwind CSS; no runtime CDN compiler. -->
+    <link rel="stylesheet" href="/static/admin/tailwind.css">
 
     <!-- Mapbox GL JS: public token is fetched from the backend config endpoint at runtime. -->
     <link href="https://api.mapbox.com/mapbox-gl-js/v3.9.4/mapbox-gl.css" rel="stylesheet" />
