@@ -1,0 +1,54 @@
+from pathlib import Path
+import inspect
+
+from backend.api.deps import _ADMIN_PERMISSION_PATHS, get_current_admin
+
+
+def test_admin_console_routes_are_registered_in_rbac_policy():
+    expected = {
+        ("GET", "/admin/operating-cities"): "admin.governance.manage",
+        ("POST", "/admin/operating-cities"): "admin.governance.manage",
+        ("PATCH", "/admin/operating-cities/{city_id}"): "admin.governance.manage",
+        ("GET", "/location/admin/places"): "admin.zones.manage",
+        ("POST", "/location/admin/places"): "admin.zones.manage",
+        ("POST", "/location/admin/places/seed"): "admin.zones.manage",
+        ("DELETE", "/location/admin/places/{place_id}"): "admin.zones.manage",
+        ("GET", "/admin/geofences"): "admin.zones.manage",
+        ("GET", "/admin/surge/rules"): "admin.surge.manage",
+        ("POST", "/admin/surge/rules"): "admin.surge.manage",
+    }
+
+    for route, permission in expected.items():
+        assert _ADMIN_PERMISSION_PATHS.get(route) == permission
+
+
+def test_superadministrator_bypass_remains_after_mfa_and_role_assignment():
+    source = inspect.getsource(get_current_admin)
+
+    mfa_check = source.index("if not user.mfa_enabled")
+    role_assignment_check = source.index("if not assigned")
+    superadmin_bypass = source.index("if any(role.is_superuser")
+    route_policy_check = source.index("needed = _ADMIN_PERMISSION_PATHS")
+
+    assert mfa_check < role_assignment_check < superadmin_bypass < route_policy_check
+
+
+def test_incomplete_admin_mfa_is_reported_as_authentication_failure():
+    source = inspect.getsource(get_current_admin)
+    mfa_block = source[source.index("if not user.mfa_enabled"):source.index("assigned =")]
+
+    assert "status_code=status.HTTP_401_UNAUTHORIZED" in mfa_block
+    assert 'headers={"WWW-Authenticate": "Bearer"}' in mfa_block
+
+
+def test_admin_console_does_not_reopen_login_for_forbidden_responses():
+    html_path = Path(__file__).parents[2] / "static" / "admin" / "index.html"
+    html = html_path.read_text(encoding="utf-8")
+    interceptor_start = html.index("window.fetch = async (input, init = {}) =>")
+    interceptor_end = html.index("async function refreshAdminSession()", interceptor_start)
+    interceptor = html[interceptor_start:interceptor_end]
+
+    assert "if (res.status === 401)" in interceptor
+    assert "else if (res.status === 403)" in interceptor
+    assert "openAdminLoginModal();" in interceptor
+    assert "showToast(message, 'error');" in interceptor

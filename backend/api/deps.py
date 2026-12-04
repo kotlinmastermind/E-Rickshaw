@@ -177,6 +177,13 @@ _ADMIN_PERMISSION_PATHS = {
     ("POST", "/vehicles/categories"): "admin.categories.manage",
     ("PUT", "/vehicles/categories/{category_id}"): "admin.categories.manage",
     ("DELETE", "/vehicles/categories/{category_id}"): "admin.categories.manage",
+    ("GET", "/admin/operating-cities"): "admin.governance.manage",
+    ("POST", "/admin/operating-cities"): "admin.governance.manage",
+    ("PATCH", "/admin/operating-cities/{city_id}"): "admin.governance.manage",
+    ("GET", "/location/admin/places"): "admin.zones.manage",
+    ("POST", "/location/admin/places"): "admin.zones.manage",
+    ("POST", "/location/admin/places/seed"): "admin.zones.manage",
+    ("DELETE", "/location/admin/places/{place_id}"): "admin.zones.manage",
     ("GET", "/admin/geofences"): "admin.zones.manage",
     ("GET", "/admin/geofences/export"): "admin.geofences.manage",
     ("POST", "/admin/geofences/import"): "admin.geofences.manage",
@@ -401,21 +408,29 @@ async def get_current_admin(
     )
     if not user.mfa_enabled or not verified_session or verified_session.user_id != user.id or not verified_session.mfa_verified:
         if not is_test_bypass:
-            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Complete administrator MFA sign-in before using this console.")
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Complete administrator MFA sign-in before using this console.",
+                headers={"WWW-Authenticate": "Bearer"},
+            )
+
+    assigned = (await db.execute(select(AdminUserRole.role_id).where(AdminUserRole.user_id == user.id))).scalars().all()
+    if not assigned:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Administrator role assignment is required before console access.")
+
+    role_rows = (await db.execute(select(AdminRole).where(AdminRole.id.in_(assigned)))).scalars().all()
+    # A provisioned Super Administrator has global console access, but still must
+    # satisfy the active-session and MFA checks above.
+    if any(role.is_superuser for role in role_rows):
+        return user
+
     route = request.scope.get("route") if request else None
     route_path = getattr(route, "path", "")
     api_prefix = "/api/v1"
     normalized_path = route_path[len(api_prefix):] if route_path.startswith(api_prefix) else route_path
     needed = _ADMIN_PERMISSION_PATHS.get((request.method.upper(), normalized_path)) if request else None
-
-    assigned = (await db.execute(select(AdminUserRole.role_id).where(AdminUserRole.user_id == user.id))).scalars().all()
-    if not assigned:
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Administrator role assignment is required before console access.")
     if not needed:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Administrator route is not registered in RBAC policy.")
-    role_rows = (await db.execute(select(AdminRole).where(AdminRole.id.in_(assigned)))).scalars().all()
-    if any(role.is_superuser for role in role_rows):
-        return user
     permission = (await db.execute(
         select(AdminPermission.id)
         .join(AdminRolePermission, AdminRolePermission.permission_id == AdminPermission.id)
