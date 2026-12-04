@@ -294,7 +294,7 @@ app.add_middleware(
 
 ADMIN_CSP_HEADER = (
     "default-src 'self'; "
-    "script-src 'self' 'unsafe-inline' https://cdn.tailwindcss.com https://unpkg.com https://api.mapbox.com; "
+    "script-src 'self' 'unsafe-inline' https://unpkg.com https://api.mapbox.com; "
     "style-src 'self' 'unsafe-inline' https://unpkg.com https://fonts.googleapis.com https://api.mapbox.com; "
     "worker-src 'self' blob:; "
     "child-src 'self' blob:; "
