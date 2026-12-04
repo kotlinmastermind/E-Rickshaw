@@ -674,7 +674,7 @@ async def test_admin_endpoints_reject_unauthenticated_no_role_and_unverified_mfa
             "/api/v1/admin/live-feed",
             headers={"Authorization": f"Bearer {unverified_tok}"},
         )
-    assert resp_unverified.status_code == 403
+    assert resp_unverified.status_code == 401
     await db_session.refresh(unverified_admin)
     assert unverified_admin.mfa_enabled is False
 

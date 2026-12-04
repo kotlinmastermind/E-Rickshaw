@@ -1144,6 +1144,15 @@ async def create_geofence_location(
     city_code = (payload.city_code or "").strip().upper()
     if not city_code:
         raise HTTPException(status_code=400, detail="city_code is required for geofence creation.")
+    if payload.zone_type.strip().upper() == "SERVICE_AREA":
+        from backend.application.services.admin_governance_service import AdminGovernanceService
+
+        gov = AdminGovernanceService(db)
+        await gov._require_registered_active_city(city_code)
+        try:
+            gov._validate_coordinate_list(formatted_coords)
+        except (KeyError, TypeError, ValueError) as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
 
     zone = await AdminAdvancedService.create_geofence(
         session=db,

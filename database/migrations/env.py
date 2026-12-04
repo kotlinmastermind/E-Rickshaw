@@ -18,6 +18,13 @@ if config.config_file_name is not None:
 
 target_metadata = Base.metadata
 
+
+def include_object(object_, name, type_, reflected, compare_to):
+    """Ignore internal Alembic migration ownership tracking tables during drift checks."""
+    if type_ == "table" and name == "_alembic_migration_ownership":
+        return False
+    return True
+
 def get_database_url() -> str:
     is_testing = os.getenv("TESTING") == "1"
     # 1. Check if caller explicitly passed sqlalchemy.url via Config (e.g. in tests)
@@ -52,6 +59,7 @@ def run_migrations_offline() -> None:
     context.configure(
         url=url,
         target_metadata=target_metadata,
+        include_object=include_object,
         literal_binds=True,
         dialect_opts={"paramstyle": "named"},
     )
@@ -92,7 +100,8 @@ def run_migrations_online() -> None:
 
         context.configure(
             connection=connection,
-            target_metadata=target_metadata
+            target_metadata=target_metadata,
+            include_object=include_object,
         )
 
         with context.begin_transaction():

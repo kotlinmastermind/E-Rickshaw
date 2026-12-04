@@ -225,7 +225,7 @@ class CustomerBookingAndOtpUiTest {
                 }
             }
         }
-        composeRule.onNodeWithText("+91 XXXXX XXXXX").performTextInput("9876543210")
+        composeRule.onNodeWithText("10-digit mobile number").performTextInput("9876543210")
         composeRule.onNodeWithText("Send 6-Digit OTP").performClick()
         composeRule.waitUntil(45000) {
             composeRule.onAllNodesWithText("Verification Code").fetchSemanticsNodes().isNotEmpty()

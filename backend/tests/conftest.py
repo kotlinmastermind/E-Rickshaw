@@ -13,7 +13,7 @@ settings.REDIS_URL = os.getenv("REDIS_TEST_URL") or None
 import pytest
 import pytest_asyncio
 from sqlalchemy import select
-from backend.domain.models import VehicleCategory, FareRule, GeofenceZone
+from backend.domain.models import VehicleCategory, FareRule, GeofenceZone, MultiCityOperatingConfig
 from backend.infrastructure.database.session import async_session_maker, init_db
 
 import sqlite3
@@ -45,6 +45,13 @@ async def _seed_test_data(session):
             FareRule(category_id=sedan.id, city_code="MUMBAI", version=1, base_fare_cents=4000, per_km_cents=1400, per_minute_cents=150, minimum_fare_cents=4000, cancellation_fee_cents=2000, surge_multiplier=1.0, is_active=True),
         ]
         session.add_all(rules)
+        session.add_all([
+            MultiCityOperatingConfig(city_code="DELHI_NCR", city_name="Delhi NCR", state_code="DL", country="IND", timezone="Asia/Kolkata", is_active=True),
+            MultiCityOperatingConfig(city_code="PATNA", city_name="Patna", state_code="BR", country="IND", timezone="Asia/Kolkata", is_active=True),
+            MultiCityOperatingConfig(city_code="MUMBAI", city_name="Mumbai", state_code="MH", country="IND", timezone="Asia/Kolkata", is_active=True),
+            MultiCityOperatingConfig(city_code="LUCKNOW", city_name="Lucknow", state_code="UP", country="IND", timezone="Asia/Kolkata", is_active=True),
+            MultiCityOperatingConfig(city_code="BENGALURU", city_name="Bengaluru", state_code="KA", country="IND", timezone="Asia/Kolkata", is_active=True),
+        ])
         session.add_all([
             GeofenceZone(name="Delhi NCR test operational area", city_code="DELHI_NCR", zone_type="SERVICE_AREA", coordinates_json=json.dumps([{"lat": 27.8, "lng": 76}, {"lat": 29.4, "lng": 76}, {"lat": 29.4, "lng": 78.2}, {"lat": 27.8, "lng": 78.2}]), is_active=True),
             GeofenceZone(name="Patna test operational area", city_code="PATNA", zone_type="SERVICE_AREA", coordinates_json=__import__("json").dumps([{"lat": 24.9, "lng": 84.2}, {"lat": 26.2, "lng": 84.2}, {"lat": 26.2, "lng": 86.1}, {"lat": 24.9, "lng": 86.1}]), is_active=True),

@@ -14,7 +14,7 @@ from backend.core.config import settings
 from backend.domain.models import (
     AdminCalendarEvent, AdminPermission, AdminRecordNote, AdminReviewTemplate,
     AdminRole, AdminRolePermission, AdminUserRole, AdministrativeAuditLog, AuditLog,
-    DriverDocument, DriverProfile, FareRule, GeofenceZone, PooledTrip, Ride, RideAssignment,
+    DriverDocument, DriverProfile, FareRule, GeofenceZone, MultiCityOperatingConfig, PooledTrip, Ride, RideAssignment,
     RideStatusEvent, Session, User, VehicleCategory, GeofenceZoneAudit,
 )
 from backend.domain.state_machine.ride_state_machine import ACTIVE_RIDE_STATUSES
@@ -436,26 +436,34 @@ class AdminGovernanceService:
         await self.db.commit()
         return {"ride_id": ride.id, "status": ride.status}
 
-    async def list_fare_rules(self, include_drafts: bool = False) -> List[Dict[str, Any]]:
+    async def list_fare_rules(self, include_drafts: bool = False, city_code: Optional[str] = None) -> List[Dict[str, Any]]:
         stmt = select(FareRule, VehicleCategory).join(VehicleCategory, FareRule.category_id == VehicleCategory.id)
         if not include_drafts:
             stmt = stmt.where(FareRule.workflow_status != "DRAFT")
+        clean_city = (city_code or "").strip().upper()
+        if clean_city:
+            stmt = stmt.where(func.upper(FareRule.city_code) == clean_city)
         rows = (await self.db.execute(stmt.order_by(VehicleCategory.sort_order.asc(), FareRule.version.desc()))).all()
-        return [{"id": f.id, "category_id": f.category_id, "category_name": c.name, "category_code": c.code, "city_code": f.city_code,
+        return [{"id": f.id, "category_id": f.category_id, "category_name": c.name, "category_code": c.code,
+                 "category_is_active": bool(c.is_active), "city_code": f.city_code,
                  "version": f.version, "base_fare_cents": f.base_fare_cents, "per_km_cents": f.per_km_cents,
                  "per_minute_cents": f.per_minute_cents, "minimum_fare_cents": f.minimum_fare_cents,
-                 "surge_multiplier": f.surge_multiplier, "workflow_status": f.workflow_status,
-                 "is_active": f.is_active, "effective_from": f.effective_from.isoformat() if f.effective_from else None,
+                 "fare_cap_cents": f.fare_cap_cents, "surge_multiplier": f.surge_multiplier,
+                 "workflow_status": f.workflow_status, "is_active": f.is_active,
+                 "effective_from": f.effective_from.isoformat() if f.effective_from else None,
+                 "effective_until": f.effective_until.isoformat() if f.effective_until else None,
                  "approved_by": f.approved_by, "approval_reason": f.approval_reason} for f, c in rows]
 
     async def create_fare_draft(self, admin_id: str, values: Dict[str, Any]) -> Dict[str, Any]:
         category = await self.db.get(VehicleCategory, values["category_id"])
         if not category:
             raise HTTPException(404, "Vehicle category not found.")
+        if not category.is_active:
+            raise HTTPException(409, f"Vehicle category '{category.name}' is inactive and cannot receive new fare drafts.")
         city_code = (values.get("city_code") or "").strip().upper() or None
         ver_stmt = select(func.max(FareRule.version)).where(FareRule.category_id == category.id)
         if city_code is not None:
-            ver_stmt = ver_stmt.where(FareRule.city_code == city_code)
+            ver_stmt = ver_stmt.where(func.upper(FareRule.city_code) == city_code)
         else:
             ver_stmt = ver_stmt.where(FareRule.city_code.is_(None))
         current = (await self.db.execute(ver_stmt)).scalar_one() or 0
@@ -466,9 +474,9 @@ class AdminGovernanceService:
                         effective_from=values["effective_from"], created_by=admin_id)
         self.db.add(rule)
         await self.db.flush()
-        self.audit(admin_id, "FARE_RULE_DRAFT_CREATED", "fare_rules", rule.id, {"version": rule.version, "category_id": category.id})
+        self.audit(admin_id, "FARE_RULE_DRAFT_CREATED", "fare_rules", rule.id, {"version": rule.version, "category_id": category.id, "city_code": rule.city_code})
         await self.db.commit()
-        return {"id": rule.id, "version": rule.version, "workflow_status": rule.workflow_status, "effective_from": rule.effective_from.isoformat()}
+        return {"id": rule.id, "category_id": category.id, "city_code": rule.city_code, "version": rule.version, "workflow_status": rule.workflow_status, "is_active": False, "effective_from": rule.effective_from.isoformat()}
 
     async def approve_fare_draft(self, admin_id: str, rule_id: str, reason: str) -> Dict[str, Any]:
         rule = await self.db.get(FareRule, rule_id)
@@ -477,39 +485,47 @@ class AdminGovernanceService:
         if len(reason.strip()) < 10:
             raise HTTPException(422, "Provide an approval reason of at least 10 characters.")
         rule.workflow_status, rule.approved_by, rule.approved_at, rule.approval_reason = "APPROVED", admin_id, datetime.now(timezone.utc), reason.strip()
-        self.audit(admin_id, "FARE_RULE_APPROVED", "fare_rules", rule.id, {"version": rule.version, "reason": reason.strip()})
+        self.audit(admin_id, "FARE_RULE_APPROVED", "fare_rules", rule.id, {"version": rule.version, "city_code": rule.city_code, "reason": reason.strip()})
         await self.db.commit()
-        return {"id": rule.id, "workflow_status": rule.workflow_status, "approved_at": rule.approved_at.isoformat()}
+        return {"id": rule.id, "city_code": rule.city_code, "workflow_status": rule.workflow_status, "is_active": bool(rule.is_active), "approved_at": rule.approved_at.isoformat()}
 
-    async def activate_fare_draft(self, admin_id: str, rule_id: str, effective_from: datetime) -> Dict[str, Any]:
+    async def activate_fare_draft(self, admin_id: str, rule_id: str, effective_from: Optional[datetime] = None) -> Dict[str, Any]:
         rule = await self.db.get(FareRule, rule_id)
         if not rule or rule.workflow_status != "APPROVED":
             raise HTTPException(409, "Only an approved fare draft can be scheduled.")
-        if effective_from.tzinfo is None:
-            effective_from = effective_from.replace(tzinfo=timezone.utc)
+        category = await self.db.get(VehicleCategory, rule.category_id)
+        if not category or not category.is_active:
+            raise HTTPException(409, "Cannot activate fare rule for an inactive vehicle category.")
         now = datetime.now(timezone.utc)
-        if effective_from < now:
-            raise HTTPException(422, "Activation time must be now or in the future.")
+        if effective_from is None:
+            effective_from = now
+        else:
+            if effective_from.tzinfo is None:
+                effective_from = effective_from.replace(tzinfo=timezone.utc)
+            if effective_from < now:
+                raise HTTPException(422, "Activation time must be now or in the future.")
         cur_stmt = select(FareRule).where(
             FareRule.category_id == rule.category_id,
             FareRule.is_active.is_(True),
             FareRule.workflow_status == "ACTIVE",
         )
         if rule.city_code is not None:
-            cur_stmt = cur_stmt.where(FareRule.city_code == rule.city_code)
+            cur_stmt = cur_stmt.where(func.upper(FareRule.city_code) == rule.city_code.upper())
         else:
             cur_stmt = cur_stmt.where(FareRule.city_code.is_(None))
         current = (await self.db.execute(cur_stmt)).scalars().all()
         for old in current:
             old.effective_until = effective_from
+            if effective_from <= now:
+                old.is_active = False
         rule.effective_from = effective_from
         rule.effective_until = None
         rule.is_active = True
         rule.workflow_status = "ACTIVE"
         self.audit(admin_id, "FARE_RULE_ACTIVATION_SCHEDULED", "fare_rules", rule.id,
-                   {"effective_from": effective_from.isoformat(), "version": rule.version})
+                   {"effective_from": effective_from.isoformat(), "version": rule.version, "city_code": rule.city_code})
         await self.db.commit()
-        return {"id": rule.id, "workflow_status": rule.workflow_status, "is_active": True, "effective_from": effective_from.isoformat(), "scheduled": effective_from > now}
+        return {"id": rule.id, "city_code": rule.city_code, "workflow_status": rule.workflow_status, "is_active": True, "effective_from": effective_from.isoformat(), "scheduled": effective_from > now}
 
     async def update_runtime_fare_rule(self, admin_id: str, category_identifier: str, values: Dict[str, Any]) -> Dict[str, Any]:
         """
@@ -841,8 +857,7 @@ class AdminGovernanceService:
         return {"user_id": user_id, "role_id": role_id, "role_name": role.name}
 
     @staticmethod
-    def _parse_zone_coordinates(coordinates_json: str) -> List[Dict[str, float]]:
-        raw = json.loads(coordinates_json)
+    def _validate_coordinate_list(raw: Any) -> List[Dict[str, float]]:
         if not isinstance(raw, list) or len(raw) < 3 or len(raw) > 200:
             raise ValueError("A service boundary requires 3 to 200 vertices.")
         points: List[Dict[str, float]] = []
@@ -858,7 +873,19 @@ class AdminGovernanceService:
             points.append({"lat": lat, "lng": lng})
         if len({(p["lat"], p["lng"]) for p in points}) < 3:
             raise ValueError("Boundary requires at least three distinct points.")
+        area2 = sum(
+            points[i]["lng"] * points[(i + 1) % len(points)]["lat"]
+            - points[(i + 1) % len(points)]["lng"] * points[i]["lat"]
+            for i in range(len(points))
+        )
+        if abs(area2) <= 1e-12:
+            raise ValueError("Boundary polygon vertices cannot be collinear.")
         return points
+
+    @classmethod
+    def _parse_zone_coordinates(cls, coordinates_json: str) -> List[Dict[str, float]]:
+        raw = json.loads(coordinates_json)
+        return cls._validate_coordinate_list(raw)
 
     @classmethod
     def _require_valid_zone_coordinates(cls, zone: GeofenceZone) -> List[Dict[str, float]]:
@@ -962,11 +989,9 @@ class AdminGovernanceService:
 
     async def geofence_preview(self, coordinates: List[Dict[str, float]], zone_id: Optional[str] = None) -> List[Dict[str, str]]:
         try:
-            points = [{"lat": float(p["lat"]), "lng": float(p["lng"])} for p in coordinates]
-        except (KeyError, TypeError, ValueError):
-            raise HTTPException(422, "Every boundary vertex must contain numeric latitude and longitude values.")
-        if len(points) < 3 or len(points) > 200 or any(not math.isfinite(p["lat"]) or not math.isfinite(p["lng"]) or not (-90 <= p["lat"] <= 90) or not (-180 <= p["lng"] <= 180) for p in points) or len({(p["lat"], p["lng"]) for p in points}) < 3:
-            raise HTTPException(422, "Boundary vertices must be valid geographic coordinates with 3 to 200 distinct points.")
+            points = self._validate_coordinate_list(coordinates)
+        except (KeyError, TypeError, ValueError) as exc:
+            raise HTTPException(422, str(exc) if "collinear" in str(exc) else "Boundary vertices must be valid geographic coordinates with 3 to 200 distinct points.") from exc
         zones = (await self.db.execute(select(GeofenceZone).where(GeofenceZone.is_active.is_(True)))).scalars().all()
         overlaps: List[Dict[str, str]] = []
         for z in zones:
@@ -977,25 +1002,40 @@ class AdminGovernanceService:
                 overlaps.append({"id": z.id, "name": z.name, "zone_type": z.zone_type})
         return overlaps
 
+    async def _require_registered_active_city(self, city_code: str) -> MultiCityOperatingConfig:
+        city_entry = (await self.db.execute(
+            select(MultiCityOperatingConfig).where(
+                func.upper(MultiCityOperatingConfig.city_code) == city_code.upper()
+            ).limit(1)
+        )).scalar_one_or_none()
+        if not city_entry or not city_entry.is_active:
+            raise HTTPException(
+                409,
+                f"Operational SERVICE_AREA configuration requires active directory city '{city_code}'. Register and activate it in India Operations first.",
+            )
+        return city_entry
+
     async def save_geofence(self, admin_id: str, zone_id: Optional[str], values: Dict[str, Any], commit: bool = True) -> Dict[str, Any]:
-        points = values["coordinates"]
-        if values["zone_type"] == "SERVICE_AREA" and not (values.get("city_code") or "").strip():
+        zone_type = str(values.get("zone_type") or "").strip().upper()
+        clean_city = (values.get("city_code") or "").strip().upper() or None
+        is_active = bool(values.get("is_active"))
+        if zone_type == "SERVICE_AREA" and not clean_city:
             raise HTTPException(422, "An operational service area requires a city code for tariff mapping.")
-        if len(points) < 3 or len(points) > 200:
-            raise HTTPException(422, "A service boundary requires 3 to 200 vertices.")
         try:
-            points = [{"lat": float(p["lat"]), "lng": float(p["lng"])} for p in points]
-        except (KeyError, TypeError, ValueError):
-            raise HTTPException(422, "Every boundary vertex must contain numeric latitude and longitude values.")
-        if any(not math.isfinite(p["lat"]) or not math.isfinite(p["lng"]) or not -90 <= p["lat"] <= 90 or not -180 <= p["lng"] <= 180 for p in points) or len({(p["lat"], p["lng"]) for p in points}) < 3:
-            raise HTTPException(422, "Boundary vertices must be valid geographic coordinates with at least three distinct points.")
+            points = self._validate_coordinate_list(values["coordinates"])
+        except (KeyError, TypeError, ValueError) as exc:
+            raise HTTPException(422, str(exc)) from exc
         zone = await self._get_geofence_for_update(zone_id) if zone_id else None
         if zone_id and not zone:
             raise HTTPException(404, "Service zone not found.")
-        if zone is not None and (not values["is_active"] or values["zone_type"] != "SERVICE_AREA"):
+        if zone_type == "SERVICE_AREA":
+            existing_city = (zone.city_code or "").strip().upper() if zone is not None else None
+            if zone is None or is_active or clean_city != existing_city:
+                await self._require_registered_active_city(clean_city)
+        if zone is not None and (not is_active or zone_type != "SERVICE_AREA"):
             await self._ensure_can_deactivate_service_area(zone)
         overlaps = await self.geofence_preview(points, zone_id)
-        if values["zone_type"] == "SERVICE_AREA" and values["is_active"]:
+        if zone_type == "SERVICE_AREA" and is_active:
             active_areas = (await self.db.execute(
                 select(GeofenceZone).where(
                     GeofenceZone.zone_type == "SERVICE_AREA",
@@ -1027,12 +1067,12 @@ class AdminGovernanceService:
                 "is_active": zone.is_active,
             }
         if not zone:
-            zone = GeofenceZone(name=values["name"].strip(), zone_type=values["zone_type"], city_code=(values.get("city_code") or "").strip().upper() or None, coordinates_json=json.dumps(points), surge_multiplier=values["surge_multiplier"], is_active=values["is_active"])
+            zone = GeofenceZone(name=values["name"].strip(), zone_type=zone_type, city_code=clean_city, coordinates_json=json.dumps(points), surge_multiplier=values["surge_multiplier"], is_active=is_active)
             self.db.add(zone)
         else:
-            zone.name, zone.zone_type, zone.coordinates_json = values["name"].strip(), values["zone_type"], json.dumps(points)
-            zone.city_code = (values.get("city_code") or "").strip().upper() or None
-            zone.surge_multiplier, zone.is_active = values["surge_multiplier"], values["is_active"]
+            zone.name, zone.zone_type, zone.coordinates_json = values["name"].strip(), zone_type, json.dumps(points)
+            zone.city_code = clean_city
+            zone.surge_multiplier, zone.is_active = values["surge_multiplier"], is_active
         await self.db.flush()
         current = {"name": zone.name, "zone_type": zone.zone_type, "city_code": zone.city_code, "coordinates": points, "is_active": zone.is_active}
         action = "CREATED" if previous is None else ("ACTIVATED" if not previous["is_active"] and zone.is_active else "DEACTIVATED" if previous["is_active"] and not zone.is_active else "UPDATED")

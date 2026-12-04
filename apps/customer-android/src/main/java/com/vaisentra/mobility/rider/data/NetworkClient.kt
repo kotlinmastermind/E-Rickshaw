@@ -42,6 +42,7 @@ object NetworkClient {
     private const val ENC_PREFIX = "v1:"
 
     private val initialized = AtomicBoolean(false)
+    private val initLock = Any()
     @Volatile
     private var appContext: Context? = null
     private var sharedPrefs: android.content.SharedPreferences? = null
@@ -60,37 +61,50 @@ object NetworkClient {
         })
     }
 
+    fun isInitialized(): Boolean = initialized.get()
+
+    suspend fun initAsync(context: Context) {
+        if (initialized.get()) return
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            init(context)
+        }
+    }
+
     fun init(context: Context) {
-        if (!initialized.compareAndSet(false, true)) return
-        val appCtx = context.applicationContext
-        appContext = appCtx
-        val prefs = appCtx.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
-        sharedPrefs = prefs
+        if (initialized.get()) return
+        synchronized(initLock) {
+            if (initialized.get()) return
+            val appCtx = context.applicationContext
+            appContext = appCtx
+            val prefs = appCtx.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+            sharedPrefs = prefs
 
-        val resourceToken = try {
-            appCtx.getString(com.vaisentra.mobility.rider.R.string.mapbox_access_token).trim()
-        } catch (_: Exception) {
-            ""
-        }
-        val buildToken = try {
-            com.vaisentra.mobility.rider.BuildConfig.MAPBOX_PUBLIC_TOKEN.trim()
-        } catch (_: Exception) {
-            ""
-        }
-        val candidateToken = resourceToken.ifEmpty { buildToken }
-        mapboxPublicToken = MapboxTokenAndErrorEvaluator.sanitizePublicToken(candidateToken)
-
-        authToken = readTokenFromPrefs(prefs, KEY_TOKEN_ENC, KEY_TOKEN)
-        refreshToken = readTokenFromPrefs(prefs, KEY_REFRESH_TOKEN_ENC, KEY_REFRESH_TOKEN)
-        pendingOtpPhone = readTokenFromPrefs(prefs, KEY_PENDING_OTP_PHONE_ENC, KEY_PENDING_OTP_PHONE)
-            ?: pendingOtpPhone
-        pendingOtpCooldownUntilMs = prefs.getLong(KEY_PENDING_OTP_COOLDOWN_UNTIL_MS, pendingOtpCooldownUntilMs)
-
-        if (authToken != null && isTokenExpired(authToken)) {
-            val currentRefresh = refreshToken
-            if (currentRefresh == null || isTokenExpired(currentRefresh)) {
-                clearAuthToken()
+            val resourceToken = try {
+                appCtx.getString(com.vaisentra.mobility.rider.R.string.mapbox_access_token).trim()
+            } catch (_: Exception) {
+                ""
             }
+            val buildToken = try {
+                com.vaisentra.mobility.rider.BuildConfig.MAPBOX_PUBLIC_TOKEN.trim()
+            } catch (_: Exception) {
+                ""
+            }
+            val candidateToken = resourceToken.ifEmpty { buildToken }
+            mapboxPublicToken = MapboxTokenAndErrorEvaluator.sanitizePublicToken(candidateToken)
+
+            authToken = readTokenFromPrefs(prefs, KEY_TOKEN_ENC, KEY_TOKEN)
+            refreshToken = readTokenFromPrefs(prefs, KEY_REFRESH_TOKEN_ENC, KEY_REFRESH_TOKEN)
+            pendingOtpPhone = readTokenFromPrefs(prefs, KEY_PENDING_OTP_PHONE_ENC, KEY_PENDING_OTP_PHONE)
+                ?: pendingOtpPhone
+            pendingOtpCooldownUntilMs = prefs.getLong(KEY_PENDING_OTP_COOLDOWN_UNTIL_MS, pendingOtpCooldownUntilMs)
+
+            if (authToken != null && isTokenExpired(authToken)) {
+                val currentRefresh = refreshToken
+                if (currentRefresh == null || isTokenExpired(currentRefresh)) {
+                    clearAuthToken()
+                }
+            }
+            initialized.set(true)
         }
     }
 

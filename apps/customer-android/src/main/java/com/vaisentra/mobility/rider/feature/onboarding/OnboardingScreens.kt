@@ -31,6 +31,7 @@ import com.vaisentra.mobility.rider.components.*
 import com.vaisentra.mobility.rider.data.RiderRepository
 import com.vaisentra.mobility.rider.data.OtpResponse
 import com.vaisentra.mobility.rider.data.normalizeIndianPhone
+import com.vaisentra.mobility.rider.navigation.CustomerStartupState
 import com.vaisentra.mobility.rider.theme.*
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -47,12 +48,15 @@ import androidx.fragment.app.FragmentActivity
 import kotlinx.coroutines.launch
 import java.util.UUID
 
-// Screen 1: Brand Splash & Locale Switcher
+// Screen 1: Brand Splash & Startup Gate
 
 @Composable
-fun BrandSplashScreen(onNavigate: (String) -> Unit = {}) {
-    var selectedLocale by remember { mutableStateOf("en") }
-
+fun BrandSplashScreen(
+    startupState: CustomerStartupState = CustomerStartupState.Unauthenticated,
+    onRetry: () -> Unit = {},
+    onSignInAgain: () -> Unit = {},
+    onNavigate: (String) -> Unit = {}
+) {
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -91,40 +95,60 @@ fun BrandSplashScreen(onNavigate: (String) -> Unit = {}) {
             )
         }
 
-       /* NeoCard(modifier = Modifier.fillMaxWidth()) {
-            Text(text = "Select Preferred Language:", color = TextWhite, fontSize = 14.sp, fontWeight = FontWeight.Bold)
-            Spacer(modifier = Modifier.height(12.dp))
-            val locales = listOf(
-                "en" to "English (Default)",
-                "hi" to "हिंदी (Hindi)",
-                "mr" to "मराठी (Marathi)",
-                "gu" to "ગુજરાતી (Gujarati)"
-            )
-            locales.forEach { (code, name) ->
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(if (selectedLocale == code) SapphirePrimary.copy(alpha = 0.2f) else Color.Transparent)
-                        .clickable { selectedLocale = code }
-                        .padding(vertical = 10.dp, horizontal = 12.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(text = name, color = if (selectedLocale == code) ElectricCyan else TextWhite, fontSize = 14.sp)
-                    if (selectedLocale == code) {
-                        Text(text = "✓", color = ElectricCyan, fontWeight = FontWeight.Bold)
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            when (startupState) {
+                is CustomerStartupState.Initializing -> {
+                    CircularProgressIndicator(
+                        color = ElectricCyan,
+                        strokeWidth = 3.dp,
+                        modifier = Modifier.size(28.dp)
+                    )
+                    Spacer(modifier = Modifier.height(12.dp))
+                    Text(
+                        text = "Preparing your session...",
+                        color = TextMuted,
+                        fontSize = 13.sp
+                    )
+                }
+                is CustomerStartupState.RecoverableError -> {
+                    NeoCard {
+                        Text(
+                            text = "Unable to verify your session",
+                            color = TextWhite,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Text(
+                            text = startupState.message,
+                            color = TextMuted,
+                            fontSize = 13.sp
+                        )
+                        Spacer(modifier = Modifier.height(16.dp))
+                        NeoButton(
+                            text = "Retry",
+                            onClick = onRetry,
+                            icon = "🔄"
+                        )
+                        Spacer(modifier = Modifier.height(10.dp))
+                        NeoButton(
+                            text = "Sign In Again",
+                            backgroundColor = SurfaceDark,
+                            onClick = onSignInAgain
+                        )
                     }
                 }
+                else -> {
+                    NeoButton(
+                        text = "Get Started",
+                        onClick = { onNavigate("auth_phone") },
+                        icon = "🚀"
+                    )
+                }
             }
-        }
-*/
-        Column(modifier = Modifier.fillMaxWidth()) {
-            NeoButton(
-                text = "Get Started",
-                onClick = { onNavigate("auth_phone") },
-                icon = "🚀"
-            )
             Spacer(modifier = Modifier.height(16.dp))
         }
     }
@@ -140,7 +164,10 @@ fun PhoneAuthScreen(
         RiderRepository.requestOtp(phone)
     }
 ) {
-    var phone by rememberSaveable { mutableStateOf(RiderRepository.pendingOtpPhone) }
+    // The field accepts the Indian national number only; keep any restored E.164 value editable.
+    var phone by rememberSaveable {
+        mutableStateOf(RiderRepository.pendingOtpPhone.filter { it.isDigit() }.takeLast(10))
+    }
     var isRequestingOtp by remember { mutableStateOf(false) }
     val coroutineScope = rememberCoroutineScope()
 
@@ -152,7 +179,7 @@ fun PhoneAuthScreen(
             .imePadding()
             .padding(24.dp)
     ) {
-        NeoHeader(title = "Sign In / Sign Up", subtitle = "Secure FastApi & Supabase Auth", onBack = { onNavigate("splash") })
+        NeoHeader(title = "Sign In / Sign Up", subtitle = "Secure FastApi & Supabase Auth")
         Spacer(modifier = Modifier.height(24.dp))
 
         NeoCard {
@@ -160,8 +187,11 @@ fun PhoneAuthScreen(
             Spacer(modifier = Modifier.height(8.dp))
             NeoTextField(
                 value = phone,
-                onValueChange = { phone = it },
-                placeholder = "+91 XXXXX XXXXX",
+                onValueChange = { input ->
+                    // Never retain more than the 10-digit Indian mobile number.
+                    phone = input.filter { it.isDigit() }.take(10)
+                },
+                placeholder = "10-digit mobile number",
                 leadingIcon = "📱",
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone)
             )
@@ -169,10 +199,11 @@ fun PhoneAuthScreen(
 
             NeoButton(
                 text = if (isRequestingOtp) "Sending OTP..." else "Send 6-Digit OTP",
+                enabled = phone.length == 10 && !isRequestingOtp,
                 onClick = {
                     val cleanPhone = phone.trim()
                     val digits = cleanPhone.filter { it.isDigit() }
-                    if (digits.length < 10) {
+                    if (digits.length != 10) {
                         DialogController.showToast("Please enter a valid mobile number")
                         return@NeoButton
                     }
