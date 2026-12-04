@@ -121,6 +121,10 @@ fun CashlessWalletHubScreen(onNavigate: (String) -> Unit) {
     var manualOrderIdInput by remember { mutableStateOf("") }
 
     LaunchedEffect(Unit) {
+        try {
+            com.razorpay.Checkout.preload(context.applicationContext)
+        } catch (_: Throwable) {
+        }
         RiderRepository.restoreCheckoutStates()
         val restoredState = RiderRepository.topupState.value
         if (restoredState is RiderRepository.TopupState.ReconciliationRequired ||

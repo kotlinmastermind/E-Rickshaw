@@ -20,11 +20,10 @@ class RiderApplication : Application() {
         super.onCreate()
         Log.i("RiderGo", "RiderGo Application initialized with Material 3 & FastAPI network client.")
 
-        // Load persisted auth and Mapbox configuration before any startup UI composition.
-        NetworkClient.init(this)
-
-        // Defer FCM initialization, Mapbox SDK token registration, and keep-alive warmup off the main thread.
+        // Defer SharedPreferences/Keystore init, FCM setup, Mapbox SDK token registration, and keep-alive off the main thread.
         appScope.launch {
+            NetworkClient.init(this@RiderApplication)
+            RiderRepository.restoreCheckoutStates()
             RiderFcmManager.init(this@RiderApplication)
             RiderFcmManager.syncTokenIfAuthenticated(this@RiderApplication)
             RiderRepository.ensureMapboxTokenReady()
