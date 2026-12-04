@@ -1016,8 +1016,10 @@ class AdminGovernanceService:
         return city_entry
 
     async def save_geofence(self, admin_id: str, zone_id: Optional[str], values: Dict[str, Any], commit: bool = True) -> Dict[str, Any]:
+        zone_type = str(values.get("zone_type") or "").strip().upper()
         clean_city = (values.get("city_code") or "").strip().upper() or None
-        if values["zone_type"] == "SERVICE_AREA" and not clean_city:
+        is_active = bool(values.get("is_active"))
+        if zone_type == "SERVICE_AREA" and not clean_city:
             raise HTTPException(422, "An operational service area requires a city code for tariff mapping.")
         try:
             points = self._validate_coordinate_list(values["coordinates"])
@@ -1026,12 +1028,14 @@ class AdminGovernanceService:
         zone = await self._get_geofence_for_update(zone_id) if zone_id else None
         if zone_id and not zone:
             raise HTTPException(404, "Service zone not found.")
-        if values["zone_type"] == "SERVICE_AREA" and (zone is None or values["is_active"]):
-            await self._require_registered_active_city(clean_city)
-        if zone is not None and (not values["is_active"] or values["zone_type"] != "SERVICE_AREA"):
+        if zone_type == "SERVICE_AREA":
+            existing_city = (zone.city_code or "").strip().upper() if zone is not None else None
+            if zone is None or is_active or clean_city != existing_city:
+                await self._require_registered_active_city(clean_city)
+        if zone is not None and (not is_active or zone_type != "SERVICE_AREA"):
             await self._ensure_can_deactivate_service_area(zone)
         overlaps = await self.geofence_preview(points, zone_id)
-        if values["zone_type"] == "SERVICE_AREA" and values["is_active"]:
+        if zone_type == "SERVICE_AREA" and is_active:
             active_areas = (await self.db.execute(
                 select(GeofenceZone).where(
                     GeofenceZone.zone_type == "SERVICE_AREA",
@@ -1063,12 +1067,12 @@ class AdminGovernanceService:
                 "is_active": zone.is_active,
             }
         if not zone:
-            zone = GeofenceZone(name=values["name"].strip(), zone_type=values["zone_type"], city_code=(values.get("city_code") or "").strip().upper() or None, coordinates_json=json.dumps(points), surge_multiplier=values["surge_multiplier"], is_active=values["is_active"])
+            zone = GeofenceZone(name=values["name"].strip(), zone_type=zone_type, city_code=clean_city, coordinates_json=json.dumps(points), surge_multiplier=values["surge_multiplier"], is_active=is_active)
             self.db.add(zone)
         else:
-            zone.name, zone.zone_type, zone.coordinates_json = values["name"].strip(), values["zone_type"], json.dumps(points)
-            zone.city_code = (values.get("city_code") or "").strip().upper() or None
-            zone.surge_multiplier, zone.is_active = values["surge_multiplier"], values["is_active"]
+            zone.name, zone.zone_type, zone.coordinates_json = values["name"].strip(), zone_type, json.dumps(points)
+            zone.city_code = clean_city
+            zone.surge_multiplier, zone.is_active = values["surge_multiplier"], is_active
         await self.db.flush()
         current = {"name": zone.name, "zone_type": zone.zone_type, "city_code": zone.city_code, "coordinates": points, "is_active": zone.is_active}
         action = "CREATED" if previous is None else ("ACTIVATED" if not previous["is_active"] and zone.is_active else "DEACTIVATED" if previous["is_active"] and not zone.is_active else "UPDATED")

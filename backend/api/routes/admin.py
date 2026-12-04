@@ -552,7 +552,7 @@ def _operating_city_payload(
     active_fare_count: int,
     active_category_count: int,
     invalid_service_area_count: int = 0,
-    total_active_category_count: int = 1,
+    total_active_category_count: int = 0,
 ):
     region = INDIA_ADMIN_REGIONS.get((city.state_code or "").upper())
     not_ready_reasons: List[str] = []
@@ -565,8 +565,21 @@ def _operating_city_payload(
             not_ready_reasons.append("No active SERVICE_AREA polygon configured")
     if total_active_category_count <= 0:
         not_ready_reasons.append("No active vehicle categories configured")
-    if active_fare_count <= 0 or active_category_count <= 0:
+    elif active_fare_count <= 0 or active_category_count <= 0:
         not_ready_reasons.append("No applicable active fare rules for active vehicle categories")
+    elif active_category_count < total_active_category_count:
+        missing_count = total_active_category_count - active_category_count
+        not_ready_reasons.append(
+            f"Missing applicable active fare rules for {missing_count} of {total_active_category_count} active vehicle categories"
+        )
+    booking_ready = bool(
+        city.is_active
+        and service_area_count > 0
+        and total_active_category_count > 0
+        and active_fare_count > 0
+        and active_category_count >= total_active_category_count
+        and len(not_ready_reasons) == 0
+    )
     return {
         "id": city.id,
         "city_code": city.city_code,
@@ -581,7 +594,8 @@ def _operating_city_payload(
         "invalid_service_area_count": invalid_service_area_count,
         "active_fare_rule_count": active_fare_count,
         "active_vehicle_category_count": active_category_count,
-        "booking_ready": len(not_ready_reasons) == 0,
+        "total_active_vehicle_category_count": total_active_category_count,
+        "booking_ready": booking_ready,
         "not_ready_reasons": not_ready_reasons,
     }
 

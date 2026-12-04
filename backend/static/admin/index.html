@@ -7238,7 +7238,7 @@
                         <td class="p-3 font-mono text-cyan-glow">${escHtml(city.city_code || '')}</td>
                         <td class="p-3 font-mono">${Number(city.active_service_area_count || 0)}</td>
                         <td class="p-3 font-mono">${Number(city.active_fare_rule_count || 0)}</td>
-                        <td class="p-3 font-mono">${Number(city.active_vehicle_category_count || 0)}</td>
+                        <td class="p-3 font-mono">${Number(city.active_vehicle_category_count || 0)} / ${Number(city.total_active_vehicle_category_count ?? city.active_vehicle_category_count ?? 0)}</td>
                         <td class="p-3">${readinessHtml}</td>
                         <td class="p-3 text-right whitespace-nowrap space-x-1">
                             <button type="button" data-city-edit="${escHtml(city.id)}" class="px-2.5 py-1 rounded-lg bg-surface hover:bg-card border border-border text-[11px] text-slate-200 font-semibold">Edit</button>
