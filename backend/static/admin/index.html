@@ -2988,6 +2988,7 @@
         });
 
         let _adminRefreshPromise = null;
+        let _lastAdminForbiddenToastAt = 0;
         const _nativeFetch = window.fetch.bind(window);
         window.fetch = async (input, init = {}) => {
             const url = typeof input === 'string' ? input : (input && input.url) || '';
@@ -3013,8 +3014,21 @@
                     res = await _nativeFetch(input, nextInit);
                 }
             }
-            if (res.status === 401 || res.status === 403) {
+            if (res.status === 401) {
+                // Authentication/session or MFA verification is no longer valid.
                 openAdminLoginModal();
+            } else if (res.status === 403) {
+                // Authorization failures must not discard a valid administrator session.
+                const now = Date.now();
+                if (now - _lastAdminForbiddenToastAt > 3000) {
+                    _lastAdminForbiddenToastAt = now;
+                    let message = 'Your administrator account does not have permission for this action.';
+                    try {
+                        const body = await res.clone().json();
+                        if (typeof body.detail === 'string' && body.detail.trim()) message = body.detail;
+                    } catch (_) { /* Keep the safe generic permission message. */ }
+                    showToast(message, 'error');
+                }
             }
             return res;
         };
