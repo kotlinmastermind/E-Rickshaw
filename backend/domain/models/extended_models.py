@@ -456,6 +456,16 @@ class InvoiceCorrectionRequest(Base):
 class MultiCityOperatingConfig(Base):
     __tablename__ = "multi_city_operating_configs"
 
+    __table_args__ = (
+        Index(
+            "ix_multi_city_operating_configs_city_code_unique",
+            text("lower(city_code)"),
+            unique=True,
+            postgresql_where=text("city_code IS NOT NULL"),
+            sqlite_where=text("city_code IS NOT NULL"),
+        ),
+    )
+
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=generate_uuid)
     city_code: Mapped[Optional[str]] = mapped_column(String(32), nullable=True)
     city_name: Mapped[Optional[str]] = mapped_column(String(128), nullable=True)
