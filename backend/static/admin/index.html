@@ -4312,6 +4312,12 @@
                 const safePlate = escHtml(driver.plate || 'Not assigned');
                 const safeModel = escHtml(driver.model || 'Not recorded');
                 const safeCategory = escHtml(driver.category || 'Not assigned');
+                const vehicleRegistrationPending = driver.vehicle_assignment_status === 'PENDING_ACTIVATION';
+                const vehicleStateBadge = vehicleRegistrationPending
+                    ? '<div class="text-[9px] font-bold text-amber-glow mt-1">PENDING ACTIVATION · NOT OPERATIONAL</div>'
+                    : (driver.vehicle_assignment_status === 'ACTIVE'
+                        ? '<div class="text-[9px] font-bold text-emerald-glow mt-1">ACTIVE ASSIGNMENT</div>'
+                        : '');
                 const safeDriverId = escHtml(driver.id || '');
                 const isPendingKyc = (driver.approval_status === 'PENDING' || driver.status === 'PENDING');
                 tr.innerHTML = `
@@ -4329,6 +4335,7 @@
                     <td class="py-3.5 px-4">
                         <span class="font-mono font-bold text-white">${safePlate}</span>
                         <div class="text-[10px] text-slate-400">${safeModel}</div>
+                        ${vehicleStateBadge}
                     </td>
                     <td class="py-3.5 px-4 text-cyan-glow">${safeCategory}</td>
                     <td class="py-3.5 px-4">${dutyBadge}</td>
