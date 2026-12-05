@@ -128,10 +128,16 @@ async def get_current_driver(
         )
 
     path = getattr(request.url, "path", "") if request else ""
+    method = getattr(request, "method", "").upper() if request else ""
+    # Pending drivers need a read-only profile response to resume onboarding after OTP.
+    # Do not allow profile edits or operational endpoints until Admin approval.
+    is_pending_profile_read = (
+        method == "GET" and path.rstrip("/").endswith("/drivers/profile")
+    )
     # Pending drivers may submit/read their own vehicle record before Admin approval.
     # Match this endpoint exactly so vehicle-inspection routes remain approval-gated.
     is_vehicle_onboarding_route = path.rstrip("/").endswith("/drivers/vehicle")
-    allow_pending = is_vehicle_onboarding_route or any(
+    allow_pending = is_pending_profile_read or is_vehicle_onboarding_route or any(
         p in path for p in ["/documents", "/onboarding", "/preferences", "/availability", "/device-token"]
     )
     if not allow_pending and driver_prof.approval_status != "APPROVED":
