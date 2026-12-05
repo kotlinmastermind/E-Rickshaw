@@ -284,7 +284,7 @@ fun VasantraDriverHomeScreen(
                     VasantraMapSection(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(205.dp),
+                            .height(240.dp),
                         isOnline = isOnline,
                         onRecenterClick = {
                             DriverLocationManager.refreshCurrentLocation(context) { loc ->
