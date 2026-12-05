@@ -147,6 +147,22 @@ async def get_live_mobility_feed(
     for assignment, vehicle, category in assignment_rows:
         vehicle_by_driver.setdefault(assignment.driver_id, (vehicle, category))
 
+    # Registration visibility is separate from operational assignment. Pending
+    # vehicles must be visible to Admin without becoming dispatch-eligible.
+    if driver_ids:
+        registered_assignment_rows = (await db.execute(
+            select(DriverVehicleAssignment, Vehicle, VehicleCategory)
+            .join(Vehicle, DriverVehicleAssignment.vehicle_id == Vehicle.id)
+            .join(VehicleCategory, Vehicle.category_id == VehicleCategory.id)
+            .where(DriverVehicleAssignment.driver_id.in_(driver_ids))
+            .order_by(DriverVehicleAssignment.assigned_at.desc())
+        )).all()
+    else:
+        registered_assignment_rows = []
+    registered_vehicle_by_driver = {}
+    for assignment, vehicle, category in registered_assignment_rows:
+        registered_vehicle_by_driver.setdefault(assignment.driver_id, (assignment, vehicle, category))
+
     formatted_drivers = []
     drivers_by_id = {}
     for profile, user in driver_rows:
@@ -180,8 +196,17 @@ async def get_live_mobility_feed(
             driver_status = "OFFLINE"
 
         location = locations_by_driver.get(profile.id)
-        vehicle_data = vehicle_by_driver.get(profile.id)
-        vehicle, category = vehicle_data if vehicle_data else (None, None)
+        active_vehicle_data = vehicle_by_driver.get(profile.id)
+        registered_vehicle_data = registered_vehicle_by_driver.get(profile.id)
+        if active_vehicle_data:
+            vehicle, category = active_vehicle_data
+            vehicle_assignment_status = "ACTIVE"
+        elif registered_vehicle_data:
+            _assignment, vehicle, category = registered_vehicle_data
+            vehicle_assignment_status = "PENDING_ACTIVATION"
+        else:
+            vehicle, category = (None, None)
+            vehicle_assignment_status = "NOT_REGISTERED"
         driver_data = {
             "id": str(profile.id),
             "user_id": str(user.id),
@@ -190,6 +215,8 @@ async def get_live_mobility_feed(
             "plate": vehicle.license_plate if vehicle else "",
             "model": " ".join(part for part in [vehicle.make, vehicle.model] if part) if vehicle else "",
             "category": category.name if category else "",
+            "vehicle_assignment_status": vehicle_assignment_status,
+            "vehicle_is_active": bool(vehicle.is_active) if vehicle else False,
             "status": driver_status,
             "approval_status": canonical_approval,
             "lat": float(location.latitude) if location else None,
