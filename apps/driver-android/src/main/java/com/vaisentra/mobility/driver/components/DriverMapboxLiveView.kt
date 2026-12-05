@@ -1,5 +1,6 @@
 package com.vaisentra.mobility.driver.components
 
+import android.view.Gravity
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -40,6 +41,7 @@ import com.mapbox.maps.extension.compose.annotation.ViewAnnotation
 import com.mapbox.maps.extension.compose.annotation.generated.PolylineAnnotation
 import com.mapbox.maps.extension.compose.style.MapStyle
 import com.mapbox.maps.plugin.animation.MapAnimationOptions
+import com.mapbox.maps.plugin.compass.compass
 import com.mapbox.maps.plugin.gestures.OnMoveListener
 import com.mapbox.maps.plugin.gestures.gestures
 import com.mapbox.maps.viewannotation.geometry
@@ -358,6 +360,18 @@ fun DriverMapboxLiveView(
                 }
             ) {
                 MapEffect(selectedStyleUri, retryCounter) { mapView ->
+                    // Keep the native north compass visible so drivers can read map orientation
+                    // while follow mode rotates the camera using the live GPS course.
+                    val compassMargin = 16f * mapView.context.resources.displayMetrics.density
+                    mapView.compass.updateSettings {
+                        enabled = true
+                        visibility = true
+                        clickable = true
+                        fadeWhenFacingNorth = false
+                        position = Gravity.TOP or Gravity.END
+                        marginTop = compassMargin
+                        marginRight = compassMargin
+                    }
                     mapView.gestures.addOnMoveListener(object : OnMoveListener {
                         override fun onMoveBegin(detector: MoveGestureDetector) {
                             isFollowMode = false
