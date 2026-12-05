@@ -92,6 +92,42 @@ def require_role(required_role: str):
 async def get_current_customer(user: User = Depends(require_role("customer"))) -> User:
     return user
 
+
+def _is_pending_vehicle_inspection_route(method: str, path: str) -> bool:
+    """Allow only the driver's own vehicle-inspection lifecycle while KYC is pending."""
+    normalized_path = (path or "").rstrip("/")
+    marker = "/drivers/vehicle-inspections"
+    marker_index = normalized_path.rfind(marker)
+    if marker_index < 0:
+        return False
+
+    suffix = normalized_path[marker_index + len(marker):]
+    if not suffix.startswith("/"):
+        return False
+    segments = suffix[1:].split("/")
+    if any(not segment for segment in segments):
+        return False
+
+    http_method = (method or "").upper()
+    if segments == ["start"]:
+        return http_method == "POST"
+    if segments == ["current"]:
+        return http_method == "GET"
+    if len(segments) == 1:
+        return http_method == "GET"  # service + route enforce inspection ownership
+    if len(segments) == 2 and segments[1] == "submit":
+        return http_method == "POST"
+    if len(segments) == 2 and segments[1] == "photos":
+        return http_method == "POST"
+    if (
+        len(segments) == 4
+        and segments[1] == "photos"
+        and segments[3] in {"signed-url", "content"}
+    ):
+        return http_method == "GET"
+    return False
+
+
 # REPLACE lines 79-98 in backend/api/deps.py with:
 
 async def get_current_driver(
@@ -100,9 +136,9 @@ async def get_current_driver(
     db: AsyncSession = Depends(get_db)
 ) -> User:
     """
-    Enforces that the authenticated user is an APPROVED driver.
-    Strictly forbids role mutation or auto-provisioning of driver profiles.
-    Allows inspection of availability, profile, and onboarding status for PENDING drivers.
+    Enforces driver identity and KYC approval before operational access.
+    Pending drivers receive only the narrowly-scoped onboarding and vehicle-inspection
+    capabilities needed to complete the admin approval workflow.
     """
     user_role = (user.role or "").strip().lower()
     if user_role not in ["driver", "admin", "superadmin", "super administrator"]:
@@ -129,21 +165,39 @@ async def get_current_driver(
 
     path = getattr(request.url, "path", "") if request else ""
     method = getattr(request, "method", "").upper() if request else ""
-    # Pending drivers need a read-only profile response to resume onboarding after OTP.
-    # Do not allow profile edits or operational endpoints until Admin approval.
+    normalized_path = path.rstrip("/")
+    # Pending drivers may inspect their assigned vehicle and complete evidence submission,
+    # but cannot switch online or access ride/dispatch/payment operations.
     is_pending_profile_read = (
-        method == "GET" and path.rstrip("/").endswith("/drivers/profile")
+        method == "GET" and normalized_path.endswith("/drivers/profile")
     )
-    # Pending drivers may submit/read their own vehicle record before Admin approval.
-    # Match this endpoint exactly so vehicle-inspection routes remain approval-gated.
-    is_vehicle_onboarding_route = path.rstrip("/").endswith("/drivers/vehicle")
-    allow_pending = is_pending_profile_read or is_vehicle_onboarding_route or any(
-        p in path for p in ["/documents", "/onboarding", "/preferences", "/availability", "/device-token"]
+    is_vehicle_onboarding_route = normalized_path.endswith("/drivers/vehicle")
+    is_pending_availability_read = (
+        method == "GET" and normalized_path.endswith("/drivers/availability")
+    )
+    is_pending_inspection_route = _is_pending_vehicle_inspection_route(method, normalized_path)
+    allow_pending = (
+        is_pending_profile_read
+        or is_vehicle_onboarding_route
+        or is_pending_availability_read
+        or is_pending_inspection_route
+        or any(p in normalized_path for p in ["/documents", "/onboarding", "/preferences", "/device-token"])
     )
     if not allow_pending and driver_prof.approval_status != "APPROVED":
+        # Preserve the established availability API error contract. Other denied
+        # Pending-driver actions keep the general non-operational explanation.
+        is_online_toggle = (
+            method == "POST" and normalized_path.endswith("/drivers/availability")
+        )
+        denial_detail = (
+            f"Driver must be approved before going online. "
+            f"Current approval status: {driver_prof.approval_status}."
+            if is_online_toggle
+            else f"Chauffeur account is not operational (Status: {driver_prof.approval_status})."
+        )
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail=f"Chauffeur account is not operational (Status: {driver_prof.approval_status})."
+            detail=denial_detail,
         )
 
     return user

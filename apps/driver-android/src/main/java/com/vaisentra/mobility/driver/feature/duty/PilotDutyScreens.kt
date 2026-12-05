@@ -192,22 +192,34 @@ fun VehicleInspectionScreen(onNavigate: (String) -> Unit) {
         }
     }
 
-    // Load active inspection from backend
+    // Load the authoritative draft. Keep the backend's actionable error visible to the driver.
     LaunchedEffect(Unit) {
         isLoadingInspection = true
-        DriverRepository.fetchDriverVehicles()
-        val draftRes = DriverRepository.startOrGetDraftInspection()
-        isLoadingInspection = false
-        draftRes.getOrNull()?.let { draft ->
-            activeInspection = draft
-            draft.previousOdometerReading?.let { previousOdometerKm = it }
-            draft.odometerReading?.let { if (it > 0) odometerKmInput = "%.0f".format(it) }
-            draft.checklist?.forEach { (k, v) ->
-                checklistState[k] = v
+        try {
+            DriverRepository.fetchDriverVehicles()
+            val draftRes = DriverRepository.startOrGetDraftInspection()
+            draftRes.onSuccess { draft ->
+                if (draft.activeInspectionId.isBlank()) {
+                    submissionError = "The server did not return an inspection session ID. Refresh and try again."
+                } else {
+                    activeInspection = draft
+                    submissionError = null
+                    draft.previousOdometerReading?.let { previousOdometerKm = it }
+                    draft.odometerReading?.let { if (it > 0) odometerKmInput = "%.0f".format(it) }
+                    draft.checklist?.forEach { (k, v) ->
+                        checklistState[k] = v
+                    }
+                    draft.photos.forEach { photo ->
+                        uploadStatuses[photo.category.uppercase()] = "UPLOADED"
+                    }
+                }
+            }.onFailure { error ->
+                submissionError = error.message ?: "Unable to start the vehicle inspection. Please retry."
             }
-            draft.photos.forEach { p ->
-                uploadStatuses[p.category.uppercase()] = "UPLOADED"
-            }
+        } catch (e: Exception) {
+            submissionError = e.message ?: "Unable to start the vehicle inspection. Please retry."
+        } finally {
+            isLoadingInspection = false
         }
     }
 
@@ -547,22 +559,39 @@ fun VehicleInspectionScreen(onNavigate: (String) -> Unit) {
                 scope.launch {
                     try {
                         val draft = activeInspection ?: run {
-                            val dRes = DriverRepository.startOrGetDraftInspection()
-                            dRes.getOrNull()
+                            val draftResult = DriverRepository.startOrGetDraftInspection()
+                            val createdDraft = draftResult.getOrNull()
+                            if (createdDraft == null) {
+                                isSubmitting = false
+                                submissionError = draftResult.exceptionOrNull()?.message
+                                    ?: "Unable to establish the vehicle inspection session. Please retry."
+                                return@launch
+                            }
+                            activeInspection = createdDraft
+                            createdDraft
                         }
-                        val inspId = draft?.activeInspectionId ?: ""
+                        val inspId = draft.activeInspectionId
                         if (inspId.isBlank()) {
                             isSubmitting = false
-                            submissionError = "Failed to establish inspection session. Check connection."
+                            submissionError = "The server returned an invalid inspection session ID. Refresh and try again."
                             return@launch
                         }
 
-                        // Upload any pending captured photos first
-                        for ((cat, bytes) in photoBytesMap) {
+                        // Every captured photo must be confirmed uploaded before submitting the inspection.
+                        for ((cat, bytes) in photoBytesMap.toMap()) {
                             if (uploadStatuses[cat] != "UPLOADED") {
-                                val upRes = DriverRepository.uploadInspectionPhoto(inspId, cat, bytes, "${cat.lowercase()}.jpg")
+                                uploadStatuses[cat] = "UPLOADING"
+                                val upRes = DriverRepository.uploadInspectionPhoto(
+                                    inspId, cat, bytes, "${cat.lowercase()}.jpg"
+                                )
                                 if (upRes.isSuccess) {
                                     uploadStatuses[cat] = "UPLOADED"
+                                } else {
+                                    uploadStatuses[cat] = "FAILED"
+                                    isSubmitting = false
+                                    submissionError = "Photo upload failed for $cat: " +
+                                        (upRes.exceptionOrNull()?.message ?: "Please retry the photo upload.")
+                                    return@launch
                                 }
                             }
                         }
@@ -581,12 +610,26 @@ fun VehicleInspectionScreen(onNavigate: (String) -> Unit) {
                             val status = data?.get("status")?.toString()?.trim()?.uppercase() ?: "APPROVED"
                             when (status) {
                                 "APPROVED" -> {
-                                    DriverDialogController.showToast("✓ Vehicle inspection APPROVED! Roadworthy for duty.")
-                                    onNavigate("shift_start")
+                                    if (profile.approvalStatus.trim().uppercase() != "APPROVED") {
+                                        DriverDialogController.showToast(
+                                            "Vehicle inspection approved. Driver KYC is still awaiting Admin approval; duty remains locked."
+                                        )
+                                        onNavigate("duty_dashboard")
+                                    } else {
+                                        DriverDialogController.showToast("✓ Vehicle inspection APPROVED! Roadworthy for duty.")
+                                        onNavigate("shift_start")
+                                    }
                                 }
                                 "PENDING_VERIFICATION" -> {
-                                    DriverDialogController.showToast("⚠️ Inspection submitted with warnings — queued for supervisor review (PENDING_VERIFICATION).")
-                                    onNavigate("shift_start")
+                                    if (profile.approvalStatus.trim().uppercase() != "APPROVED") {
+                                        DriverDialogController.showToast(
+                                            "Vehicle inspection submitted for Admin verification. Driver KYC and duty remain pending."
+                                        )
+                                        onNavigate("duty_dashboard")
+                                    } else {
+                                        DriverDialogController.showToast("⚠️ Inspection submitted with warnings — queued for supervisor review (PENDING_VERIFICATION).")
+                                        onNavigate("shift_start")
+                                    }
                                 }
                                 else -> {
                                     DriverDialogController.showToast("⚠️ Inspection FAILED on critical items. Vehicle grounded.")

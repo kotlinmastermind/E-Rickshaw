@@ -91,48 +91,37 @@ class DriverInspectionService:
         return driver
 
     async def _resolve_active_vehicle(self, driver_id: str, requested_vehicle_id: Optional[str] = None) -> Vehicle:
-        """Validates vehicle assignment and ownership for driver."""
+        """Resolve only an active fleet vehicle actively assigned to this driver."""
+        filters = [
+            DriverVehicleAssignment.driver_id == driver_id,
+            DriverVehicleAssignment.is_active.is_(True),
+            Vehicle.is_active.is_(True),
+        ]
         if requested_vehicle_id:
-            # Check explicit assignment
-            stmt = select(Vehicle).where(Vehicle.id == requested_vehicle_id)
-            res = await self.db.execute(stmt)
-            v = res.scalar_one_or_none()
-            if not v:
-                raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Specified vehicle not found.")
-            return v
+            filters.append(DriverVehicleAssignment.vehicle_id == requested_vehicle_id)
 
-        # Find active vehicle assignment
         stmt = (
             select(Vehicle)
             .join(DriverVehicleAssignment, DriverVehicleAssignment.vehicle_id == Vehicle.id)
-            .where(
-                DriverVehicleAssignment.driver_id == driver_id,
-                DriverVehicleAssignment.is_active == True
-            )
+            .where(*filters)
             .order_by(DriverVehicleAssignment.assigned_at.desc())
             .limit(1)
         )
         res = await self.db.execute(stmt)
-        v = res.scalar_one_or_none()
-        if not v:
-            # Check any assigned vehicle
-            fallback_stmt = (
-                select(Vehicle)
-                .join(DriverVehicleAssignment, DriverVehicleAssignment.vehicle_id == Vehicle.id)
-                .where(DriverVehicleAssignment.driver_id == driver_id)
-                .order_by(DriverVehicleAssignment.assigned_at.desc())
-                .limit(1)
-            )
-            fallback_res = await self.db.execute(fallback_stmt)
-            v = fallback_res.scalar_one_or_none()
-
-        if not v:
+        vehicle = res.scalar_one_or_none()
+        if not vehicle:
+            if requested_vehicle_id:
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="The selected vehicle is not actively assigned to this driver.",
+                    headers={"X-Error-Code": "VEHICLE_NOT_ASSIGNED"},
+                )
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
-                detail="No vehicle assigned to this driver. Vehicle assignment required before inspection.",
-                headers={"X-Error-Code": "NO_ASSIGNED_VEHICLE"}
+                detail="No active vehicle assignment found. An Admin must assign and activate a fleet vehicle before inspection.",
+                headers={"X-Error-Code": "NO_ASSIGNED_VEHICLE"},
             )
-        return v
+        return vehicle
 
     async def get_or_create_draft_inspection(self, user_id: str, vehicle_id: Optional[str] = None) -> Dict[str, Any]:
         """Gets today's inspection for driver and vehicle, or initializes a new draft."""
