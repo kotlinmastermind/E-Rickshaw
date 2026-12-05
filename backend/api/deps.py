@@ -184,9 +184,20 @@ async def get_current_driver(
         or any(p in normalized_path for p in ["/documents", "/onboarding", "/preferences", "/device-token"])
     )
     if not allow_pending and driver_prof.approval_status != "APPROVED":
+        # Preserve the established availability API error contract. Other denied
+        # Pending-driver actions keep the general non-operational explanation.
+        is_online_toggle = (
+            method == "POST" and normalized_path.endswith("/drivers/availability")
+        )
+        denial_detail = (
+            f"Driver must be approved before going online. "
+            f"Current approval status: {driver_prof.approval_status}."
+            if is_online_toggle
+            else f"Chauffeur account is not operational (Status: {driver_prof.approval_status})."
+        )
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail=f"Chauffeur account is not operational (Status: {driver_prof.approval_status})."
+            detail=denial_detail,
         )
 
     return user
