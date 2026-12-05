@@ -86,7 +86,7 @@ async def test_pending_driver_can_register_vehicle_without_becoming_operational(
         user_id=driver_user.id,
         license_number=f"DL-PENDING-{uid}",
         approval_status="PENDING",
-        preferred_vehicle_categories=category.code,
+        preferred_vehicle_categories="",
     )
     db_session.add(driver_profile)
     headers = await _create_session_headers(db_session, driver_user)
@@ -99,6 +99,7 @@ async def test_pending_driver_can_register_vehicle_without_becoming_operational(
             "/api/v1/drivers/vehicle",
             headers=headers,
             json={
+                "category_id": category.id,
                 "license_plate": f"BR01PN{uid[:4].upper()}",
                 "model": "Electric Rickshaw",
                 "rc_number": f"BR01RC{uid[:6].upper()}",
