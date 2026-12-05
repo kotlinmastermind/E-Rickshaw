@@ -1,6 +1,7 @@
 import uuid
 
 import pytest
+from fastapi import HTTPException
 from sqlalchemy import select
 
 from backend.api.deps import _is_pending_vehicle_inspection_route, get_current_user
