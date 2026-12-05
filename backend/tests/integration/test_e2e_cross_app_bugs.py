@@ -62,6 +62,77 @@ async def _create_session_headers(db_session, user: User) -> dict[str, str]:
 
 
 @pytest.mark.asyncio
+async def test_pending_driver_can_register_vehicle_without_becoming_operational(db_session):
+    uid = uuid.uuid4().hex[:6]
+    category = VehicleCategory(
+        id=str(uuid.uuid4()),
+        code=f"PENDING_EV_{uid}",
+        name="Pending Driver Electric",
+        capacity=3,
+        is_active=True,
+    )
+    driver_user = User(
+        phone_number=f"+91971{uid}11",
+        full_name="Pending Pilot",
+        role="driver",
+        is_active=True,
+        is_verified=True,
+    )
+    db_session.add_all([category, driver_user])
+    await db_session.flush()
+
+    driver_profile = DriverProfile(
+        id=str(uuid.uuid4()),
+        user_id=driver_user.id,
+        license_number=f"DL-PENDING-{uid}",
+        approval_status="PENDING",
+        preferred_vehicle_categories=category.code,
+    )
+    db_session.add(driver_profile)
+    headers = await _create_session_headers(db_session, driver_user)
+    await db_session.commit()
+
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as client:
+        # The Android RC/Fitness screen submits vehicle details before Admin approval.
+        vehicle_res = await client.put(
+            "/api/v1/drivers/vehicle",
+            headers=headers,
+            json={
+                "license_plate": f"BR01PN{uid[:4].upper()}",
+                "model": "Electric Rickshaw",
+                "rc_number": f"BR01RC{uid[:6].upper()}",
+                "color": "Green",
+                "year": 2025,
+            },
+        )
+        assert vehicle_res.status_code == 200
+        vehicle_body = vehicle_res.json()
+        assert vehicle_body["category_id"] == category.id
+        assert vehicle_body["is_active"] is False
+        assert vehicle_body["status"] == "PENDING_VERIFICATION"
+
+        # Vehicle registration must not silently approve or activate the driver.
+        assert driver_profile.approval_status == "PENDING"
+
+        # Pending drivers remain blocked from online duty and operational inspections.
+        online_res = await client.post(
+            "/api/v1/drivers/availability",
+            headers=headers,
+            json={"is_online": True},
+        )
+        assert online_res.status_code == 403
+        assert online_res.json()["detail"].startswith("Driver must be approved")
+
+        inspection_res = await client.post(
+            "/api/v1/drivers/duty/vehicle-inspection",
+            headers=headers,
+            json={"tyre_pressure_ok": True, "lights_ok": True, "brake_buzzer_ok": True},
+        )
+        assert inspection_res.status_code == 403
+        assert "not operational" in inspection_res.json()["detail"].lower()
+
+@pytest.mark.asyncio
 async def test_e2e_fleet_activation_ride_receipt_cash_and_noshow_broadcast(db_session, monkeypatch):
     uid = uuid.uuid4().hex[:6]
 
