@@ -181,6 +181,13 @@ async def test_pending_driver_can_complete_assigned_vehicle_inspection_without_o
             assert uploaded.status_code == 200, uploaded.text
             assert uploaded.json()["category"] == photo_category
 
+        # This test reuses one AsyncSession across multiple HTTP requests. The
+        # current-inspection request eagerly loads an empty photos collection;
+        # expire that relationship so submit_inspection observes the rows
+        # committed by the subsequent upload requests. Production requests use
+        # independent request-scoped sessions.
+        db_session.expire(draft_row, ["photos"])
+
         submitted = await client.post(
             f"/api/v1/drivers/vehicle-inspections/{inspection_id}/submit",
             json={
