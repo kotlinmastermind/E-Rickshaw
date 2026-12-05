@@ -14,6 +14,7 @@ from backend.domain.models import (
     DriverDocument,
     DriverProfile,
     DriverVehicleAssignment,
+    DriverVehicleInspection,
     User,
     Vehicle,
     VehicleCategory,
@@ -145,6 +146,10 @@ async def test_pending_driver_can_complete_assigned_vehicle_inspection_without_o
         assert inspection_id
         assert started_body["vehicle_id"] == assigned_vehicle.id
         assert started_body["inspection_status"] == "DRAFT"
+        assert started_body["inspected_at"] is None
+        draft_row = await db_session.get(DriverVehicleInspection, inspection_id)
+        assert draft_row is not None
+        assert draft_row.inspected_at is None
 
         current = await client.get("/api/v1/drivers/vehicle-inspections/current")
         assert current.status_code == 200, current.text
@@ -190,6 +195,8 @@ async def test_pending_driver_can_complete_assigned_vehicle_inspection_without_o
         submitted_body = submitted.json()
         assert submitted_body["status"] == "APPROVED"
         assert submitted_body["verification_status"] == "AUTO_APPROVED"
+        await db_session.refresh(draft_row)
+        assert draft_row.inspected_at is not None
 
         # Completing inspection does not auto-approve KYC or grant operational access.
         await db_session.refresh(pending_profile)
