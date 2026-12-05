@@ -5,11 +5,13 @@ from fastapi import HTTPException
 from sqlalchemy import select
 
 from backend.api.deps import _is_pending_vehicle_inspection_route, get_current_user
+from backend.application.services.admin_service import AdminService
 from backend.application.services.driver_inspection_service import (
     DriverInspectionService,
     STANDARD_CHECKLIST_ITEMS,
 )
 from backend.domain.models import (
+    DriverDocument,
     DriverProfile,
     DriverVehicleAssignment,
     User,
@@ -212,6 +214,34 @@ async def test_pending_driver_can_complete_assigned_vehicle_inspection_without_o
             },
         )
         assert dispatch_location.status_code == 403, dispatch_location.text
+
+        # Once the Admin has verified the four required document groups, the
+        # completed AUTO_APPROVED inspection now satisfies the KYC approval gate.
+        for index, document_type in enumerate(
+            ["DRIVING_LICENSE", "IDENTITY_PROOF", "VEHICLE_REGISTRATION", "INSURANCE"]
+        ):
+            db_session.add(
+                DriverDocument(
+                    driver_id=pending_profile.id,
+                    document_type=document_type,
+                    storage_path=f"/docs/{suffix}/{document_type.lower()}.pdf",
+                    file_name=f"{document_type.lower()}.pdf",
+                    mime_type="application/pdf",
+                    file_size_bytes=1024,
+                    file_hash_sha256=f"{suffix}-{index}-verified",
+                    verification_status="VERIFIED",
+                )
+            )
+        await db_session.commit()
+
+        approval = await AdminService(db_session).review_driver_approval(
+            admin_id=f"admin-{suffix}",
+            driver_id=pending_profile.id,
+            status="APPROVED",
+        )
+        assert approval["approval_status"] == "APPROVED"
+        await db_session.refresh(pending_profile)
+        assert pending_profile.approval_status == "APPROVED"
     finally:
         app.dependency_overrides.clear()
 
