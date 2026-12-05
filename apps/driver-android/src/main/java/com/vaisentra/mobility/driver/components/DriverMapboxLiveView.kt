@@ -355,8 +355,10 @@ fun DriverMapboxLiveView(
                 mapViewportState = mapViewportState,
                 compass = {
                     Compass(
-                        contentPadding = PaddingValues(top = 16.dp, end = 16.dp),
-                        alignment = Alignment.TopEnd,
+                        // Keep the compass clear of the home-screen status/expand overlays
+                        // and the full-screen dialog close button, all of which occupy the top edge.
+                        contentPadding = PaddingValues(start = 16.dp),
+                        alignment = Alignment.CenterStart,
                         fadeWhenFacingNorth = false,
                         resetToNorthUponClick = true
                     )
