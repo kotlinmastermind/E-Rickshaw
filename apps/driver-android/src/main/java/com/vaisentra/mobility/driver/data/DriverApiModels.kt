@@ -155,6 +155,7 @@ data class DriverDocumentDto(
 
 data class DriverVehicleDto(
     @SerializedName("vehicle_id", alternate = ["id"]) val vehicleId: String = "",
+    @SerializedName("category_id") val categoryId: String = "",
     @SerializedName("model") val model: String = "",
     @SerializedName("license_plate") val licensePlate: String = "",
     @SerializedName("color") val color: String = "",
@@ -550,6 +551,7 @@ data class PreShiftInspectionRequest(
 )
 
 data class VehicleUpdateDto(
+    @SerializedName("category_id") val categoryId: String? = null,
     @SerializedName("model") val model: String? = null,
     @SerializedName("license_plate") val licensePlate: String? = null,
     @SerializedName("color") val color: String? = null,
