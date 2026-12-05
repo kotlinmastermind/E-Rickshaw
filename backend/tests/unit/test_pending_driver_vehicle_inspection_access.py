@@ -1,0 +1,303 @@
+import uuid
+
+import pytest
+from sqlalchemy import select
+
+from backend.api.deps import _is_pending_vehicle_inspection_route, get_current_user
+from backend.application.services.driver_inspection_service import (
+    DriverInspectionService,
+    STANDARD_CHECKLIST_ITEMS,
+)
+from backend.domain.models import (
+    DriverProfile,
+    DriverVehicleAssignment,
+    User,
+    Vehicle,
+    VehicleCategory,
+)
+from backend.infrastructure.database.session import get_db
+from backend.integrations.storage.provider import generate_compliance_placeholder_png
+from backend.main import app
+
+
+@pytest.mark.parametrize(
+    ("method", "path"),
+    [
+        ("POST", "/api/v1/drivers/vehicle-inspections/start"),
+        ("GET", "/api/v1/drivers/vehicle-inspections/current"),
+        ("GET", "/api/v1/drivers/vehicle-inspections/inspection-123"),
+        ("POST", "/api/v1/drivers/vehicle-inspections/inspection-123/photos"),
+        ("POST", "/api/v1/drivers/vehicle-inspections/inspection-123/submit"),
+        ("GET", "/api/v1/drivers/vehicle-inspections/inspection-123/photos/photo-123/signed-url"),
+        ("GET", "/api/v1/drivers/vehicle-inspections/inspection-123/photos/photo-123/content"),
+    ],
+)
+def test_pending_driver_inspection_allowlist(method, path):
+    assert _is_pending_vehicle_inspection_route(method, path) is True
+
+
+@pytest.mark.parametrize(
+    ("method", "path"),
+    [
+        ("GET", "/api/v1/drivers/vehicle-inspections/start"),
+        ("POST", "/api/v1/drivers/vehicle-inspections/current"),
+        ("GET", "/api/v1/drivers/vehicle-inspections/inspection-123/submit"),
+        ("POST", "/api/v1/drivers/vehicle-inspections/inspection-123"),
+        ("DELETE", "/api/v1/drivers/vehicle-inspections/inspection-123/photos"),
+        ("GET", "/api/v1/drivers/vehicle-inspections/inspection-123/photos/photo-123/delete"),
+        ("POST", "/api/v1/drivers/vehicle-inspections/admin/driver/driver-123"),
+        ("POST", "/api/v1/drivers/availability"),
+        ("POST", "/api/v1/dispatch/driver/location"),
+    ],
+)
+def test_pending_driver_inspection_allowlist_rejects_other_operations(method, path):
+    assert _is_pending_vehicle_inspection_route(method, path) is False
+
+
+@pytest.mark.asyncio
+async def test_pending_driver_can_complete_assigned_vehicle_inspection_without_operational_access(
+    db_session, client
+):
+    suffix = uuid.uuid4().hex[:8]
+    category = (await db_session.execute(select(VehicleCategory))).scalars().first()
+
+    pending_user = User(
+        phone_number=f"+9198{suffix}01",
+        full_name="Pending Inspection Driver",
+        role="driver",
+        is_active=True,
+        is_verified=True,
+    )
+    other_user = User(
+        phone_number=f"+9198{suffix}02",
+        full_name="Other Driver",
+        role="driver",
+        is_active=True,
+        is_verified=True,
+    )
+    db_session.add_all([pending_user, other_user])
+    await db_session.flush()
+
+    pending_profile = DriverProfile(
+        user_id=pending_user.id,
+        license_number=f"DL-PENDING-{suffix}",
+        approval_status="PENDING",
+    )
+    other_profile = DriverProfile(
+        user_id=other_user.id,
+        license_number=f"DL-OTHER-{suffix}",
+        approval_status="APPROVED",
+    )
+    db_session.add_all([pending_profile, other_profile])
+    await db_session.flush()
+
+    assigned_vehicle = Vehicle(
+        category_id=category.id,
+        license_plate=f"PN-{suffix[:6].upper()}",
+        make="Mahindra",
+        model="Treo",
+        year=2025,
+        is_active=True,
+    )
+    other_vehicle = Vehicle(
+        category_id=category.id,
+        license_plate=f"OT-{suffix[:6].upper()}",
+        make="Piaggio",
+        model="Ape",
+        year=2025,
+        is_active=True,
+    )
+    db_session.add_all([assigned_vehicle, other_vehicle])
+    await db_session.flush()
+
+    db_session.add_all(
+        [
+            DriverVehicleAssignment(
+                driver_id=pending_profile.id,
+                vehicle_id=assigned_vehicle.id,
+                is_active=True,
+            ),
+            DriverVehicleAssignment(
+                driver_id=other_profile.id,
+                vehicle_id=other_vehicle.id,
+                is_active=True,
+            ),
+        ]
+    )
+    await db_session.commit()
+
+    async def override_get_db():
+        yield db_session
+
+    app.dependency_overrides[get_current_user] = lambda: pending_user
+    app.dependency_overrides[get_db] = override_get_db
+    try:
+        started = await client.post(
+            "/api/v1/drivers/vehicle-inspections/start",
+            json={"vehicle_id": assigned_vehicle.id},
+        )
+        assert started.status_code == 200, started.text
+        started_body = started.json()
+        inspection_id = started_body["inspection_id"]
+        assert inspection_id
+        assert started_body["vehicle_id"] == assigned_vehicle.id
+        assert started_body["inspection_status"] == "DRAFT"
+
+        current = await client.get("/api/v1/drivers/vehicle-inspections/current")
+        assert current.status_code == 200, current.text
+        assert current.json()["inspection_id"] == inspection_id
+
+        foreign_vehicle = await client.post(
+            "/api/v1/drivers/vehicle-inspections/start",
+            json={"vehicle_id": other_vehicle.id},
+        )
+        assert foreign_vehicle.status_code == 403, foreign_vehicle.text
+        assert foreign_vehicle.headers.get("x-error-code") == "VEHICLE_NOT_ASSIGNED"
+
+        for photo_category in ["ODOMETER", "FRONT", "REAR", "LEFT_SIDE", "RIGHT_SIDE"]:
+            image_bytes = generate_compliance_placeholder_png(
+                doc_type=photo_category,
+                status="VERIFIED",
+            )
+            uploaded = await client.post(
+                f"/api/v1/drivers/vehicle-inspections/{inspection_id}/photos",
+                data={"category": photo_category},
+                files={
+                    "file": (
+                        f"{photo_category.lower()}.png",
+                        image_bytes,
+                        "image/png",
+                    )
+                },
+            )
+            assert uploaded.status_code == 200, uploaded.text
+            assert uploaded.json()["category"] == photo_category
+
+        submitted = await client.post(
+            f"/api/v1/drivers/vehicle-inspections/{inspection_id}/submit",
+            json={
+                "odometer_reading": 125.0,
+                "checklist_results": {
+                    key: "PASS" for key in STANDARD_CHECKLIST_ITEMS
+                },
+                "driver_remarks": "All required roadworthiness checks passed.",
+            },
+        )
+        assert submitted.status_code == 200, submitted.text
+        submitted_body = submitted.json()
+        assert submitted_body["status"] == "APPROVED"
+        assert submitted_body["verification_status"] == "AUTO_APPROVED"
+
+        # Completing inspection does not auto-approve KYC or grant operational access.
+        await db_session.refresh(pending_profile)
+        assert pending_profile.approval_status == "PENDING"
+
+        go_online = await client.post(
+            "/api/v1/drivers/availability",
+            json={"is_online": True},
+        )
+        assert go_online.status_code == 403, go_online.text
+
+        dispatch_location = await client.post(
+            "/api/v1/dispatch/driver/location",
+            json={
+                "latitude": 25.6120,
+                "longitude": 85.1580,
+                "heading": 0.0,
+                "speed_mps": 0.0,
+                "accuracy_m": 5.0,
+                "is_mock_location": False,
+                "location_source": "GPS",
+            },
+        )
+        assert dispatch_location.status_code == 403, dispatch_location.text
+    finally:
+        app.dependency_overrides.clear()
+
+
+@pytest.mark.asyncio
+async def test_inspection_service_rejects_foreign_and_inactive_vehicle_assignments(db_session):
+    suffix = uuid.uuid4().hex[:8]
+    category = (await db_session.execute(select(VehicleCategory))).scalars().first()
+
+    user = User(
+        phone_number=f"+9197{suffix}01",
+        full_name="Inspection Ownership Driver",
+        role="driver",
+        is_active=True,
+    )
+    other_user = User(
+        phone_number=f"+9197{suffix}02",
+        full_name="Vehicle Owner Driver",
+        role="driver",
+        is_active=True,
+    )
+    db_session.add_all([user, other_user])
+    await db_session.flush()
+
+    driver = DriverProfile(
+        user_id=user.id,
+        license_number=f"DL-OWN-{suffix}",
+        approval_status="PENDING",
+    )
+    other_driver = DriverProfile(
+        user_id=other_user.id,
+        license_number=f"DL-OWN-OTHER-{suffix}",
+        approval_status="APPROVED",
+    )
+    db_session.add_all([driver, other_driver])
+    await db_session.flush()
+
+    active_vehicle = Vehicle(
+        category_id=category.id,
+        license_plate=f"AC-{suffix[:6].upper()}",
+        make="Mahindra",
+        model="Treo",
+        year=2025,
+        is_active=True,
+    )
+    foreign_vehicle = Vehicle(
+        category_id=category.id,
+        license_plate=f"FR-{suffix[:6].upper()}",
+        make="Piaggio",
+        model="Ape",
+        year=2025,
+        is_active=True,
+    )
+    inactive_assignment_vehicle = Vehicle(
+        category_id=category.id,
+        license_plate=f"IN-{suffix[:6].upper()}",
+        make="Mahindra",
+        model="Treo",
+        year=2024,
+        is_active=True,
+    )
+    db_session.add_all([active_vehicle, foreign_vehicle, inactive_assignment_vehicle])
+    await db_session.flush()
+
+    db_session.add_all(
+        [
+            DriverVehicleAssignment(driver_id=driver.id, vehicle_id=active_vehicle.id, is_active=True),
+            DriverVehicleAssignment(driver_id=other_driver.id, vehicle_id=foreign_vehicle.id, is_active=True),
+            DriverVehicleAssignment(
+                driver_id=driver.id,
+                vehicle_id=inactive_assignment_vehicle.id,
+                is_active=False,
+            ),
+        ]
+    )
+    await db_session.commit()
+
+    service = DriverInspectionService(db_session)
+    own_draft = await service.get_or_create_draft_inspection(user.id)
+    assert own_draft["vehicle_id"] == active_vehicle.id
+
+    with pytest.raises(HTTPException) as foreign_error:
+        await service.get_or_create_draft_inspection(user.id, foreign_vehicle.id)
+    assert foreign_error.value.status_code == 403
+    assert foreign_error.value.headers.get("X-Error-Code") == "VEHICLE_NOT_ASSIGNED"
+
+    with pytest.raises(HTTPException) as inactive_error:
+        await service.get_or_create_draft_inspection(user.id, inactive_assignment_vehicle.id)
+    assert inactive_error.value.status_code == 403
+    assert inactive_error.value.headers.get("X-Error-Code") == "VEHICLE_NOT_ASSIGNED"

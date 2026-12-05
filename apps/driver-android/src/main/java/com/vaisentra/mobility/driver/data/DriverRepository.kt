@@ -2033,13 +2033,23 @@ object DriverRepository {
             val targetVehicleId = vehicleId?.ifBlank { null } ?: _assignedVehicle.value?.vehicleId?.ifBlank { null }
             val res = DriverNetworkClient.apiService.startVehicleInspection(StartInspectionRequest(vehicleId = targetVehicleId))
             val body = res.body()
-            if (res.isSuccessful && body != null) {
+            if (res.isSuccessful && body != null && body.activeInspectionId.isNotBlank()) {
                 Result.success(body)
+            } else if (res.isSuccessful && body != null) {
+                Log.e(TAG, "startOrGetDraftInspection returned HTTP ${res.code()} without an inspection ID")
+                Result.failure(IllegalStateException("The server did not return an inspection session ID. Refresh the assigned vehicle and try again."))
             } else {
-                val err = res.errorBody()?.string() ?: "HTTP ${res.code()}"
+                val err = parseApiErrorMessage(
+                    res.errorBody()?.string(),
+                    "Unable to start vehicle inspection (HTTP ${res.code()})."
+                )
+                Log.w(TAG, "startOrGetDraftInspection failed: HTTP ${res.code()}: $err")
                 Result.failure(IllegalStateException(err))
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
+            Log.e(TAG, "startOrGetDraftInspection request failed: ${e.message}", e)
             Result.failure(e)
         }
     }
@@ -2080,10 +2090,17 @@ object DriverRepository {
             if (res.isSuccessful && body != null) {
                 Result.success(body)
             } else {
-                val err = res.errorBody()?.string() ?: "HTTP ${res.code()}"
+                val err = parseApiErrorMessage(
+                    res.errorBody()?.string(),
+                    "Inspection photo upload failed (HTTP ${res.code()})."
+                )
+                Log.w(TAG, "uploadInspectionPhoto failed: HTTP ${res.code()}: $err")
                 Result.failure(IllegalStateException(err))
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
+            Log.e(TAG, "uploadInspectionPhoto request failed: ${e.message}", e)
             Result.failure(e)
         }
     }
@@ -2107,10 +2124,17 @@ object DriverRepository {
             if (res.isSuccessful && body != null) {
                 Result.success(body)
             } else {
-                val err = res.errorBody()?.string() ?: "HTTP ${res.code()}"
+                val err = parseApiErrorMessage(
+                    res.errorBody()?.string(),
+                    "Vehicle inspection submission failed (HTTP ${res.code()})."
+                )
+                Log.w(TAG, "submitFullVehicleInspection failed: HTTP ${res.code()}: $err")
                 Result.failure(IllegalStateException(err))
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
+            Log.e(TAG, "submitFullVehicleInspection request failed: ${e.message}", e)
             Result.failure(e)
         }
     }
