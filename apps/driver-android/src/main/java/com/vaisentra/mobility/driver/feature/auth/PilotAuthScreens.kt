@@ -149,6 +149,15 @@ fun PilotSignupScreen(onNavigate: (String) -> Unit) {
     var categoryLoadError by remember { mutableStateOf<String?>(null) }
 
     val categories by DriverRepository.vehicleCategories.collectAsState()
+    val normalizedPhone = normalizeIndianPhone(phone)
+    val selectedCategoryAvailable = categories.any { it.id == selectedCategoryId && it.isActive != false }
+    val canSubmitRegistration = fullName.isNotBlank() &&
+        normalizedPhone != null &&
+        password.length >= 12 &&
+        licenseNumber.trim().length >= 6 &&
+        selectedCategoryAvailable &&
+        !isSubmitting &&
+        !isLoadingCategories
 
     fun loadCategories() {
         isLoadingCategories = true
@@ -418,7 +427,7 @@ fun PilotSignupScreen(onNavigate: (String) -> Unit) {
                     }
                 }
             },
-            enabled = !isSubmitting && !selectedCategoryId.isNullOrBlank(),
+            enabled = canSubmitRegistration,
             modifier = Modifier
                 .fillMaxWidth()
                 .height(54.dp),
