@@ -40,6 +40,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -51,6 +52,7 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -86,6 +88,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import com.vaisentra.mobility.driver.R
 import com.vaisentra.mobility.driver.components.DriverDialogController
 import com.vaisentra.mobility.driver.data.ActiveRideDto
@@ -527,6 +531,7 @@ fun VasantraMapSection(
 ) {
     val liveLoc = location ?: DriverRepository.driverLocation.collectAsState().value
     var showNativeMap by remember { mutableStateOf(true) }
+    var isMapExpanded by remember { mutableStateOf(false) }
 
     Card(
         modifier = modifier,
@@ -535,7 +540,7 @@ fun VasantraMapSection(
         elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)
     ) {
         Box(modifier = Modifier.fillMaxSize()) {
-            if (showNativeMap) {
+            if (showNativeMap && !isMapExpanded) {
                 // Live Interactive Mapbox Map with Real Device Coordinates
                 Box(
                     modifier = Modifier
@@ -551,7 +556,7 @@ fun VasantraMapSection(
                         onMapUnavailable = { showNativeMap = false }
                     )
                 }
-            } else {
+            } else if (!showNativeMap) {
                 // Vasantra Stylized Live Radar Map isolated to its own composable to prevent full-screen recomposition
                 VasantraRadarCanvas(location = liveLoc)
             }
@@ -582,6 +587,26 @@ fun VasantraMapSection(
                             fontWeight = FontWeight.Bold,
                             color = Color(0xFF1D61E7)
                         )
+                    }
+                }
+
+                if (showNativeMap) {
+                    Surface(
+                        shape = CircleShape,
+                        color = Color.White.copy(alpha = 0.96f),
+                        shadowElevation = 3.dp,
+                        modifier = Modifier
+                            .size(36.dp)
+                            .clickable { isMapExpanded = true }
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Text(
+                                text = "⛶",
+                                fontSize = 22.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = Color(0xFF1D61E7)
+                            )
+                        }
                     }
                 }
 
@@ -661,6 +686,83 @@ fun VasantraMapSection(
                         drawLine(color = Color(0xFF0F172A), start = Offset(size.width / 2f, size.height - 4.dp.toPx()), end = Offset(size.width / 2f, size.height), strokeWidth = 2.dp.toPx())
                         drawLine(color = Color(0xFF0F172A), start = Offset(0f, size.height / 2f), end = Offset(4.dp.toPx(), size.height / 2f), strokeWidth = 2.dp.toPx())
                         drawLine(color = Color(0xFF0F172A), start = Offset(size.width - 4.dp.toPx(), size.height / 2f), end = Offset(size.width, size.height / 2f), strokeWidth = 2.dp.toPx())
+                    }
+                }
+            }
+        }
+    }
+
+    if (isMapExpanded && showNativeMap) {
+        Dialog(
+            onDismissRequest = { isMapExpanded = false },
+            properties = DialogProperties(
+                usePlatformDefaultWidth = false,
+                decorFitsSystemWindows = false
+            )
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color(0xFF07111F))
+            ) {
+                DriverMapboxLiveView(
+                    modifier = Modifier.fillMaxSize(),
+                    driverLat = liveLoc.latitude,
+                    driverLng = liveLoc.longitude,
+                    headingDegrees = liveLoc.heading,
+                    onRecenterClicked = onRecenterClick,
+                    onMapUnavailable = {
+                        isMapExpanded = false
+                        showNativeMap = false
+                    }
+                )
+
+                Surface(
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .windowInsetsPadding(WindowInsets.statusBars)
+                        .padding(16.dp)
+                        .size(48.dp)
+                        .clickable { isMapExpanded = false },
+                    shape = CircleShape,
+                    color = Color(0xF21E293B),
+                    shadowElevation = 8.dp
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Text(
+                            text = "×",
+                            color = Color.White,
+                            fontSize = 30.sp,
+                            fontWeight = FontWeight.Medium
+                        )
+                    }
+                }
+
+                Surface(
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .windowInsetsPadding(WindowInsets.statusBars)
+                        .padding(16.dp),
+                    shape = RoundedCornerShape(20.dp),
+                    color = Color(0xE61E293B)
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(7.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(8.dp)
+                                .clip(CircleShape)
+                                .background(if (isOnline) Color(0xFF10B981) else Color(0xFF94A3B8))
+                        )
+                        Text(
+                            text = if (isOnline) stringResource(id = R.string.you_are_online) else stringResource(id = R.string.status_offline),
+                            color = Color.White,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold
+                        )
                     }
                 }
             }
