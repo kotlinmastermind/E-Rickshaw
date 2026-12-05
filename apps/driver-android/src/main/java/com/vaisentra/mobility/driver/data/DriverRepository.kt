@@ -1214,12 +1214,13 @@ object DriverRepository {
             val res = DriverNetworkClient.apiService.getProfile()
             val body = res.body()
             if (res.isSuccessful && body != null) {
-                _profile.value = body
-                if (!body.avatarUrl.isNullOrBlank()) {
-                    _profilePhotoUri.value = body.avatarUrl
-                    DriverNetworkClient.saveProfilePhotoUri(body.avatarUrl)
+                val safeBody = body.normalizedForUi()
+                _profile.value = safeBody
+                if (!safeBody.avatarUrl.isNullOrBlank()) {
+                    _profilePhotoUri.value = safeBody.avatarUrl
+                    DriverNetworkClient.saveProfilePhotoUri(safeBody.avatarUrl)
                 }
-                Result.success(body)
+                Result.success(safeBody)
             } else {
                 Result.failure(IllegalStateException("getProfile failed: HTTP ${res.code()}"))
             }
