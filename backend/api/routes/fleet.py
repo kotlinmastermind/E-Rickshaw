@@ -245,7 +245,7 @@ async def update_vehicle(
     ))
     await db.commit()
     await db.refresh(vehicle)
-    return _vehicle_to_dict(vehicle, await _get_active_driver_for_vehicle(db, vehicle_id))
+    return _vehicle_to_dict(vehicle, await _get_latest_driver_assignment_for_vehicle(db, vehicle_id))
 
 @router.delete("/vehicles/{vehicle_id}", status_code=204)
 async def deactivate_vehicle(
