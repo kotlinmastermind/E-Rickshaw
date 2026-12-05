@@ -43,6 +43,7 @@ from backend.application.services.live_location_service import LiveLocationServi
 from backend.application.services.ride_service import RideService
 from backend.application.services.smart_dispatch_service import SmartDispatchService
 from backend.api.routes.ws import ws_manager
+from backend.api.routes.admin import get_live_mobility_feed
 
 
 async def _create_session_headers(db_session, user: User) -> dict[str, str]:
@@ -132,6 +133,15 @@ async def test_pending_driver_can_register_vehicle_without_becoming_operational(
         )
         assert inspection_res.status_code == 403
         assert "not operational" in inspection_res.json()["detail"].lower()
+
+    # Admin live-feed must expose registration data while keeping the vehicle
+    # inactive and the assignment non-operational until explicit fleet activation.
+    feed = await get_live_mobility_feed(limit=200, admin=driver_user, db=db_session)
+    pending_pilot = next(item for item in feed["drivers"] if item["id"] == driver_profile.id)
+    assert pending_pilot["plate"] == f"BR01PN{uid[:4].upper()}"
+    assert pending_pilot["category"] == category.name
+    assert pending_pilot["vehicle_assignment_status"] == "PENDING_ACTIVATION"
+    assert pending_pilot["vehicle_is_active"] is False
 
 @pytest.mark.asyncio
 async def test_e2e_fleet_activation_ride_receipt_cash_and_noshow_broadcast(db_session, monkeypatch):

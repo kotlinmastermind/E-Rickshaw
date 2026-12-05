@@ -78,20 +78,22 @@ def _vehicle_to_dict(v: Vehicle, active_driver=None, days_to_expiry=None) -> dic
         "fitness_expiry_date": v.fitness_expiry_date.isoformat() if v.fitness_expiry_date else None,
         "created_at": v.created_at.isoformat(),
         "updated_at": v.updated_at.isoformat(),
-        "active_driver": active_driver,
+        "active_driver": active_driver if active_driver and active_driver.get("is_active") else None,
+        "assigned_driver_id": active_driver.get("driver_id") if active_driver else None,
+        "registered_driver": active_driver,
+        "assignment_is_active": bool(active_driver.get("is_active")) if active_driver else False,
         "days_to_fitness_expiry": days_to_expiry,
         "doc_status": _doc_status(v),
     }
 
-async def _get_active_driver_for_vehicle(db: AsyncSession, vehicle_id: str):
+async def _get_latest_driver_assignment_for_vehicle(db: AsyncSession, vehicle_id: str):
     stmt = (
         select(DriverVehicleAssignment, DriverProfile, User)
         .join(DriverProfile, DriverVehicleAssignment.driver_id == DriverProfile.id)
         .join(User, DriverProfile.user_id == User.id)
-        .where(
-            DriverVehicleAssignment.vehicle_id == vehicle_id,
-            DriverVehicleAssignment.is_active == True,
-        )
+        .where(DriverVehicleAssignment.vehicle_id == vehicle_id)
+        .order_by(desc(DriverVehicleAssignment.assigned_at))
+        .limit(1)
     )
     res = await db.execute(stmt)
     row = res.first()
@@ -102,7 +104,8 @@ async def _get_active_driver_for_vehicle(db: AsyncSession, vehicle_id: str):
         "driver_id": driver.id,
         "driver_name": user.full_name,
         "phone": user.phone_number,
-        "assigned_at": assignment.assigned_at.isoformat(),
+        "assigned_at": assignment.assigned_at.isoformat() if assignment.assigned_at else None,
+        "is_active": bool(assignment.is_active),
     }
 
 # ─── Endpoints ────────────────────────────────────────────────────────────────
@@ -167,7 +170,7 @@ async def list_vehicles(
     now = datetime.now(timezone.utc)
     result = []
     for v in vehicles:
-        active_driver = await _get_active_driver_for_vehicle(db, v.id)
+        active_driver = await _get_latest_driver_assignment_for_vehicle(db, v.id)
         days_to_expiry = (v.fitness_expiry_date - now).days if v.fitness_expiry_date else None
         result.append(_vehicle_to_dict(v, active_driver, days_to_expiry))
     return {"total": total, "page": page, "page_size": page_size, "items": result}
@@ -242,7 +245,7 @@ async def update_vehicle(
     ))
     await db.commit()
     await db.refresh(vehicle)
-    return _vehicle_to_dict(vehicle, await _get_active_driver_for_vehicle(db, vehicle_id))
+    return _vehicle_to_dict(vehicle, await _get_latest_driver_assignment_for_vehicle(db, vehicle_id))
 
 @router.delete("/vehicles/{vehicle_id}", status_code=204)
 async def deactivate_vehicle(
