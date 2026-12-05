@@ -1,5 +1,13 @@
 package com.vaisentra.mobility.driver.components
 
+import android.content.Context
+import android.hardware.Sensor
+import android.hardware.SensorEvent
+import android.hardware.SensorEventListener
+import android.hardware.SensorManager
+import android.view.Surface
+import android.view.WindowManager
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -86,14 +94,70 @@ internal fun shouldUpdateFollowCamera(
     newHeading: Double,
     wasNavigating: Boolean?,
     isNavigating: Boolean,
-    targetChanged: Boolean
+    targetChanged: Boolean,
+    headingThresholdDegrees: Double = 12.0
 ): Boolean {
     if (!isFollowMode) return false
     if (!lastLat.isFinite() || !lastLng.isFinite()) return true
     if (wasNavigating != isNavigating || targetChanged) return true
     if (haversineMeters(lastLat, lastLng, newLat, newLng) >= 15.0) return true
-    if (headingDeltaDegrees(lastHeading, newHeading) >= 12.0) return true
+    if (headingDeltaDegrees(lastHeading, newHeading) >= headingThresholdDegrees) return true
     return false
+}
+
+@Composable
+private fun rememberDeviceHeadingDegrees(): Double? {
+    val context = LocalContext.current
+    val sensorManager = remember(context) {
+        context.getSystemService(Context.SENSOR_SERVICE) as? SensorManager
+    }
+    val rotationVectorSensor = remember(sensorManager) {
+        sensorManager?.getDefaultSensor(Sensor.TYPE_ROTATION_VECTOR)
+    }
+    var headingDegrees by remember { mutableStateOf<Double?>(null) }
+
+    DisposableEffect(sensorManager, rotationVectorSensor, context) {
+        if (sensorManager == null || rotationVectorSensor == null) {
+            onDispose { }
+        } else {
+            val windowManager = context.getSystemService(Context.WINDOW_SERVICE) as? WindowManager
+            val listener = object : SensorEventListener {
+                private val rotationMatrix = FloatArray(9)
+                private val displayRotationMatrix = FloatArray(9)
+                private val orientation = FloatArray(3)
+                private var previousHeading: Double? = null
+
+                override fun onSensorChanged(event: SensorEvent) {
+                    if (event.sensor.type != Sensor.TYPE_ROTATION_VECTOR) return
+                    SensorManager.getRotationMatrixFromVector(rotationMatrix, event.values)
+                    val (axisX, axisY) = when (windowManager?.defaultDisplay?.rotation ?: Surface.ROTATION_0) {
+                        Surface.ROTATION_90 -> SensorManager.AXIS_Y to SensorManager.AXIS_MINUS_X
+                        Surface.ROTATION_180 -> SensorManager.AXIS_MINUS_X to SensorManager.AXIS_MINUS_Y
+                        Surface.ROTATION_270 -> SensorManager.AXIS_MINUS_Y to SensorManager.AXIS_X
+                        else -> SensorManager.AXIS_X to SensorManager.AXIS_Y
+                    }
+                    if (!SensorManager.remapCoordinateSystem(rotationMatrix, axisX, axisY, displayRotationMatrix)) return
+                    SensorManager.getOrientation(displayRotationMatrix, orientation)
+
+                    val rawHeading = ((Math.toDegrees(orientation[0].toDouble()) % 360.0) + 360.0) % 360.0
+                    val previous = previousHeading
+                    val filteredHeading = if (previous == null) rawHeading else {
+                        val delta = ((rawHeading - previous + 540.0) % 360.0) - 180.0
+                        (previous + delta * 0.22 + 360.0) % 360.0
+                    }
+                    if (previous == null || headingDeltaDegrees(previous, filteredHeading) >= 1.0) {
+                        previousHeading = filteredHeading
+                        headingDegrees = filteredHeading
+                    }
+                }
+
+                override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) = Unit
+            }
+            sensorManager.registerListener(listener, rotationVectorSensor, SensorManager.SENSOR_DELAY_UI)
+            onDispose { sensorManager.unregisterListener(listener, rotationVectorSensor) }
+        }
+    }
+    return headingDegrees
 }
 
 /**
@@ -138,6 +202,9 @@ fun DriverMapboxLiveView(
     val hasDriverFix = NativeLocationEvaluator.isValidCoordinate(driverLat, driverLng)
     val hasTargetFix = targetLat != null && targetLng != null &&
         NativeLocationEvaluator.isValidCoordinate(targetLat, targetLng)
+    // GPS bearing changes with vehicle movement; the rotation-vector sensor also detects a stationary phone being turned.
+    val deviceHeadingDegrees = rememberDeviceHeadingDegrees()
+    val cameraHeadingDegrees = deviceHeadingDegrees ?: headingDegrees
 
     LaunchedEffect(retryCounter, selectedStyleUri) {
         tokenVerified = false
@@ -275,12 +342,12 @@ fun DriverMapboxLiveView(
             center(driverPoint ?: targetPoint ?: indiaOverviewPoint)
             zoom(if (driverPoint != null || targetPoint != null) 15.0 else 4.2)
             pitch(if (isNavigating && driverPoint != null) 45.0 else if (driverPoint != null) 30.0 else 0.0)
-            bearing(if (driverPoint != null) headingDegrees else 0.0)
+            bearing(if (driverPoint != null) cameraHeadingDegrees else 0.0)
         }
     }
 
     // Dynamic camera adjustment with follow-mode & 15m/12deg hysteresis to avoid GPU churn & fighting user pan
-    LaunchedEffect(driverLat, driverLng, targetLat, targetLng, isNavigating, headingDegrees, hasDriverFix, hasTargetFix, isFollowMode) {
+    LaunchedEffect(driverLat, driverLng, targetLat, targetLng, isNavigating, cameraHeadingDegrees, hasDriverFix, hasTargetFix, isFollowMode) {
         val currentTargetCoords = if (hasTargetFix) Pair(targetLat!!, targetLng!!) else null
         val targetChanged = currentTargetCoords != lastTargetCoords
         val camLat = driverPoint?.latitude() ?: targetPoint?.latitude() ?: Double.NaN
@@ -294,10 +361,11 @@ fun DriverMapboxLiveView(
                 lastHeading = lastCameraHeading,
                 newLat = camLat,
                 newLng = camLng,
-                newHeading = headingDegrees,
+                newHeading = cameraHeadingDegrees,
                 wasNavigating = lastCameraWasNavigating,
                 isNavigating = isNavigating,
-                targetChanged = targetChanged
+                targetChanged = targetChanged,
+                headingThresholdDegrees = if (deviceHeadingDegrees != null) 3.0 else 12.0
             )
         ) {
             return@LaunchedEffect
@@ -305,18 +373,18 @@ fun DriverMapboxLiveView(
 
         lastCameraLat = camLat
         lastCameraLng = camLng
-        lastCameraHeading = headingDegrees
+        lastCameraHeading = cameraHeadingDegrees
         lastCameraWasNavigating = isNavigating
         lastTargetCoords = currentTargetCoords
 
-        val anim = MapAnimationOptions.mapAnimationOptions { duration(650L) }
+        val anim = MapAnimationOptions.mapAnimationOptions { duration(if (deviceHeadingDegrees != null) 180L else 650L) }
         if (isNavigating && driverPoint != null && targetPoint != null) {
             mapViewportState.easeTo(
                 CameraOptions.Builder()
                     .center(driverPoint)
                     .zoom(15.2)
                     .pitch(45.0)
-                    .bearing(headingDegrees)
+                    .bearing(cameraHeadingDegrees)
                     .build(),
                 anim
             )
@@ -326,7 +394,7 @@ fun DriverMapboxLiveView(
                     .center(driverPoint)
                     .zoom(15.2)
                     .pitch(35.0)
-                    .bearing(headingDegrees)
+                    .bearing(cameraHeadingDegrees)
                     .build(),
                 anim
             )
@@ -474,7 +542,7 @@ fun DriverMapboxLiveView(
                                     .center(pt)
                                     .zoom(15.5)
                                     .pitch(40.0)
-                                    .bearing(headingDegrees)
+                                    .bearing(cameraHeadingDegrees)
                                     .build(),
                                 MapAnimationOptions.mapAnimationOptions { duration(500L) }
                             )
