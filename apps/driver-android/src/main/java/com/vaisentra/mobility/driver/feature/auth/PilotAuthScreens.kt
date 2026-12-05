@@ -726,11 +726,7 @@ fun PilotProfileScreen(onNavigate: (String) -> Unit) {
         uri?.let {
             scope.launch {
                 try {
-                    val bitmap = withContext(Dispatchers.IO) {
-                        context.contentResolver.openInputStream(it)?.use { stream ->
-                            BitmapFactory.decodeStream(stream)
-                        }
-                    }
+                    val bitmap = DriverRepository.decodeSelectedProfilePhoto(context, it)
                     if (bitmap != null) {
                         profileBitmap = bitmap
                         val res = DriverRepository.uploadProfilePhotoBitmap(context, bitmap)

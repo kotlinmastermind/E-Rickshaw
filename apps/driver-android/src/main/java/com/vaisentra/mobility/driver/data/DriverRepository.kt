@@ -88,6 +88,8 @@ internal fun rupeesToPaise(amountRupees: Double): Long? {
 object DriverRepository {
 
     private const val TAG = "DriverRepository"
+    private const val MAX_AVATAR_DIMENSION_PX = 512
+    private const val MAX_SELECTED_PROFILE_PHOTO_DIMENSION_PX = 640
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     fun parseApiErrorMessage(raw: String?, defaultMessage: String = "An error occurred"): String {
@@ -397,39 +399,111 @@ object DriverRepository {
         }
     }
 
+    /**
+     * Chooses a power-of-two decode scale so user-supplied profile images stay small
+     * enough for the 48-96dp avatar surfaces instead of allocating their full camera resolution.
+     */
+    internal fun calculateAvatarInSampleSize(
+        sourceWidth: Int,
+        sourceHeight: Int,
+        maxDimension: Int = MAX_AVATAR_DIMENSION_PX
+    ): Int {
+        if (sourceWidth <= 0 || sourceHeight <= 0 || maxDimension <= 0) return 1
+        var sampleSize = 1
+        while (maxOf(sourceWidth / sampleSize, sourceHeight / sampleSize) > maxDimension) {
+            sampleSize *= 2
+        }
+        return sampleSize
+    }
+
+    private fun decodeSampledBitmap(bytes: ByteArray, maxDimension: Int): Bitmap? {
+        if (bytes.isEmpty()) return null
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+
+        val options = BitmapFactory.Options().apply {
+            inSampleSize = calculateAvatarInSampleSize(bounds.outWidth, bounds.outHeight, maxDimension)
+            inPreferredConfig = Bitmap.Config.ARGB_8888
+        }
+        return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)
+    }
+
+    private fun decodeSampledBitmap(
+        openInputStream: () -> java.io.InputStream?,
+        maxDimension: Int
+    ): Bitmap? {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        openInputStream()?.use { BitmapFactory.decodeStream(it, null, bounds) }
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+
+        val options = BitmapFactory.Options().apply {
+            inSampleSize = calculateAvatarInSampleSize(bounds.outWidth, bounds.outHeight, maxDimension)
+            inPreferredConfig = Bitmap.Config.ARGB_8888
+        }
+        return openInputStream()?.use { BitmapFactory.decodeStream(it, null, options) }
+    }
+
+    private fun openHttpAvatarStream(source: String): java.io.InputStream {
+        val connection = URL(source).openConnection() as HttpURLConnection
+        connection.connectTimeout = 8000
+        connection.readTimeout = 8000
+        connection.doInput = true
+        return try {
+            connection.connect()
+            val input = connection.inputStream
+            object : java.io.FilterInputStream(input) {
+                override fun close() {
+                    try {
+                        super.close()
+                    } finally {
+                        connection.disconnect()
+                    }
+                }
+            }
+        } catch (error: Exception) {
+            connection.disconnect()
+            throw error
+        }
+    }
+
     suspend fun loadAvatarBitmap(context: Context, source: String?): Bitmap? = withContext(Dispatchers.IO) {
         if (source.isNullOrBlank()) return@withContext null
         try {
             when {
                 source.startsWith("data:image") -> {
-                    val base64Part = source.substringAfter("base64,")
-                    val decodedBytes = Base64.decode(base64Part, Base64.DEFAULT)
-                    BitmapFactory.decodeByteArray(decodedBytes, 0, decodedBytes.size)
+                    val base64Part = source.substringAfter("base64,", missingDelimiterValue = "")
+                    if (base64Part.isBlank()) null
+                    else decodeSampledBitmap(
+                        Base64.decode(base64Part, Base64.DEFAULT),
+                        MAX_AVATAR_DIMENSION_PX
+                    )
                 }
                 source.startsWith("http://") || source.startsWith("https://") -> {
-                    val url = java.net.URL(source)
-                    val connection = url.openConnection() as java.net.HttpURLConnection
-                    connection.connectTimeout = 8000
-                    connection.readTimeout = 8000
-                    connection.doInput = true
-                    connection.connect()
-                    connection.inputStream.use { input ->
-                        BitmapFactory.decodeStream(input)
-                    }
+                    decodeSampledBitmap(
+                        openInputStream = { openHttpAvatarStream(source) },
+                        maxDimension = MAX_AVATAR_DIMENSION_PX
+                    )
                 }
                 source.startsWith("content://") || source.startsWith("file://") -> {
-                    context.contentResolver.openInputStream(Uri.parse(source))?.use { input ->
-                        BitmapFactory.decodeStream(input)
-                    }
+                    val uri = Uri.parse(source)
+                    decodeSampledBitmap(
+                        openInputStream = { context.contentResolver.openInputStream(uri) },
+                        maxDimension = MAX_AVATAR_DIMENSION_PX
+                    )
                 }
                 else -> {
                     try {
-                        val decodedBytes = Base64.decode(source, Base64.DEFAULT)
-                        BitmapFactory.decodeByteArray(decodedBytes, 0, decodedBytes.size)
-                    } catch (_: Exception) {
-                        context.contentResolver.openInputStream(Uri.parse(source))?.use { input ->
-                            BitmapFactory.decodeStream(input)
-                        }
+                        decodeSampledBitmap(
+                            Base64.decode(source, Base64.DEFAULT),
+                            MAX_AVATAR_DIMENSION_PX
+                        )
+                    } catch (_: IllegalArgumentException) {
+                        val uri = Uri.parse(source)
+                        decodeSampledBitmap(
+                            openInputStream = { context.contentResolver.openInputStream(uri) },
+                            maxDimension = MAX_AVATAR_DIMENSION_PX
+                        )
                     }
                 }
             }
@@ -437,6 +511,17 @@ object DriverRepository {
             Log.w(TAG, "Failed to decode avatar bitmap: ${e.message}")
             null
         }
+    }
+
+    /**
+     * Decodes gallery selections before upload without first allocating a full-resolution
+     * camera bitmap. The upload path subsequently scales the decoded bitmap to 320px.
+     */
+    suspend fun decodeSelectedProfilePhoto(context: Context, uri: Uri): Bitmap? = withContext(Dispatchers.IO) {
+        decodeSampledBitmap(
+            openInputStream = { context.contentResolver.openInputStream(uri) },
+            maxDimension = MAX_SELECTED_PROFILE_PHOTO_DIMENSION_PX
+        )
     }
 
     suspend fun uploadProfilePhotoBitmap(context: Context, bitmap: Bitmap): Result<Boolean> {
