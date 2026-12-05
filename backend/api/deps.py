@@ -128,7 +128,12 @@ async def get_current_driver(
         )
 
     path = getattr(request.url, "path", "") if request else ""
-    allow_pending = any(p in path for p in ["/documents", "/onboarding", "/preferences", "/availability", "/device-token"])
+    # Pending drivers may submit/read their own vehicle record before Admin approval.
+    # Match this endpoint exactly so vehicle-inspection routes remain approval-gated.
+    is_vehicle_onboarding_route = path.rstrip("/").endswith("/drivers/vehicle")
+    allow_pending = is_vehicle_onboarding_route or any(
+        p in path for p in ["/documents", "/onboarding", "/preferences", "/availability", "/device-token"]
+    )
     if not allow_pending and driver_prof.approval_status != "APPROVED":
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,

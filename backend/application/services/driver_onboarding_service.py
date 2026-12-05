@@ -746,6 +746,7 @@ class DriverOnboardingService:
         for v, a in rows:
             results.append({
                 "vehicle_id": v.id,
+                "category_id": v.category_id,
                 "model": f"{v.make} {v.model}",
                 "license_plate": v.license_plate,
                 "color": v.color,

@@ -613,12 +613,21 @@ fun VehicleRcStatusScreen(onNavigate: (String) -> Unit) {
     val profile by DriverRepository.profile.collectAsState()
     val assignedVehicle by DriverRepository.assignedVehicle.collectAsState()
     val documents by DriverRepository.documents.collectAsState()
+    val vehicleCategories by DriverRepository.vehicleCategories.collectAsState()
     val scope = rememberCoroutineScope()
 
     var isEditing by remember { mutableStateOf(false) }
     var isSaving by remember { mutableStateOf(false) }
     var statusMessage by remember { mutableStateOf<String?>(null) }
     var isStatusError by remember { mutableStateOf(false) }
+    var isCategoryMenuExpanded by remember { mutableStateOf(false) }
+    var isLoadingCategories by remember { mutableStateOf(false) }
+    var categoryLoadError by remember { mutableStateOf<String?>(null) }
+    var selectedCategoryId by remember(assignedVehicle?.vehicleId) {
+        mutableStateOf(assignedVehicle?.categoryId.orEmpty())
+    }
+    val needsCategorySelection = assignedVehicle == null
+    val selectedCategory = vehicleCategories.firstOrNull { it.id == selectedCategoryId }
 
     val rawPlate = assignedVehicle?.licensePlate?.takeIf { it.isNotBlank() }
         ?: profile.assignedVehiclePlate.takeIf { it.isNotBlank() }
@@ -646,9 +655,23 @@ fun VehicleRcStatusScreen(onNavigate: (String) -> Unit) {
     var editRc by remember(rawRc) { mutableStateOf(rawRc) }
     var editPermit by remember(rawPermit) { mutableStateOf(rawPermit) }
 
+    fun loadVehicleCategories() {
+        if (isLoadingCategories) return
+        scope.launch {
+            isLoadingCategories = true
+            categoryLoadError = null
+            val result = DriverRepository.fetchVehicleCategories()
+            if (result.isFailure) {
+                categoryLoadError = result.exceptionOrNull()?.message ?: "Could not load active vehicle categories."
+            }
+            isLoadingCategories = false
+        }
+    }
+
     LaunchedEffect(Unit) {
         DriverRepository.fetchDriverVehicles()
         DriverRepository.fetchDriverDocuments()
+        loadVehicleCategories()
     }
 
     Column(
@@ -698,6 +721,8 @@ fun VehicleRcStatusScreen(onNavigate: (String) -> Unit) {
                 val docCount = if (documents.isNotEmpty()) "${documents.size} Verified Records" else "No records uploaded"
 
                 val specs = listOf(
+                    "Vehicle Category" to (vehicleCategories.firstOrNull { it.id == assignedVehicle?.categoryId }?.name
+                        ?: if (assignedVehicle?.categoryId.isNullOrBlank()) "Not assigned" else "Assigned"),
                     "Registration No" to currentPlate,
                     "Model" to currentModel,
                     "RC Number" to currentRc,
@@ -714,6 +739,45 @@ fun VehicleRcStatusScreen(onNavigate: (String) -> Unit) {
                     }
                 }
             } else {
+                if (needsCategorySelection) {
+                    Text("Vehicle Category", color = PilotTextMuted, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                    if (vehicleCategories.isEmpty()) {
+                        Text(
+                            text = categoryLoadError ?: if (isLoadingCategories) "Loading active vehicle categories..." else "No active vehicle categories are configured. Contact Admin before registering this vehicle.",
+                            color = if (categoryLoadError != null) PilotCrimson else PilotTextMuted,
+                            fontSize = 12.sp
+                        )
+                        TextButton(onClick = { loadVehicleCategories() }, enabled = !isLoadingCategories) {
+                            Text(if (isLoadingCategories) "Loading..." else "Retry category load", color = PilotElectricCyan)
+                        }
+                    } else {
+                        Box(modifier = Modifier.fillMaxWidth()) {
+                            OutlinedButton(
+                                onClick = { isCategoryMenuExpanded = true },
+                                modifier = Modifier.fillMaxWidth(),
+                                enabled = !isLoadingCategories
+                            ) {
+                                Text(selectedCategory?.name ?: "Select active vehicle category", modifier = Modifier.weight(1f), textAlign = TextAlign.Start)
+                                Text("▾")
+                            }
+                            DropdownMenu(
+                                expanded = isCategoryMenuExpanded,
+                                onDismissRequest = { isCategoryMenuExpanded = false }
+                            ) {
+                                vehicleCategories.forEach { category ->
+                                    DropdownMenuItem(
+                                        text = { Text(category.name) },
+                                        onClick = {
+                                            selectedCategoryId = category.id
+                                            isCategoryMenuExpanded = false
+                                        }
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    Spacer(modifier = Modifier.height(8.dp))
+                }
                 CockpitTextField(value = editPlate, onValueChange = { editPlate = it }, label = "License Plate", placeholder = "Enter license plate")
                 Spacer(modifier = Modifier.height(8.dp))
                 CockpitTextField(value = editModel, onValueChange = { editModel = it }, label = "Vehicle Model", placeholder = "Enter vehicle model")
@@ -724,7 +788,7 @@ fun VehicleRcStatusScreen(onNavigate: (String) -> Unit) {
                 Spacer(modifier = Modifier.height(14.dp))
                 CockpitButton(
                     text = if (isSaving) "Saving..." else "Save Vehicle Details",
-                    enabled = !isSaving && editPlate.isNotBlank() && editModel.isNotBlank() && editRc.isNotBlank(),
+                    enabled = !isSaving && editPlate.isNotBlank() && editModel.isNotBlank() && editRc.isNotBlank() && (!needsCategorySelection || selectedCategoryId.isNotBlank()),
                     onClick = {
                         isSaving = true
                         statusMessage = null
@@ -734,7 +798,8 @@ fun VehicleRcStatusScreen(onNavigate: (String) -> Unit) {
                                 plate = editPlate.trim(),
                                 model = editModel.trim(),
                                 rc = editRc.trim(),
-                                permit = editPermit.trim()
+                                permit = editPermit.trim(),
+                                categoryId = selectedCategoryId.takeIf { needsCategorySelection }
                             )
                             isSaving = false
                             if (res.isSuccess) {

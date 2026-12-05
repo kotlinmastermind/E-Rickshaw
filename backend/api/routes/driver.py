@@ -34,6 +34,7 @@ class RejectOfferPayload(BaseModel):
     reason: str = Field(..., pattern="^(TOO_FAR|FARE_TOO_LOW|WRONG_CATEGORY|UNAVAILABLE|OTHER|DISPATCH_TIMEOUT|PILOT_DECLINED|PASSENGER_MISMATCH|LOW_BATTERY)$")
 
 class VehicleUpdatePayload(BaseModel):
+    category_id: Optional[str] = None
     model: Optional[str] = None
     license_plate: Optional[str] = None
     color: Optional[str] = None
