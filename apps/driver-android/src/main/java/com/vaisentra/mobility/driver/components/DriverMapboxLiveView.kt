@@ -353,6 +353,14 @@ fun DriverMapboxLiveView(
             MapboxMap(
                 modifier = Modifier.fillMaxSize(),
                 mapViewportState = mapViewportState,
+                compass = {
+                    Compass(
+                        contentPadding = PaddingValues(top = 16.dp, end = 16.dp),
+                        alignment = Alignment.TopEnd,
+                        fadeWhenFacingNorth = false,
+                        resetToNorthUponClick = true
+                    )
+                },
                 style = {
                     MapStyle(style = selectedStyleUri)
                 }
