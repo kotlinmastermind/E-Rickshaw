@@ -1,5 +1,6 @@
 package com.vaisentra.mobility.driver.data
 
+import com.google.gson.Gson
 import com.vaisentra.mobility.driver.BuildConfig
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -32,6 +33,44 @@ class DriverEndpointConfigTest {
         assertEquals(1, DriverRepository.calculateAvatarInSampleSize(0, 4000))
         assertEquals(1, DriverRepository.calculateAvatarInSampleSize(4000, 0))
         assertEquals(1, DriverRepository.calculateAvatarInSampleSize(4032, 3024, 0))
+    }
+
+    @Test
+    fun `null profile strings from api are normalized before reaching ui`() {
+        val parsed = Gson().fromJson(
+            """
+            {
+              "id": null,
+              "driver_id": null,
+              "user_id": null,
+              "full_name": null,
+              "phone_number": null,
+              "email": null,
+              "license_number": null,
+              "approval_status": null,
+              "badge_number": null,
+              "assigned_vehicle_plate": null,
+              "assigned_vehicle_model": null,
+              "avatar_url": null
+            }
+            """.trimIndent(),
+            DriverProfileDto::class.java
+        )
+
+        val safe = parsed.normalizedForUi()
+
+        assertEquals("", safe.id)
+        assertEquals("", safe.driverId)
+        assertEquals("", safe.userId)
+        assertEquals("", safe.fullName)
+        assertEquals("", safe.phoneNumber)
+        assertEquals("", safe.email)
+        assertEquals("", safe.licenseNumber)
+        assertEquals("PENDING", safe.approvalStatus)
+        assertEquals("", safe.badgeNumber)
+        assertEquals("", safe.assignedVehiclePlate)
+        assertEquals("", safe.assignedVehicleModel)
+        assertEquals(null, safe.avatarUrl)
     }
 
     @Test
