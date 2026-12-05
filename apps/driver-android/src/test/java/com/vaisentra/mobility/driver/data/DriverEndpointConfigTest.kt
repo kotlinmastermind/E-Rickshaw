@@ -21,6 +21,20 @@ class DriverEndpointConfigTest {
     }
 
     @Test
+    fun `avatarImagesAreDownsampledToBoundedDimensions`() {
+        assertEquals(1, DriverRepository.calculateAvatarInSampleSize(512, 512))
+        assertEquals(4, DriverRepository.calculateAvatarInSampleSize(2048, 1024))
+        assertEquals(8, DriverRepository.calculateAvatarInSampleSize(4032, 3024))
+    }
+
+    @Test
+    fun `invalidAvatarDimensionsUseSafeDefaultSampleSize`() {
+        assertEquals(1, DriverRepository.calculateAvatarInSampleSize(0, 4000))
+        assertEquals(1, DriverRepository.calculateAvatarInSampleSize(4000, 0))
+        assertEquals(1, DriverRepository.calculateAvatarInSampleSize(4032, 3024, 0))
+    }
+
+    @Test
     fun `switchServerIsRestrictedToDevDebugAndValidSchemes`() {
         assertTrue(DriverNetworkClient.canSwitchServer(isDebug = true, flavor = "dev"))
         assertFalse(DriverNetworkClient.canSwitchServer(isDebug = true, flavor = "staging"))
