@@ -4170,7 +4170,19 @@
             try {
                 const headers = {};
                 if (STATE.adminToken) headers['Authorization'] = `Bearer ${STATE.adminToken}`;
-                const res = await fetch('/api/v1/admin/live-feed', { headers });
+                let res = await fetch('/api/v1/admin/live-feed', { headers });
+                if (res.status === 401 && STATE.adminRefreshToken) {
+                    const refreshed = await refreshAdminSession();
+                    if (refreshed) {
+                        headers['Authorization'] = `Bearer ${STATE.adminToken}`;
+                        res = await fetch('/api/v1/admin/live-feed', { headers });
+                    }
+                }
+                if (res.status === 401) {
+                    clearAdminSessionState();
+                    openAdminLoginModal();
+                    throw new Error('Administrator session expired. Sign in again with your password and authenticator code.');
+                }
                 if (!res.ok) throw new Error(`Live feed request failed (${res.status})`);
 
                 if (res.ok) {
@@ -4228,10 +4240,16 @@
             }
 
             try {
-                const geoRes = await fetch('/api/v1/admin/geofences');
+                const geoHeaders = {};
+                if (STATE.adminToken) geoHeaders['Authorization'] = `Bearer ${STATE.adminToken}`;
+                const geoRes = await fetch('/api/v1/admin/geofences', { headers: geoHeaders });
                 if (geoRes.ok) {
                     STATE.geofences = await geoRes.json();
                     renderGeofencePolygons();
+                } else if (geoRes.status === 401) {
+                    console.warn('Admin geofence feed rejected the current session (401).');
+                } else {
+                    console.warn(`Admin geofence feed unavailable (${geoRes.status}).`);
                 }
             } catch (e) {
                 console.warn('Unable to load geofences for command map:', e);
