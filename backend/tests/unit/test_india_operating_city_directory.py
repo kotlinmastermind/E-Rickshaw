@@ -1038,7 +1038,7 @@ def test_migration_20261204_01_preserves_preexisting_columns_and_indexes_on_down
     try:
         Base.metadata.create_all(bind=meta_engine)
         assert _run_alembic_cli(db_meta_url, "stamp", "20261202_01").returncode == 0
-        up = _run_alembic_cli(db_meta_url, "upgrade", "20261204_01")
+        up = _run_alembic_cli(db_meta_url, "upgrade", "head")
         assert up.returncode == 0, up.stderr
         chk = _run_alembic_cli(db_meta_url, "check")
         assert chk.returncode == 0, f"{chk.stdout}\n{chk.stderr}"
