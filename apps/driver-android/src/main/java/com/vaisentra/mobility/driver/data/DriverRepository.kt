@@ -1202,11 +1202,13 @@ object DriverRepository {
         rc: String,
         permit: String,
         color: String = "Electric Green",
-        year: Int = 2025
+        year: Int = 2025,
+        categoryId: String? = null
     ): Result<String> {
         return try {
             val res = DriverNetworkClient.apiService.updateActiveVehicle(
                 VehicleUpdateDto(
+                    categoryId = categoryId?.trim()?.takeIf { it.isNotBlank() },
                     licensePlate = plate.trim().uppercase(),
                     model = model.trim(),
                     rcNumber = rc.trim().uppercase(),
