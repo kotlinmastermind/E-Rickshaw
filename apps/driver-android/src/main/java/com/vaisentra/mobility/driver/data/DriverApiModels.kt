@@ -138,6 +138,25 @@ data class DriverProfileDto(
     val walletBalanceRupees: Double get() = walletBalanceCents / 100.0
 }
 
+/**
+ * Gson can assign null to non-null Kotlin String properties when the API returns an
+ * explicit JSON null (or omits a field), bypassing Kotlin constructor defaults.
+ * Normalize profile strings at the API boundary before the DTO reaches Compose UI.
+ */
+internal fun DriverProfileDto.normalizedForUi(): DriverProfileDto = copy(
+    id = id.orEmpty(),
+    driverId = driverId.orEmpty(),
+    userId = userId.orEmpty(),
+    fullName = fullName.orEmpty(),
+    phoneNumber = phoneNumber.orEmpty(),
+    email = email.orEmpty(),
+    licenseNumber = licenseNumber.orEmpty(),
+    approvalStatus = approvalStatus.orEmpty().ifBlank { "PENDING" },
+    badgeNumber = badgeNumber.orEmpty(),
+    assignedVehiclePlate = assignedVehiclePlate.orEmpty(),
+    assignedVehicleModel = assignedVehicleModel.orEmpty()
+)
+
 data class DriverDocumentDto(
     @SerializedName("id") val id: String = "",
     @SerializedName("document_type") val documentType: String = "",
