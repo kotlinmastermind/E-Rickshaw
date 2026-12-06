@@ -165,10 +165,11 @@ class AdminService:
         if status not in ["APPROVED", "REJECTED", "SUSPENDED"]:
             raise HTTPException(status_code=400, detail="Invalid approval status.")
 
+        driver = await self.db.get(DriverProfile, driver_id)
+        if not driver:
+            raise HTTPException(status_code=404, detail="Driver record not found.")
+
         if status == "APPROVED":
-            driver = await self.db.get(DriverProfile, driver_id)
-            if not driver:
-                raise HTTPException(status_code=404, detail="Driver record not found.")
             driver_user = await self.db.get(User, driver.user_id)
             if not driver_user or not driver_user.is_verified:
                 raise HTTPException(
@@ -234,12 +235,14 @@ class AdminService:
                     detail="Cannot approve driver until an Admin has reviewed and approved the assigned vehicle inspection."
                 )
 
-        stmt = (
-            update(DriverProfile)
-            .where(DriverProfile.id == driver_id)
-            .values(approval_status=status, rejection_reason=rejection_reason)
-        )
-        await self.db.execute(stmt)
+        # The admin approval is the authoritative completion of the driver's
+        # platform onboarding workflow. Keep identity-provider and background-
+        # screening flags independent; neither is inferred from document review.
+        driver.approval_status = status
+        driver.rejection_reason = rejection_reason
+        if status == "APPROVED":
+            driver.onboarding_step = "ACTIVE"
+        self.db.add(driver)
 
         audit = AdministrativeAuditLog(
             admin_user_id=admin_id,
