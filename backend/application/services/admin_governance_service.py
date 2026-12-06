@@ -128,6 +128,43 @@ class AdminGovernanceService:
                            "documents_count": count, "pending_documents": pending})
         return result
 
+    async def get_driver_safety_review(self, driver_id: str) -> Dict[str, Any]:
+        driver = await self.db.get(DriverProfile, driver_id)
+        if not driver:
+            raise HTTPException(404, "Driver record not found.")
+
+        # Provider-backed verification is intentionally not inferred from an
+        # Admin-reviewed document or a manually populated status field.
+        from backend.application.services.driver_safety_gate import (
+            IDENTITY_PROVIDER_CONFIGURED,
+            BACKGROUND_PROVIDER_CONFIGURED,
+            is_driver_safety_verified,
+        )
+        identity_provider_configured = IDENTITY_PROVIDER_CONFIGURED
+        background_provider_configured = BACKGROUND_PROVIDER_CONFIGURED
+        identity_verified = bool(driver.identity_verified and identity_provider_configured)
+        background_status = str(driver.background_check_status or "PENDING").strip().upper()
+        background_verified = bool(
+            background_provider_configured
+            and background_status in {"VERIFIED", "VERIFIED_POLICE_CLEARED"}
+        )
+        safety_eligible = is_driver_safety_verified(driver)
+        return {
+            "driver_id": driver.id,
+            "approval_status": str(driver.approval_status or "PENDING").upper(),
+            "identity_status": "VERIFIED" if identity_verified else "PROVIDER_NOT_CONFIGURED",
+            "identity_verified": identity_verified,
+            "identity_provider_configured": identity_provider_configured,
+            "background_check_status": background_status if background_provider_configured else "PROVIDER_NOT_CONFIGURED",
+            "background_verified": background_verified,
+            "background_provider_configured": background_provider_configured,
+            "safety_eligible": safety_eligible,
+            "safety_block_reason": None if safety_eligible else (
+                "Approved identity-verification and police/background-screening providers are not configured; "
+                "Admin document review cannot clear these gates."
+            ),
+        }
+
     async def list_driver_documents(self, driver_id: str) -> List[Dict[str, Any]]:
         if not await self.db.get(DriverProfile, driver_id):
             raise HTTPException(404, "Driver record not found.")
