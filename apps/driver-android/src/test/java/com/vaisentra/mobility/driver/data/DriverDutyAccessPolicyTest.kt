@@ -8,9 +8,9 @@ import org.junit.Test
 class DriverDutyAccessPolicyTest {
 
     @Test
-    fun approvedStatusAllowsDutyCaseInsensitively() {
+    fun onlyCanonicalApprovedStatusAllowsDuty() {
         assertTrue(DriverDutyAccessPolicy.isApprovedForDuty("APPROVED"))
-        assertTrue(DriverDutyAccessPolicy.isApprovedForDuty(" approved "))
+        assertFalse(DriverDutyAccessPolicy.isApprovedForDuty(" approved "))
     }
 
     @Test
