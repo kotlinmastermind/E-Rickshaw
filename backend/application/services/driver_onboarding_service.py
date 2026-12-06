@@ -272,7 +272,7 @@ class DriverOnboardingService:
                 "id": "STAGE_BACKGROUND",
                 "title": "Security & Police Background Clearance",
                 "description": "Criminal record clearance and Master Chauffeur accreditation",
-                "status": "BLOCKED" if driver.background_check_status in ["VERIFIED", "VERIFIED_POLICE_CLEARED"] else "IN_PROGRESS",
+                "status": "COMPLETED" if driver.background_check_status in ["VERIFIED", "VERIFIED_POLICE_CLEARED"] else "IN_PROGRESS",
                 "is_mandatory": True
             },
             {
