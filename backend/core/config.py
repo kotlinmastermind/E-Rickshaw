@@ -38,6 +38,8 @@ class Settings(BaseSettings):
     API_V1_STR: str = "/api/v1"
     ENVIRONMENT: str = os.getenv("ENVIRONMENT", "development")
     DEBUG: bool = os.getenv("DEBUG", "False").lower() in ("true", "1", "yes")
+    # Explicit test-harness mode; never enable in production or staging.
+    TESTING: bool = os.getenv("TESTING", "0").lower() in ("1", "true", "yes")
 
     # Database (Supabase PostgreSQL Production Pooler)
     DATABASE_URL: str = os.getenv("DATABASE_URL", "")
