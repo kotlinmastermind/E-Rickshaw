@@ -288,9 +288,9 @@ fun VasantraDriverHomeScreen(
                         .fillMaxWidth()
                         .padding(horizontal = 14.dp, vertical = 12.dp)
                 ) {
-                    onboardingOverview?.let { overview ->
+                    if (onboardingOverview != null) {
                         DriverOnboardingSafetyCard(
-                            overview = overview,
+                            overview = onboardingOverview!!,
                             modifier = Modifier.fillMaxWidth(),
                             onClick = { onNavigate("profile") }
                         )
