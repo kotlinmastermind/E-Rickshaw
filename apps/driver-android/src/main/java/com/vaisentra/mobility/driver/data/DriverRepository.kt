@@ -1099,7 +1099,11 @@ object DriverRepository {
                 body.hasActiveShift?.let { _isShiftActive.value = it }
                 Result.success(body)
             } else {
-                Result.failure(IllegalStateException("getShiftStatus HTTP ${res.code()}"))
+                val error = parseApiErrorMessage(
+                    res.errorBody()?.string(),
+                    "getShiftStatus failed (HTTP ${res.code()})"
+                )
+                Result.failure(IllegalStateException(error))
             }
         } catch (e: Exception) {
             Result.failure(e)
