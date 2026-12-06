@@ -892,12 +892,18 @@ fun ShiftStartScreen(onNavigate: (String) -> Unit) {
         // profile cached before the driver completed onboarding.
         val profileResult = DriverRepository.fetchDriverProfile()
         val approvalStatus = profileResult.getOrNull()?.approvalStatus?.trim()?.uppercase()
+        if (profileResult.isFailure) {
+            // Fail closed on an unavailable profile API, but do not navigate away
+            // automatically. The visible error and disabled start button let the
+            // driver retry/return without creating a navigation loop.
+            val message = "Driver approval could not be verified. Duty shift remains locked."
+            statusError = message
+            isStatusLoading = false
+            DriverDialogController.showToast(message)
+            return@LaunchedEffect
+        }
         if (approvalStatus != "APPROVED") {
-            val message = if (profileResult.isSuccess) {
-                "Driver KYC is awaiting Admin approval. You cannot start a duty shift yet."
-            } else {
-                "Driver approval could not be verified. Duty shift remains locked."
-            }
+            val message = "Driver KYC is awaiting Admin approval. You cannot start a duty shift yet."
             statusError = message
             isStatusLoading = false
             DriverDialogController.showToast(message)
