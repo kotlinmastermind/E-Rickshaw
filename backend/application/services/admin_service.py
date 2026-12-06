@@ -235,13 +235,13 @@ class AdminService:
                     detail="Cannot approve driver until an Admin has reviewed and approved the assigned vehicle inspection."
                 )
 
-        # The admin approval is the authoritative completion of the driver's
-        # platform onboarding workflow. Keep identity-provider and background-
-        # screening flags independent; neither is inferred from document review.
+        # Admin approval is one gate, not a substitute for identity/background
+        # verification. Keep approved drivers in final review until every
+        # mandatory safety check has been verified by its approved provider.
         driver.approval_status = status
         driver.rejection_reason = rejection_reason
         if status == "APPROVED":
-            driver.onboarding_step = "ACTIVE"
+            driver.onboarding_step = "FINAL_REVIEW"
         self.db.add(driver)
 
         audit = AdministrativeAuditLog(
@@ -260,7 +260,7 @@ class AdminService:
             notif_service = NotificationService(self.db)
             title = f"Chauffeur Accreditation {status.title()}"
             body = (
-                "Your driver partner application has been approved. You may now go online."
+                "Your application has passed Admin review. Final identity and background checks must complete before you can go online."
                 if status == "APPROVED"
                 else f"Your driver application status has been updated to {status}: {rejection_reason or 'Contact support for details.'}"
             )
