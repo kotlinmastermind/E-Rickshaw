@@ -138,7 +138,6 @@ class AdminGovernanceService:
         from backend.application.services.driver_safety_gate import (
             IDENTITY_PROVIDER_CONFIGURED,
             BACKGROUND_PROVIDER_CONFIGURED,
-            is_driver_safety_verified,
         )
         identity_provider_configured = IDENTITY_PROVIDER_CONFIGURED
         background_provider_configured = BACKGROUND_PROVIDER_CONFIGURED
@@ -148,7 +147,15 @@ class AdminGovernanceService:
             background_provider_configured
             and background_status in {"VERIFIED", "VERIFIED_POLICE_CLEARED"}
         )
-        safety_eligible = is_driver_safety_verified(driver)
+        # Admin review always reports provider-backed production eligibility.
+        # The legacy TESTING fixture bypass is deliberately excluded here.
+        safety_eligible = bool(
+            identity_provider_configured
+            and background_provider_configured
+            and identity_verified
+            and not driver.identity_reverification_due
+            and background_verified
+        )
         return {
             "driver_id": driver.id,
             "approval_status": str(driver.approval_status or "PENDING").upper(),
