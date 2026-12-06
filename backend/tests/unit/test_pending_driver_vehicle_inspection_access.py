@@ -10,6 +10,7 @@ from backend.application.services.driver_inspection_service import (
     DriverInspectionService,
     STANDARD_CHECKLIST_ITEMS,
 )
+from backend.application.services.driver_onboarding_service import DriverOnboardingService
 from backend.domain.models import (
     DriverDocument,
     DriverProfile,
@@ -256,6 +257,31 @@ async def test_pending_driver_can_complete_assigned_vehicle_inspection_without_o
         assert approval["approval_status"] == "APPROVED"
         await db_session.refresh(pending_profile)
         assert pending_profile.approval_status == "APPROVED"
+        assert pending_profile.onboarding_step == "ACTIVE"
+        # Document approval is not a substitute for separate identity-provider
+        # verification or external police/background screening.
+        assert pending_profile.identity_verified is False
+        assert pending_profile.background_check_status == "PENDING"
+
+        overview = await DriverOnboardingService(db_session).get_onboarding_overview(pending_user.id)
+        assert overview["approval_status"] == "APPROVED"
+        assert overview["onboarding_step"] == "ACTIVE"
+        background_stage = next(
+            stage for stage in overview["checklist_stages"] if stage["id"] == "STAGE_BACKGROUND"
+        )
+        assert background_stage["status"] == "IN_PROGRESS"
+
+        # A real completed clearance must be shown as completed, never blocked.
+        pending_profile.background_check_status = "VERIFIED_POLICE_CLEARED"
+        await db_session.commit()
+        verified_overview = await DriverOnboardingService(db_session).get_onboarding_overview(
+            pending_user.id
+        )
+        verified_background_stage = next(
+            stage for stage in verified_overview["checklist_stages"]
+            if stage["id"] == "STAGE_BACKGROUND"
+        )
+        assert verified_background_stage["status"] == "COMPLETED"
     finally:
         app.dependency_overrides.clear()
 
