@@ -15,6 +15,7 @@ from backend.application.services.h3_geospatial_service import h3_service
 from backend.application.services.live_location_service import LiveLocationService, FRESHNESS_THRESHOLD_SECONDS
 from backend.infrastructure.cache.redis_client import redis_client
 from backend.domain.models import User, DriverProfile, DriverAvailability, DriverVehicleAssignment, Vehicle, VehicleCategory, DriverWallet
+from backend.application.services.driver_safety_gate import driver_safety_eligibility_filters
 
 logger = logging.getLogger("backend.dispatch.eligibility")
 
@@ -302,6 +303,7 @@ class DriverEligibilityService:
             .where(
                 DriverProfile.id.in_(driver_ids),
                 DriverProfile.approval_status == "APPROVED",
+                *driver_safety_eligibility_filters(),
                 User.is_active.is_(True),
                 DriverAvailability.is_online.is_(True),
                 DriverAvailability.is_busy.is_(False)
