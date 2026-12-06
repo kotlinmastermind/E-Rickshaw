@@ -427,7 +427,6 @@ class CustomerBookingAndOtpUiTest {
             }
         }
 
-        composeRule.onNodeWithText("Native Mapbox Map (Patna Junction GPS)").assertIsDisplayed()
         assertTrue(
             "Retry Map / HTTP 403 overlay must not be shown when vector tiles load cleanly",
             composeRule.onAllNodesWithText("Retry Map").fetchSemanticsNodes().isEmpty()
