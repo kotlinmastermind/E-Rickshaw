@@ -4,11 +4,10 @@ Revision ID: 20261206_01
 Revises: 20261205_02
 Create Date: 2026-12-06
 
-Admin approval is the terminal platform-onboarding state. Older approval flows
-updated approval_status but left onboarding_step at DOCUMENTS_PENDING. This
-backfill aligns existing approved profiles with the state returned by the
-onboarding overview service without manufacturing identity or background-check
-verification.
+Admin approval alone is not sufficient for duty eligibility. Older approval flows
+updated approval_status without completing independent identity and
+background checks. This backfill moves approved profiles to FINAL_REVIEW until
+all mandatory safety gates have been verified.
 """
 from alembic import op
 import sqlalchemy as sa
@@ -25,9 +24,9 @@ def upgrade() -> None:
         sa.text(
             """
             UPDATE driver_profiles
-            SET onboarding_step = 'ACTIVE'
+            SET onboarding_step = 'FINAL_REVIEW'
             WHERE upper(trim(coalesce(approval_status, ''))) = 'APPROVED'
-              AND upper(trim(coalesce(onboarding_step, ''))) <> 'ACTIVE'
+              AND upper(trim(coalesce(onboarding_step, ''))) <> 'FINAL_REVIEW'
             """
         )
     )
