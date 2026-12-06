@@ -211,9 +211,16 @@ class DriverOnboardingService:
         has_emergency_contact = bool(driver.emergency_contact_name and driver.emergency_contact_phone)
         policy_acknowledged = driver.policy_acknowledged_at is not None
 
-        # Calculate completeness percentage
-        completeness = 0  # No onboarding credit until a real step is completed
-        if driver.identity_verified or has_id:
+        from backend.application.services.driver_safety_gate import (
+            IDENTITY_PROVIDER_CONFIGURED,
+            BACKGROUND_PROVIDER_CONFIGURED,
+        )
+
+        # Calculate completeness only from the corresponding independent gate.
+        completeness = 0
+        # A verified ID document contributes to document completeness only.
+        # It must never be counted as a completed provider-based identity check.
+        if driver.identity_verified and IDENTITY_PROVIDER_CONFIGURED:
             completeness += 20
         if all_docs_verified:
             completeness += 20
@@ -233,10 +240,19 @@ class DriverOnboardingService:
             completeness += 5
 
         driver.profile_completeness_percentage = min(100, completeness)
+        from backend.application.services.driver_safety_gate import is_driver_safety_verified
+        safety_eligible = is_driver_safety_verified(driver)
 
-        # Onboarding stage state machine
+        # Onboarding stage state machine. Admin approval is not duty activation:
+        # every mandatory document, training, inspection, policy and provider gate
+        # must be complete before the profile can become ACTIVE.
         if driver.approval_status == "APPROVED":
-            current_step = "ACTIVE"
+            current_step = (
+                "ACTIVE"
+                if safety_eligible and all_docs_verified and training_done
+                and inspection_done and policy_acknowledged
+                else "FINAL_REVIEW"
+            )
         elif inspection_done and training_done and all_docs_verified and policy_acknowledged:
             current_step = "APPROVED"
         elif inspection_done:
@@ -258,7 +274,9 @@ class DriverOnboardingService:
                 "id": "STAGE_IDENTITY",
                 "title": "Government Identity & Aadhaar",
                 "description": "Biometric verification & photo ID confirmation",
-                "status": "COMPLETED" if driver.identity_verified else "IN_PROGRESS",
+                "status": "COMPLETED" if (
+                    driver.identity_verified and IDENTITY_PROVIDER_CONFIGURED
+                ) else "IN_PROGRESS",
                 "is_mandatory": True
             },
             {
@@ -272,7 +290,10 @@ class DriverOnboardingService:
                 "id": "STAGE_BACKGROUND",
                 "title": "Security & Police Background Clearance",
                 "description": "Criminal record clearance and Master Chauffeur accreditation",
-                "status": "COMPLETED" if driver.background_check_status in ["VERIFIED", "VERIFIED_POLICE_CLEARED"] else "IN_PROGRESS",
+                "status": "COMPLETED" if (
+                    BACKGROUND_PROVIDER_CONFIGURED
+                    and driver.background_check_status in ["VERIFIED", "VERIFIED_POLICE_CLEARED"]
+                ) else "IN_PROGRESS",
                 "is_mandatory": True
             },
             {
@@ -315,9 +336,21 @@ class DriverOnboardingService:
             "onboarding_step": driver.onboarding_step,
             "profile_completeness_percentage": driver.profile_completeness_percentage,
             "security_badge_id": driver.security_badge_id,
-            "background_check_status": driver.background_check_status,
-            "identity_verified": driver.identity_verified,
+            "background_check_status": (
+                driver.background_check_status
+                if BACKGROUND_PROVIDER_CONFIGURED
+                else "PROVIDER_NOT_CONFIGURED"
+            ),
+            "identity_verified": bool(driver.identity_verified and IDENTITY_PROVIDER_CONFIGURED),
             "identity_reverification_due": driver.identity_reverification_due,
+            "identity_status": (
+                "VERIFIED" if driver.identity_verified and IDENTITY_PROVIDER_CONFIGURED
+                else "PROVIDER_NOT_CONFIGURED"
+            ),
+            "identity_provider_configured": IDENTITY_PROVIDER_CONFIGURED,
+            "background_provider_configured": BACKGROUND_PROVIDER_CONFIGURED,
+            "safety_eligible": safety_eligible,
+            "safety_block_reason": None if safety_eligible else "Approved identity and police/background verification providers are not configured.",
             "last_identity_verified_at": driver.last_identity_verified_at.isoformat() if driver.last_identity_verified_at else None,
             "policy_acknowledged_at": driver.policy_acknowledged_at.isoformat() if driver.policy_acknowledged_at else None,
             "account_deletion_requested": driver.account_deletion_requested,
@@ -329,14 +362,17 @@ class DriverOnboardingService:
     # =========================================================================
     async def get_identity_status(self, user_id: str) -> Dict[str, Any]:
         driver = await self.get_or_create_driver(user_id)
+        from backend.application.services.driver_safety_gate import IDENTITY_PROVIDER_CONFIGURED
+        verified = bool(driver.identity_verified and IDENTITY_PROVIDER_CONFIGURED)
         return {
             "driver_id": driver.id,
-            "identity_verified": driver.identity_verified,
+            "identity_verified": verified,
             "identity_reverification_due": driver.identity_reverification_due,
-            "last_verified_at": driver.last_identity_verified_at.isoformat() if driver.last_identity_verified_at else None,
+            "last_verified_at": driver.last_identity_verified_at.isoformat() if verified and driver.last_identity_verified_at else None,
             "security_badge_id": driver.security_badge_id,
             "license_number": driver.license_number,
-            "status": "VERIFIED" if driver.identity_verified else ("REVERIFICATION_REQUIRED" if driver.identity_reverification_due else "PENDING")
+            "provider_configured": IDENTITY_PROVIDER_CONFIGURED,
+            "status": "VERIFIED" if verified else ("REVERIFICATION_REQUIRED" if driver.identity_reverification_due else "PROVIDER_NOT_CONFIGURED")
         }
 
     async def submit_identity_verification(
