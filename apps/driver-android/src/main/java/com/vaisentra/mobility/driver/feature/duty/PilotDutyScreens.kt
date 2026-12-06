@@ -608,11 +608,21 @@ fun VehicleInspectionScreen(onNavigate: (String) -> Unit) {
                         if (submitRes.isSuccess) {
                             val data = submitRes.getOrNull()
                             val status = data?.get("status")?.toString()?.trim()?.uppercase() ?: "APPROVED"
+                            // Re-read the authoritative profile before routing into any shift workflow.
+                            // The locally cached profile can lag behind the server's KYC decision.
+                            val latestProfileResult = DriverRepository.fetchDriverProfile()
+                            val latestApprovalStatus = latestProfileResult.getOrNull()?.approvalStatus
+                            val isDriverApproved = DriverDutyAccessPolicy.isApprovedForDuty(latestApprovalStatus)
                             when (status) {
                                 "APPROVED" -> {
-                                    if (profile.approvalStatus.trim().uppercase() != "APPROVED") {
+                                    if (!isDriverApproved) {
+                                        val approvalMessage = if (latestProfileResult.isSuccess) {
+                                            DriverDutyAccessPolicy.lockedMessage(latestApprovalStatus)
+                                        } else {
+                                            "Driver Admin approval could not be verified. Duty remains locked; retry from the dashboard."
+                                        }
                                         DriverDialogController.showToast(
-                                            "Vehicle inspection approved. Driver KYC is still awaiting Admin approval; duty remains locked."
+                                            "Vehicle inspection approved. $approvalMessage"
                                         )
                                         onNavigate("duty_dashboard")
                                     } else {
@@ -621,15 +631,10 @@ fun VehicleInspectionScreen(onNavigate: (String) -> Unit) {
                                     }
                                 }
                                 "PENDING_VERIFICATION" -> {
-                                    if (profile.approvalStatus.trim().uppercase() != "APPROVED") {
-                                        DriverDialogController.showToast(
-                                            "Vehicle inspection submitted for Admin verification. Driver KYC and duty remain pending."
-                                        )
-                                        onNavigate("duty_dashboard")
-                                    } else {
-                                        DriverDialogController.showToast("⚠️ Inspection submitted with warnings — queued for supervisor review (PENDING_VERIFICATION).")
-                                        onNavigate("shift_start")
-                                    }
+                                    DriverDialogController.showToast(
+                                        "Vehicle inspection is awaiting Admin verification. Duty remains locked until the inspection and driver KYC are approved."
+                                    )
+                                    onNavigate("duty_dashboard")
                                 }
                                 else -> {
                                     DriverDialogController.showToast("⚠️ Inspection FAILED on critical items. Vehicle grounded.")
@@ -879,6 +884,20 @@ fun ShiftStartScreen(onNavigate: (String) -> Unit) {
     val scope = rememberCoroutineScope()
 
     LaunchedEffect(Unit) {
+        // Shift status is an operational resource. Verify the latest server-side
+        // KYC state first so pending drivers never call a deliberately denied endpoint.
+        val profileResult = DriverRepository.fetchDriverProfile()
+        val approvalStatus = profileResult.getOrNull()?.approvalStatus
+        if (!DriverDutyAccessPolicy.isApprovedForDuty(approvalStatus)) {
+            statusError = if (profileResult.isSuccess) {
+                DriverDutyAccessPolicy.lockedMessage(approvalStatus)
+            } else {
+                "Driver Admin approval could not be verified. Duty remains locked; please retry."
+            }
+            isStatusLoading = false
+            return@LaunchedEffect
+        }
+
         DriverRepository.fetchDriverVehicles()
         val statusRes = DriverRepository.fetchShiftStatus()
         statusRes.onSuccess { data ->
@@ -985,6 +1004,19 @@ fun ShiftEndScreen(onNavigate: (String) -> Unit) {
     val scope = rememberCoroutineScope()
 
     LaunchedEffect(Unit) {
+        // Keep shift history and operations behind the same server-authoritative KYC gate.
+        val profileResult = DriverRepository.fetchDriverProfile()
+        val approvalStatus = profileResult.getOrNull()?.approvalStatus
+        if (!DriverDutyAccessPolicy.isApprovedForDuty(approvalStatus)) {
+            statusError = if (profileResult.isSuccess) {
+                DriverDutyAccessPolicy.lockedMessage(approvalStatus)
+            } else {
+                "Driver Admin approval could not be verified. Duty remains locked; please retry."
+            }
+            isStatusLoading = false
+            return@LaunchedEffect
+        }
+
         val statusRes = DriverRepository.fetchShiftStatus()
         statusRes.onSuccess { data ->
             if (data.hasActiveShift == null) {
