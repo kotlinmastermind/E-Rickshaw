@@ -7,6 +7,7 @@ import android.os.Build
 import androidx.core.content.ContextCompat
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -278,10 +279,16 @@ class CustomerBookingAndOtpUiTest {
             RiderGoTheme {
                 Box(modifier = Modifier.fillMaxSize().testTag("fare_matrix_test_root")) {
                     var screen by remember { mutableStateOf("search") }
-                    if (screen == "search") {
-                        DestinationSearchScreen(onNavigate = { screen = it })
-                    } else {
-                        VehicleFareMatrixScreen(onNavigate = { screen = it })
+                    // Give each destination a distinct composition identity. The test
+                    // host swaps two screens containing LazyColumn; without a key,
+                    // Compose 1.6's reusable lazy-item groups can leak across the
+                    // conditional branch during navigation.
+                    key(screen) {
+                        if (screen == "search") {
+                            DestinationSearchScreen(onNavigate = { screen = it })
+                        } else {
+                            VehicleFareMatrixScreen(onNavigate = { screen = it })
+                        }
                     }
                 }
             }
