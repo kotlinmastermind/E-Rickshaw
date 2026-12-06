@@ -5,6 +5,7 @@ from fastapi import HTTPException
 from sqlalchemy import select
 
 from backend.api.deps import _is_pending_vehicle_inspection_route, get_current_user
+from backend.core.config import settings
 from backend.application.services.admin_service import AdminService
 from backend.application.services.admin_governance_service import AdminGovernanceService
 from backend.application.services.driver_inspection_service import (
@@ -62,7 +63,7 @@ def test_pending_driver_inspection_allowlist_rejects_other_operations(method, pa
 
 @pytest.mark.asyncio
 async def test_pending_driver_can_complete_assigned_vehicle_inspection_without_operational_access(
-    db_session, client
+    db_session, client, monkeypatch
 ):
     suffix = uuid.uuid4().hex[:8]
     category = (await db_session.execute(select(VehicleCategory))).scalars().first()
@@ -288,6 +289,9 @@ async def test_pending_driver_can_complete_assigned_vehicle_inspection_without_o
 
         # Admin approval plus documents and inspection still cannot enable duty
         # while the required verification providers are not integrated.
+        # This test specifically exercises the production fail-closed gate,
+        # not the integration suite's legacy fixture bypass.
+        monkeypatch.setattr(settings, "TESTING", False)
         safety_blocked = await client.post(
             "/api/v1/drivers/availability",
             json={"is_online": True},
