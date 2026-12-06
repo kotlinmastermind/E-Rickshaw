@@ -1070,3 +1070,19 @@ data class DriverServiceAreaRequestSubmitResponse(
     @SerializedName("message") val message: String = "",
     @SerializedName("created_at") val createdAt: String = ""
 )
+
+
+/** Driver onboarding overview returned by GET /api/v1/driver-onboarding/overview. */
+data class DriverOnboardingOverviewDto(
+    @SerializedName("driver_id") val driverId: String = "",
+    @SerializedName("approval_status") val approvalStatus: String = "PENDING",
+    @SerializedName("onboarding_step") val onboardingStep: String = "DOCUMENTS_PENDING",
+    @SerializedName("background_check_status") val backgroundCheckStatus: String = "PENDING",
+    @SerializedName("identity_verified") val identityVerified: Boolean = false,
+    @SerializedName("identity_reverification_due") val identityReverificationDue: Boolean = false,
+    @SerializedName("identity_provider_configured") val identityProviderConfigured: Boolean = false,
+    @SerializedName("background_provider_configured") val backgroundProviderConfigured: Boolean = false,
+    @SerializedName("safety_eligible") val safetyEligible: Boolean = false,
+    @SerializedName("safety_block_reason") val safetyBlockReason: String? = null,
+    @SerializedName("profile_completeness_percentage") val profileCompletenessPercentage: Int = 0
+)
