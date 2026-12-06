@@ -6,7 +6,7 @@ package com.vaisentra.mobility.driver.data
  */
 internal object DriverDutyAccessPolicy {
     fun isApprovedForDuty(approvalStatus: String?): Boolean =
-        approvalStatus?.trim()?.equals("APPROVED", ignoreCase = true) == true
+        approvalStatus?.trim() == "APPROVED"
 
     fun lockedMessage(approvalStatus: String?): String {
         val status = approvalStatus?.trim()?.uppercase()?.ifBlank { "UNVERIFIED" } ?: "UNVERIFIED"
