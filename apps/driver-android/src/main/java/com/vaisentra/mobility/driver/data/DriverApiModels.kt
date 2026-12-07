@@ -1082,6 +1082,7 @@ data class DriverOnboardingOverviewDto(
     @SerializedName("identity_reverification_due") val identityReverificationDue: Boolean = false,
     @SerializedName("identity_provider_configured") val identityProviderConfigured: Boolean = false,
     @SerializedName("background_provider_configured") val backgroundProviderConfigured: Boolean = false,
+    @SerializedName("manual_verification_available") val manualVerificationAvailable: Boolean = false,
     @SerializedName("safety_eligible") val safetyEligible: Boolean = false,
     @SerializedName("safety_block_reason") val safetyBlockReason: String? = null,
     @SerializedName("profile_completeness_percentage") val profileCompletenessPercentage: Int = 0

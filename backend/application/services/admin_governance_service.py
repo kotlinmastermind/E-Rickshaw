@@ -2,7 +2,7 @@
 import json
 import math
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -132,43 +132,80 @@ class AdminGovernanceService:
         driver = await self.db.get(DriverProfile, driver_id)
         if not driver:
             raise HTTPException(404, "Driver record not found.")
-
-        # Provider-backed verification is intentionally not inferred from an
-        # Admin-reviewed document or a manually populated status field.
         from backend.application.services.driver_safety_gate import (
             IDENTITY_PROVIDER_CONFIGURED,
             BACKGROUND_PROVIDER_CONFIGURED,
+            get_current_manual_verification_records,
         )
-        identity_provider_configured = IDENTITY_PROVIDER_CONFIGURED
-        background_provider_configured = BACKGROUND_PROVIDER_CONFIGURED
-        identity_verified = bool(driver.identity_verified and identity_provider_configured)
-        background_status = str(driver.background_check_status or "PENDING").strip().upper()
+        from backend.domain.models import DriverSafetyVerification
+        manual = await get_current_manual_verification_records(self.db, driver_id)
+        current = (await self.db.execute(
+            select(DriverSafetyVerification)
+            .where(DriverSafetyVerification.driver_id == driver_id, DriverSafetyVerification.is_current.is_(True))
+            .order_by(desc(DriverSafetyVerification.created_at))
+        )).scalars().all()
+        by_type = {row.verification_type: row for row in current}
+        identity_verified = bool(
+            (IDENTITY_PROVIDER_CONFIGURED and driver.identity_verified and not driver.identity_reverification_due)
+            or (not driver.identity_reverification_due and "IDENTITY" in manual)
+        )
         background_verified = bool(
-            background_provider_configured
-            and background_status in {"VERIFIED", "VERIFIED_POLICE_CLEARED"}
+            (BACKGROUND_PROVIDER_CONFIGURED and str(driver.background_check_status or "").upper() in {"VERIFIED", "VERIFIED_POLICE_CLEARED"})
+            or "BACKGROUND" in manual
         )
-        # Admin review always reports provider-backed production eligibility.
-        # The legacy TESTING fixture bypass is deliberately excluded here.
-        safety_eligible = bool(
-            identity_provider_configured
-            and background_provider_configured
-            and identity_verified
-            and not driver.identity_reverification_due
-            and background_verified
-        )
+        safety_eligible = bool(identity_verified and background_verified)
+
+        def as_utc(value: Optional[datetime]) -> Optional[datetime]:
+            if value is None:
+                return None
+            return value.replace(tzinfo=timezone.utc) if value.tzinfo is None else value.astimezone(timezone.utc)
+
+        async def summary(kind: str, verified: bool) -> Dict[str, Any]:
+            row = by_type.get(kind)
+            effective_status = "VERIFIED" if verified else (row.status if row else "NOT_SUBMITTED")
+            now = datetime.now(timezone.utc)
+            if row and row.is_current and kind == "BACKGROUND" and as_utc(row.evidence_issued_at) > now - timedelta(days=7):
+                effective_status = "WAITING_7_DAY_HOLD"
+            elif row and row.status == "VERIFIED" and not verified:
+                from backend.domain.models import DriverDocument
+                source_document = await self.db.get(DriverDocument, row.evidence_document_id)
+                if (row.expires_at and as_utc(row.expires_at) <= now) or (
+                    source_document and source_document.expires_at and as_utc(source_document.expires_at) <= now
+                ):
+                    effective_status = "EXPIRED"
+                elif kind == "IDENTITY":
+                    effective_status = "REVERIFICATION_REQUIRED"
+                else:
+                    effective_status = "SOURCE_DOCUMENT_NOT_VALID"
+            return {
+                "status": effective_status,
+                "verification_id": row.id if row else None,
+                "verification_method": row.verification_method if row else None,
+                "evidence_document_id": row.evidence_document_id if row else None,
+                "issuing_authority": row.issuing_authority if row else None,
+                "submitted_by": row.submitted_by if row else None,
+                "reviewed_by": row.reviewed_by if row else None,
+                "reviewed_at": row.reviewed_at.isoformat() if row and row.reviewed_at else None,
+                "is_current": bool(row and row.is_current),
+            }
+        identity_summary = await summary("IDENTITY", identity_verified)
+        background_summary = await summary("BACKGROUND", background_verified)
         return {
             "driver_id": driver.id,
             "approval_status": str(driver.approval_status or "PENDING").upper(),
-            "identity_status": "VERIFIED" if identity_verified else "PROVIDER_NOT_CONFIGURED",
+            "identity_status": identity_summary["status"],
             "identity_verified": identity_verified,
-            "identity_provider_configured": identity_provider_configured,
-            "background_check_status": background_status if background_provider_configured else "PROVIDER_NOT_CONFIGURED",
+            "identity_provider_configured": IDENTITY_PROVIDER_CONFIGURED,
+            "background_check_status": "VERIFIED_POLICE_CLEARED" if background_verified else background_summary["status"],
             "background_verified": background_verified,
-            "background_provider_configured": background_provider_configured,
+            "background_provider_configured": BACKGROUND_PROVIDER_CONFIGURED,
+            "manual_verification_available": True,
+            "manual_identity": identity_summary,
+            "manual_background": background_summary,
             "safety_eligible": safety_eligible,
             "safety_block_reason": None if safety_eligible else (
-                "Approved identity-verification and police/background-screening providers are not configured; "
-                "Admin document review cannot clear these gates."
+                "Identity and police-clearance evidence must be independently reviewed by two different Admins. "
+                "Police clearance must be at least 7 days old and current."
             ),
         }
 

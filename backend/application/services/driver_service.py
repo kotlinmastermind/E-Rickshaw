@@ -615,10 +615,10 @@ class DriverService:
                 )
 
             from backend.application.services.driver_safety_gate import is_driver_safety_verified
-            if not is_driver_safety_verified(driver):
+            if not await is_driver_safety_verified(driver, self.db):
                 raise HTTPException(
                     status_code=status.HTTP_403_FORBIDDEN,
-                    detail="Identity verification and police/background clearance must be completed by approved providers before going online.",
+                    detail="Identity and police/background verification must have current approved evidence before going online.",
                     headers={
                         "X-Error-Code": "DRIVER_SAFETY_VERIFICATION_PENDING",
                         "X-Can-Go-Online": "false",

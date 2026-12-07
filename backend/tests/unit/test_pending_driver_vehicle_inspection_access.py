@@ -417,6 +417,9 @@ async def test_admin_safety_review_fails_closed_without_verification_providers(d
     assert review["approval_status"] == "APPROVED"
     assert review["identity_provider_configured"] is False
     assert review["background_provider_configured"] is False
-    assert review["identity_status"] == "PROVIDER_NOT_CONFIGURED"
-    assert review["background_check_status"] == "PROVIDER_NOT_CONFIGURED"
+    # A manual review path is available, but legacy profile flags alone are not evidence.
+    assert review["manual_verification_available"] is True
+    assert review["identity_status"] == "NOT_SUBMITTED"
+    assert review["background_check_status"] == "NOT_SUBMITTED"
+    assert review["safety_eligible"] is False
     assert review["safety_eligible"] is False

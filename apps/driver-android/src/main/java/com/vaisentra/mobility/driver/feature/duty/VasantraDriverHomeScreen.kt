@@ -875,9 +875,8 @@ private fun DriverOnboardingSafetyCard(
     modifier: Modifier = Modifier,
     onClick: () -> Unit,
 ) {
-    val identityReady = overview.identityProviderConfigured &&
-        overview.identityVerified && !overview.identityReverificationDue
-    val backgroundReady = overview.backgroundProviderConfigured &&
+    val identityReady = overview.identityVerified && !overview.identityReverificationDue
+    val backgroundReady =
         (overview.backgroundCheckStatus.equals("VERIFIED", true) ||
             overview.backgroundCheckStatus.equals("VERIFIED_POLICE_CLEARED", true))
     val ready = overview.safetyEligible && identityReady && backgroundReady
@@ -896,7 +895,7 @@ private fun DriverOnboardingSafetyCard(
             )
             Spacer(Modifier.height(8.dp))
             Text(
-                text = "Identity: " + if (identityReady) "Verified" else "Pending provider verification",
+                text = "Identity: " + if (identityReady) "Verified" else "Pending independent Admin review",
                 color = if (identityReady) Color(0xFF16834A) else Color(0xFF9A5B00),
                 fontSize = 13.sp,
             )
@@ -909,7 +908,7 @@ private fun DriverOnboardingSafetyCard(
             if (!ready) {
                 Spacer(Modifier.height(8.dp))
                 Text(
-                    text = "Admin document approval does not replace these checks. Duty and ride offers remain blocked until all required checks pass.",
+                    text = overview.safetyBlockReason ?: "Duty and ride offers remain blocked until both independent safety checks pass.",
                     color = Color(0xFF5F6368),
                     fontSize = 12.sp,
                 )

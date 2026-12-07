@@ -1519,6 +1519,7 @@ fun DocumentVaultScreen(onNavigate: (String) -> Unit) {
         "VEHICLE_REGISTRATION" to "Vehicle RC / Reg",
         "INSURANCE" to "Vehicle Insurance",
         "IDENTITY_PROOF" to "Aadhaar / ID Proof",
+        "POLICE_VERIFICATION" to "Police Verification Certificate",
         "COMMERCIAL_PERMIT" to "Commercial Permit",
         "FITNESS_CERTIFICATE" to "Fitness Certificate"
     )

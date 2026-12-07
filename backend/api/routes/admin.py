@@ -1,6 +1,6 @@
 import uuid
 import json
-from typing import Annotated, Optional, List, Dict, Any
+from typing import Annotated, Optional, List, Dict, Any, Literal
 from datetime import datetime, timezone, timedelta
 from fastapi import APIRouter, Depends, Query, HTTPException, status, Request
 from pydantic import BaseModel, Field, ConfigDict, model_validator
@@ -1031,6 +1031,96 @@ async def admin_set_driver_duty(
     db.add(audit)
     await db.commit()
     return result
+
+class DriverSafetyEvidenceSubmissionPayload(BaseModel):
+    verification_type: Literal["IDENTITY", "BACKGROUND"]
+    evidence_document_id: str = Field(..., min_length=1, max_length=36)
+    evidence_reference: str = Field(..., min_length=3, max_length=128)
+    evidence_issued_at: datetime
+    issuing_authority: Optional[str] = Field(default=None, max_length=160)
+    expires_at: Optional[datetime] = None
+    identity_and_live_person_match: bool = False
+
+
+class DriverSafetyEvidenceReviewPayload(BaseModel):
+    decision: Literal["VERIFY", "REJECT"]
+    review_notes: str = Field(..., min_length=10, max_length=2000)
+
+
+class DriverSafetyEvidenceRevocationPayload(BaseModel):
+    reason: str = Field(..., min_length=10, max_length=2000)
+
+
+@router.get("/drivers/{driver_id}/safety-review")
+async def get_driver_safety_review(
+    driver_id: str,
+    admin: User = Depends(get_current_admin),
+    db: AsyncSession = Depends(get_db),
+):
+    return await AdminGovernanceService(db).get_driver_safety_review(driver_id)
+
+
+@router.get("/drivers/{driver_id}/safety-verifications")
+async def list_driver_safety_verifications(
+    driver_id: str,
+    admin: User = Depends(get_current_admin),
+    db: AsyncSession = Depends(get_db),
+):
+    from backend.application.services.driver_safety_verification_service import DriverSafetyVerificationService
+    return await DriverSafetyVerificationService(db).list_for_driver(driver_id)
+
+
+@router.post("/drivers/{driver_id}/safety-verifications", status_code=201)
+async def submit_driver_safety_verification(
+    driver_id: str,
+    payload: DriverSafetyEvidenceSubmissionPayload,
+    admin: User = Depends(get_current_admin),
+    db: AsyncSession = Depends(get_db),
+):
+    from backend.application.services.driver_safety_verification_service import DriverSafetyVerificationService
+    return await DriverSafetyVerificationService(db).submit(
+        driver_id=driver_id,
+        admin_id=admin.id,
+        verification_type=payload.verification_type,
+        evidence_document_id=payload.evidence_document_id,
+        evidence_reference=payload.evidence_reference,
+        evidence_issued_at=payload.evidence_issued_at,
+        issuing_authority=payload.issuing_authority,
+        expires_at=payload.expires_at,
+        identity_and_live_person_match=payload.identity_and_live_person_match,
+    )
+
+
+@router.put("/driver-safety-verifications/{verification_id}/review")
+async def review_driver_safety_verification(
+    verification_id: str,
+    payload: DriverSafetyEvidenceReviewPayload,
+    admin: User = Depends(get_current_admin),
+    db: AsyncSession = Depends(get_db),
+):
+    from backend.application.services.driver_safety_verification_service import DriverSafetyVerificationService
+    return await DriverSafetyVerificationService(db).review(
+        verification_id=verification_id,
+        admin_id=admin.id,
+        decision=payload.decision,
+        review_notes=payload.review_notes,
+    )
+
+
+@router.put("/driver-safety-verifications/{verification_id}/revoke")
+async def revoke_driver_safety_verification(
+    verification_id: str,
+    payload: DriverSafetyEvidenceRevocationPayload,
+    admin: User = Depends(get_current_admin),
+    db: AsyncSession = Depends(get_db),
+):
+    from backend.application.services.driver_safety_verification_service import DriverSafetyVerificationService
+    return await DriverSafetyVerificationService(db).revoke(
+        verification_id=verification_id,
+        admin_id=admin.id,
+        reason=payload.reason,
+    )
+
 
 @router.get("/drivers/{driver_id}/documents")
 async def list_driver_documents(
