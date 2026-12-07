@@ -288,7 +288,12 @@ class CustomerBookingAndOtpUiTest {
                         if (screen == "search") {
                             DestinationSearchScreen(onNavigate = { screen = it })
                         } else {
-                            VehicleFareMatrixScreen(onNavigate = { screen = it })
+                            // This test is scoped to fare-sheet layout and selection.
+                            // Native Mapbox rendering and endpoint access are covered by
+                            // customerMapHome_verifiesLiveMapboxEndpointsAndPreservesManualPickupLock.
+                            CompositionLocalProvider(LocalInspectionMode provides true) {
+                                VehicleFareMatrixScreen(onNavigate = { screen = it })
+                            }
                         }
                     }
                 }
