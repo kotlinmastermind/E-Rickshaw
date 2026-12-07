@@ -48,8 +48,8 @@ class DriverIncentiveService:
             ride_count_stmt = select(func.count()).select_from(Ride).where(
                 Ride.assigned_driver_id == target.driver_id,
                 Ride.status == "COMPLETED",
-                func.coalesce(Ride.completed_at, Ride.created_at) >= start_utc,
-                func.coalesce(Ride.completed_at, Ride.created_at) < end_utc
+                func.coalesce(Ride.completed_at, Ride.requested_at) >= start_utc,
+                func.coalesce(Ride.completed_at, Ride.requested_at) < end_utc
             )
             completed_trips = (await self.db.execute(ride_count_stmt)).scalar_one()
 
