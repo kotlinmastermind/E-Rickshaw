@@ -301,6 +301,9 @@ interface DriverApiService {
     @POST("api/v1/rides/{ride_id}/chat/messages")
     suspend fun sendRideChatMessage(@Path("ride_id") rideId: String, @Body body: ChatMessagePayloadRequest): Response<Map<String, Any>>
 
+    @GET("api/v1/driver-onboarding/overview")
+    suspend fun getDriverOnboardingOverview(): Response<DriverOnboardingOverviewDto>
+
     @GET("api/v1/driver-onboarding/training/curriculum")
     suspend fun getTrainingCurriculum(): Response<List<TrainingModuleDto>>
 

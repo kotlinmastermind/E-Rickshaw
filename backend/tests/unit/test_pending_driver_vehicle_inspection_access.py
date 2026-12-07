@@ -5,11 +5,14 @@ from fastapi import HTTPException
 from sqlalchemy import select
 
 from backend.api.deps import _is_pending_vehicle_inspection_route, get_current_user
+from backend.core.config import settings
 from backend.application.services.admin_service import AdminService
+from backend.application.services.admin_governance_service import AdminGovernanceService
 from backend.application.services.driver_inspection_service import (
     DriverInspectionService,
     STANDARD_CHECKLIST_ITEMS,
 )
+from backend.application.services.driver_onboarding_service import DriverOnboardingService
 from backend.domain.models import (
     DriverDocument,
     DriverProfile,
@@ -60,7 +63,7 @@ def test_pending_driver_inspection_allowlist_rejects_other_operations(method, pa
 
 @pytest.mark.asyncio
 async def test_pending_driver_can_complete_assigned_vehicle_inspection_without_operational_access(
-    db_session, client
+    db_session, client, monkeypatch
 ):
     suffix = uuid.uuid4().hex[:8]
     category = (await db_session.execute(select(VehicleCategory))).scalars().first()
@@ -256,6 +259,45 @@ async def test_pending_driver_can_complete_assigned_vehicle_inspection_without_o
         assert approval["approval_status"] == "APPROVED"
         await db_session.refresh(pending_profile)
         assert pending_profile.approval_status == "APPROVED"
+        assert pending_profile.onboarding_step == "FINAL_REVIEW"
+        # Document approval is not a substitute for separate identity-provider
+        # verification or external police/background screening.
+        assert pending_profile.identity_verified is False
+        assert pending_profile.background_check_status == "PENDING"
+
+        overview = await DriverOnboardingService(db_session).get_onboarding_overview(pending_user.id)
+        assert overview["approval_status"] == "APPROVED"
+        assert overview["onboarding_step"] == "FINAL_REVIEW"
+        background_stage = next(
+            stage for stage in overview["checklist_stages"] if stage["id"] == "STAGE_BACKGROUND"
+        )
+        assert background_stage["status"] == "IN_PROGRESS"
+
+        # A real completed clearance must be shown as completed, never blocked.
+        pending_profile.background_check_status = "VERIFIED_POLICE_CLEARED"
+        await db_session.commit()
+        verified_overview = await DriverOnboardingService(db_session).get_onboarding_overview(
+            pending_user.id
+        )
+        verified_background_stage = next(
+            stage for stage in verified_overview["checklist_stages"]
+            if stage["id"] == "STAGE_BACKGROUND"
+        )
+        # A manually populated legacy status is not provider-backed evidence.
+        assert verified_background_stage["status"] == "IN_PROGRESS"
+        assert verified_overview["background_provider_configured"] is False
+
+        # Admin approval plus documents and inspection still cannot enable duty
+        # while the required verification providers are not integrated.
+        # This test specifically exercises the production fail-closed gate,
+        # not the integration suite's legacy fixture bypass.
+        monkeypatch.setattr(settings, "TESTING", False)
+        safety_blocked = await client.post(
+            "/api/v1/drivers/availability",
+            json={"is_online": True},
+        )
+        assert safety_blocked.status_code == 403
+        assert safety_blocked.headers.get("x-error-code") == "DRIVER_SAFETY_VERIFICATION_PENDING"
     finally:
         app.dependency_overrides.clear()
 
@@ -346,3 +388,38 @@ async def test_inspection_service_rejects_foreign_and_inactive_vehicle_assignmen
         await service.get_or_create_draft_inspection(user.id, inactive_assignment_vehicle.id)
     assert inactive_error.value.status_code == 403
     assert inactive_error.value.headers.get("X-Error-Code") == "VEHICLE_NOT_ASSIGNED"
+
+
+@pytest.mark.asyncio
+async def test_admin_safety_review_fails_closed_without_verification_providers(db_session):
+    suffix = uuid.uuid4().hex[:8]
+    user = User(
+        phone_number=f"+9197{suffix}01",
+        full_name="Provider Gate Driver",
+        role="driver",
+        is_active=True,
+        is_verified=True,
+    )
+    db_session.add(user)
+    await db_session.flush()
+    profile = DriverProfile(
+        user_id=user.id,
+        license_number=f"DL-GATE-{suffix}",
+        approval_status="APPROVED",
+        identity_verified=True,
+        background_check_status="VERIFIED_POLICE_CLEARED",
+    )
+    db_session.add(profile)
+    await db_session.commit()
+
+    review = await AdminGovernanceService(db_session).get_driver_safety_review(profile.id)
+
+    assert review["approval_status"] == "APPROVED"
+    assert review["identity_provider_configured"] is False
+    assert review["background_provider_configured"] is False
+    # A manual review path is available, but legacy profile flags alone are not evidence.
+    assert review["manual_verification_available"] is True
+    assert review["identity_status"] == "NOT_SUBMITTED"
+    assert review["background_check_status"] == "NOT_SUBMITTED"
+    assert review["safety_eligible"] is False
+    assert review["safety_eligible"] is False

@@ -211,16 +211,33 @@ class DriverOnboardingService:
         has_emergency_contact = bool(driver.emergency_contact_name and driver.emergency_contact_phone)
         policy_acknowledged = driver.policy_acknowledged_at is not None
 
-        # Calculate completeness percentage
-        completeness = 0  # No onboarding credit until a real step is completed
-        if driver.identity_verified or has_id:
+        from backend.application.services.driver_safety_gate import (
+            IDENTITY_PROVIDER_CONFIGURED,
+            BACKGROUND_PROVIDER_CONFIGURED,
+            get_current_manual_verification_records,
+        )
+        manual_safety_records = await get_current_manual_verification_records(self.db, driver.id)
+        identity_safety_verified = bool(
+            (IDENTITY_PROVIDER_CONFIGURED and driver.identity_verified and not driver.identity_reverification_due)
+            or (not driver.identity_reverification_due and "IDENTITY" in manual_safety_records)
+        )
+        background_safety_verified = bool(
+            (BACKGROUND_PROVIDER_CONFIGURED and driver.background_check_status in ["VERIFIED", "VERIFIED_POLICE_CLEARED"])
+            or "BACKGROUND" in manual_safety_records
+        )
+
+        # Calculate completeness only from the corresponding independent gate.
+        completeness = 0
+        # A document upload alone is not identity verification. Only a configured
+        # provider result or the two-person manual verification evidence counts.
+        if identity_safety_verified:
             completeness += 20
         if all_docs_verified:
             completeness += 20
         elif len(docs) > 0:
             completeness += min(20, len(docs) * 7)
-        # Background verification is provider-dependent and is never credited
-        # from legacy/default status labels alone.
+        # Legacy status fields alone are never credited; an auditable current
+        # clearance record and the required issue-date hold are mandatory.
         if training_done:
             completeness += 15
         elif passed_modules > 0:
@@ -233,10 +250,19 @@ class DriverOnboardingService:
             completeness += 5
 
         driver.profile_completeness_percentage = min(100, completeness)
+        from backend.application.services.driver_safety_gate import is_driver_safety_verified
+        safety_eligible = await is_driver_safety_verified(driver, self.db)
 
-        # Onboarding stage state machine
+        # Onboarding stage state machine. Admin approval is not duty activation:
+        # every mandatory document, training, inspection, policy and provider gate
+        # must be complete before the profile can become ACTIVE.
         if driver.approval_status == "APPROVED":
-            current_step = "ACTIVE"
+            current_step = (
+                "ACTIVE"
+                if safety_eligible and all_docs_verified and training_done
+                and inspection_done and policy_acknowledged
+                else "FINAL_REVIEW"
+            )
         elif inspection_done and training_done and all_docs_verified and policy_acknowledged:
             current_step = "APPROVED"
         elif inspection_done:
@@ -257,8 +283,8 @@ class DriverOnboardingService:
             {
                 "id": "STAGE_IDENTITY",
                 "title": "Government Identity & Aadhaar",
-                "description": "Biometric verification & photo ID confirmation",
-                "status": "COMPLETED" if driver.identity_verified else "IN_PROGRESS",
+                "description": "Original government ID and applicant identity independently checked",
+                "status": "COMPLETED" if identity_safety_verified else "IN_PROGRESS",
                 "is_mandatory": True
             },
             {
@@ -272,7 +298,7 @@ class DriverOnboardingService:
                 "id": "STAGE_BACKGROUND",
                 "title": "Security & Police Background Clearance",
                 "description": "Criminal record clearance and Master Chauffeur accreditation",
-                "status": "BLOCKED" if driver.background_check_status in ["VERIFIED", "VERIFIED_POLICE_CLEARED"] else "IN_PROGRESS",
+                "status": "COMPLETED" if background_safety_verified else "IN_PROGRESS",
                 "is_mandatory": True
             },
             {
@@ -315,9 +341,18 @@ class DriverOnboardingService:
             "onboarding_step": driver.onboarding_step,
             "profile_completeness_percentage": driver.profile_completeness_percentage,
             "security_badge_id": driver.security_badge_id,
-            "background_check_status": driver.background_check_status,
-            "identity_verified": driver.identity_verified,
+            "background_check_status": (
+                "VERIFIED_POLICE_CLEARED" if background_safety_verified
+                else ("RENEWAL_REQUIRED" if driver.background_check_status in ["VERIFIED", "VERIFIED_POLICE_CLEARED"] else ("PENDING_MANUAL_REVIEW" if driver.background_check_status == "PENDING" else driver.background_check_status))
+            ),
+            "identity_verified": identity_safety_verified,
             "identity_reverification_due": driver.identity_reverification_due,
+            "identity_status": "VERIFIED" if identity_safety_verified else ("REVERIFICATION_REQUIRED" if (driver.identity_reverification_due or driver.identity_verified) else "PENDING_MANUAL_REVIEW"),
+            "identity_provider_configured": IDENTITY_PROVIDER_CONFIGURED,
+            "background_provider_configured": BACKGROUND_PROVIDER_CONFIGURED,
+            "manual_verification_available": True,
+            "safety_eligible": safety_eligible,
+            "safety_block_reason": None if safety_eligible else "Independent identity and police-clearance evidence must be submitted and approved by a second Admin. Police clearance must be at least 7 days old.",
             "last_identity_verified_at": driver.last_identity_verified_at.isoformat() if driver.last_identity_verified_at else None,
             "policy_acknowledged_at": driver.policy_acknowledged_at.isoformat() if driver.policy_acknowledged_at else None,
             "account_deletion_requested": driver.account_deletion_requested,
@@ -329,14 +364,22 @@ class DriverOnboardingService:
     # =========================================================================
     async def get_identity_status(self, user_id: str) -> Dict[str, Any]:
         driver = await self.get_or_create_driver(user_id)
+        from backend.application.services.driver_safety_gate import IDENTITY_PROVIDER_CONFIGURED, get_current_manual_verification_records
+        manual_records = await get_current_manual_verification_records(self.db, driver.id)
+        verified = bool(
+            (IDENTITY_PROVIDER_CONFIGURED and driver.identity_verified and not driver.identity_reverification_due)
+            or (not driver.identity_reverification_due and "IDENTITY" in manual_records)
+        )
         return {
             "driver_id": driver.id,
-            "identity_verified": driver.identity_verified,
+            "identity_verified": verified,
             "identity_reverification_due": driver.identity_reverification_due,
-            "last_verified_at": driver.last_identity_verified_at.isoformat() if driver.last_identity_verified_at else None,
+            "last_verified_at": driver.last_identity_verified_at.isoformat() if verified and driver.last_identity_verified_at else None,
             "security_badge_id": driver.security_badge_id,
             "license_number": driver.license_number,
-            "status": "VERIFIED" if driver.identity_verified else ("REVERIFICATION_REQUIRED" if driver.identity_reverification_due else "PENDING")
+            "provider_configured": IDENTITY_PROVIDER_CONFIGURED,
+            "manual_verification_available": True,
+            "status": "VERIFIED" if verified else ("REVERIFICATION_REQUIRED" if driver.identity_reverification_due else "PENDING_MANUAL_REVIEW")
         }
 
     async def submit_identity_verification(
@@ -346,17 +389,18 @@ class DriverOnboardingService:
             raise HTTPException(status_code=400, detail="Unsupported identity document type.")
         driver = await self.get_or_create_driver(user_id)
         now = utc_now()
-        # Identity checks require an approved verification provider. Never mark a
-        # submission verified merely because the driver supplied an ID number.
+        # Driver-entered ID numbers never verify identity. Admins must review the
+        # uploaded source document and complete the independent in-person check.
         await self.db.commit()
 
         return {
-            "status": "PENDING_PROVIDER",
+            "status": "PENDING_MANUAL_REVIEW",
             "id_type": id_type,
             "id_number_masked": f"***{id_number[-4:]}" if len(id_number) >= 4 else "***",
             "verified_at": None,
             "provider_configured": False,
-            "message": "Identity details received. Verification is pending an approved identity provider review.",
+            "manual_verification_available": True,
+            "message": "Upload a verified identity document. An Admin must compare it with the applicant in person, and a second Admin must approve the safety evidence.",
             "badge_id": driver.security_badge_id
         }
 
@@ -417,7 +461,7 @@ class DriverOnboardingService:
         self, user_id: str, document_type: str, file: UploadFile,
         guidance_confirmed: bool = True
     ) -> Dict[str, Any]:
-        if document_type not in {"DRIVING_LICENSE", "VEHICLE_REGISTRATION", "INSURANCE", "IDENTITY_PROOF"}:
+        if document_type not in {"DRIVING_LICENSE", "VEHICLE_REGISTRATION", "INSURANCE", "IDENTITY_PROOF", "POLICE_VERIFICATION"}:
             raise HTTPException(status_code=400, detail="Unsupported driver document type.")
         driver = await self.get_or_create_driver(user_id)
 
@@ -498,17 +542,30 @@ class DriverOnboardingService:
     # =========================================================================
     async def get_background_check_details(self, user_id: str) -> Dict[str, Any]:
         driver = await self.get_or_create_driver(user_id)
+        from backend.application.services.driver_safety_gate import BACKGROUND_PROVIDER_CONFIGURED, get_current_manual_verification_records
+        manual_records = await get_current_manual_verification_records(self.db, driver.id)
+        record = manual_records.get("BACKGROUND")
+        verified = bool(
+            (BACKGROUND_PROVIDER_CONFIGURED and driver.background_check_status in ["VERIFIED", "VERIFIED_POLICE_CLEARED"])
+            or record
+        )
         return {
             "driver_id": driver.id,
             "security_badge_id": driver.security_badge_id,
-            "background_check_status": "PROVIDER_NOT_CONFIGURED" if driver.background_check_status in ["VERIFIED", "VERIFIED_POLICE_CLEARED"] else driver.background_check_status,
+            "background_check_status": (
+                "VERIFIED_POLICE_CLEARED" if verified
+                else "RENEWAL_REQUIRED" if driver.background_check_status in ["VERIFIED", "VERIFIED_POLICE_CLEARED"]
+                else "PENDING_MANUAL_REVIEW" if driver.background_check_status == "PENDING"
+                else driver.background_check_status
+            ),
             "background_check_date": driver.background_check_date.isoformat() if driver.background_check_date else None,
-            "provider_configured": False,
+            "provider_configured": BACKGROUND_PROVIDER_CONFIGURED,
+            "manual_verification_available": True,
             "academy_certified": False,
             "academy_level": driver.academy_level,
-            "police_clearance_authority": None,
-            "clearance_reference_number": None,
-            "message": "Background verification is not connected to an external screening provider. No clearance is claimed."
+            "police_clearance_authority": record.issuing_authority if record else None,
+            "clearance_reference_number": record.evidence_reference if record else None,
+            "message": "Police clearance is verified from the Admin-approved evidence record." if verified else "Upload an Admin-reviewable police verification certificate. A second Admin must approve it after the 7-day minimum issue-date hold.",
         }
 
     # =========================================================================

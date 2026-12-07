@@ -98,6 +98,7 @@ import com.vaisentra.mobility.driver.data.DailyIncentiveDto
 import com.vaisentra.mobility.driver.data.DispatchOfferDto
 import com.vaisentra.mobility.driver.data.DriverEarningsSummaryDto
 import com.vaisentra.mobility.driver.data.DriverLiveLocation
+import com.vaisentra.mobility.driver.data.DriverOnboardingOverviewDto
 import com.vaisentra.mobility.driver.data.DriverLocationManager
 import com.vaisentra.mobility.driver.data.DriverRepository
 import com.vaisentra.mobility.driver.data.DriverWebSocketClient
@@ -117,6 +118,7 @@ fun VasantraDriverHomeScreen(
     val profile by DriverRepository.profile.collectAsState()
     val earnings by DriverRepository.earnings.collectAsState()
     val dailyTarget by DriverRepository.dailyTarget.collectAsState()
+    var onboardingOverview by remember { mutableStateOf<DriverOnboardingOverviewDto?>(null) }
 
     val hasActiveRide = remember(activeRide?.id, activeRide?.status) {
         activeRide?.isActiveStatus() == true
@@ -186,6 +188,11 @@ fun VasantraDriverHomeScreen(
             launch { DriverRepository.fetchDriverAvailability() }
             launch { DriverRepository.fetchEarningsSummary() }
             launch { DriverRepository.fetchDailyTargets() }
+            launch {
+                DriverRepository.fetchDriverOnboardingOverview().onSuccess { overview ->
+                    onboardingOverview = overview
+                }
+            }
             launch { DriverRepository.fetchActiveRide() }
             launch { DriverRepository.fetchUnreadNotificationsCount() }
         }
@@ -281,6 +288,15 @@ fun VasantraDriverHomeScreen(
                         .fillMaxWidth()
                         .padding(horizontal = 14.dp, vertical = 12.dp)
                 ) {
+                    if (onboardingOverview != null) {
+                        DriverOnboardingSafetyCard(
+                            overview = onboardingOverview!!,
+                            modifier = Modifier.fillMaxWidth(),
+                            onClick = { onNavigate("profile") }
+                        )
+                        Spacer(modifier = Modifier.height(14.dp))
+                    }
+
                     VasantraMapSection(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -848,6 +864,61 @@ private fun VasantraRadarCanvas(location: DriverLiveLocation) {
                 close()
             }
             drawPath(path = navArrow, color = Color(0xFF2563EB))
+        }
+    }
+}
+
+
+@Composable
+private fun DriverOnboardingSafetyCard(
+    overview: DriverOnboardingOverviewDto,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit,
+) {
+    val identityReady = overview.identityVerified && !overview.identityReverificationDue
+    val backgroundReady =
+        (overview.backgroundCheckStatus.equals("VERIFIED", true) ||
+            overview.backgroundCheckStatus.equals("VERIFIED_POLICE_CLEARED", true))
+    val ready = overview.safetyEligible && identityReady && backgroundReady
+    Card(
+        modifier = modifier.clickable(onClick = onClick),
+        shape = RoundedCornerShape(18.dp),
+        colors = CardDefaults.cardColors(containerColor = Color.White),
+        elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
+    ) {
+        Column(Modifier.fillMaxWidth().padding(16.dp)) {
+            Text(
+                text = if (ready) "Safety verification complete" else "Complete driver verification",
+                color = Color(0xFF171717),
+                fontSize = 15.sp,
+                fontWeight = FontWeight.Bold,
+            )
+            Spacer(Modifier.height(8.dp))
+            Text(
+                text = "Identity: " + if (identityReady) "Verified" else "Pending independent Admin review",
+                color = if (identityReady) Color(0xFF16834A) else Color(0xFF9A5B00),
+                fontSize = 13.sp,
+            )
+            Spacer(Modifier.height(4.dp))
+            Text(
+                text = "Police / background check: " + if (backgroundReady) "Verified" else "Pending clearance",
+                color = if (backgroundReady) Color(0xFF16834A) else Color(0xFF9A5B00),
+                fontSize = 13.sp,
+            )
+            if (!ready) {
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    text = overview.safetyBlockReason ?: "Duty and ride offers remain blocked until both independent safety checks pass.",
+                    color = Color(0xFF5F6368),
+                    fontSize = 12.sp,
+                )
+                Text(
+                    text = "View onboarding status",
+                    color = Color(0xFF1769AA),
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Bold,
+                )
+            }
         }
     }
 }

@@ -2252,6 +2252,13 @@
                         <div class="p-3 rounded-xl bg-surface border border-border text-slate-400">Loading persisted driver documents...</div>
                     </div>
                     <div class="border-t border-border pt-3 space-y-2">
+                        <h4 class="text-xs font-bold text-white">Independent Identity & Police Clearance</h4>
+                        <p class="text-[10px] text-amber-glow">Provider APIs are not configured. Use verified source documents only. A different Admin must approve each evidence record. Police clearance must be at least 7 days old. Never enter Aadhaar, PAN or licence numbers as references.</p>
+                        <div id="modal-kyc-safety-verifications" class="space-y-3">
+                            <div class="p-3 rounded-xl bg-surface border border-border text-slate-400">Loading safety verification evidence...</div>
+                        </div>
+                    </div>
+                    <div class="border-t border-border pt-3 space-y-2">
                         <h4 class="text-xs font-bold text-white">Assigned Vehicle Inspection</h4>
                         <div id="modal-kyc-inspections" class="space-y-2">
                             <div class="p-3 rounded-xl bg-surface border border-border text-slate-400">Loading persisted inspection records...</div>
@@ -2275,7 +2282,7 @@
             <div class="flex gap-3 pt-3 border-t border-border">
                 <button onclick="submitDriverApproval('APPROVED')"
                     class="flex-1 py-2.5 rounded-xl bg-emerald-glow text-black font-extrabold text-xs hover:opacity-90 transition-all flex items-center justify-center gap-1.5 shadow-lg shadow-emerald-glow/20">
-                    <i data-lucide="check" class="w-4 h-4"></i> APPROVE PILOT FOR DISPATCH
+                    <i data-lucide="check" class="w-4 h-4"></i> APPROVE ADMIN REVIEW
                 </button>
                 <button onclick="submitDriverApproval('REJECTED')"
                     class="px-4 py-2.5 rounded-xl bg-crimson-dim hover:bg-crimson-dim/80 text-crimson-glow border border-crimson-glow/30 font-bold text-xs transition-all flex items-center gap-1">
@@ -5492,20 +5499,24 @@
             try {
                 const headers = {};
                 if (STATE.adminToken) headers['Authorization'] = 'Bearer ' + STATE.adminToken;
-                const [docsResponse, inspectionsResponse, fleetVehiclesResponse] = await Promise.all([
+                const [docsResponse, inspectionsResponse, fleetVehiclesResponse, safetyResponse] = await Promise.all([
                     fetch('/api/v1/admin/drivers/' + encodeURIComponent(driverId) + '/documents', { headers }),
                     fetch('/api/v1/drivers/vehicle-inspections/admin/driver/' + encodeURIComponent(driverId), { headers }),
-                    fetch('/api/v1/admin/fleet/vehicles?page_size=100', { headers })
+                    fetch('/api/v1/admin/fleet/vehicles?page_size=100', { headers }),
+                    fetch('/api/v1/admin/drivers/' + encodeURIComponent(driverId) + '/safety-verifications', { headers })
                 ]);
                 const docsPayload = docsResponse.ok ? await docsResponse.json() : [];
                 const inspectionsPayload = inspectionsResponse.ok ? await inspectionsResponse.json() : { inspections: [] };
+                const safetyPayload = safetyResponse.ok ? await safetyResponse.json() : { checks: [] };
                 if (!docsResponse.ok) throw new Error(docsPayload.detail || 'Driver documents could not be loaded.');
                 if (!inspectionsResponse.ok) throw new Error(inspectionsPayload.detail || 'Vehicle inspections could not be loaded.');
+                if (!safetyResponse.ok) throw new Error(safetyPayload.detail || 'Safety verification records could not be loaded.');
 
                 docsContainer.replaceChildren();
                 const required = [
                     { label: 'Driving Licence', types: ['DRIVING_LICENSE'] },
                     { label: 'Identity Proof', types: ['IDENTITY_PROOF', 'AADHAAR_CARD', 'AADHAAR', 'PASSPORT', 'VOTER_ID'] },
+                    { label: 'Police Clearance Source Document', types: ['POLICE_VERIFICATION'] },
                     { label: 'Vehicle Registration', types: ['VEHICLE_REGISTRATION', 'RC', 'RC_BOOK'] },
                     { label: 'Vehicle Insurance', types: ['INSURANCE', 'VEHICLE_INSURANCE', 'COMMERCIAL_INSURANCE'] }
                 ];
@@ -5547,6 +5558,8 @@
                         row.querySelector('div').appendChild(actions);
                     });
                 }
+
+                renderDriverSafetyVerificationPanel(driverId, safetyPayload, docs);
 
                 inspectionsContainer.replaceChildren();
                 const inspections = inspectionsPayload.inspections || [];
@@ -5657,6 +5670,183 @@
                 docsContainer.textContent = error.message || 'Driver KYC records could not be loaded.';
                 inspectionsContainer.textContent = 'Inspection records unavailable.';
                 if (fleetVehiclesContainer) fleetVehiclesContainer.textContent = 'Fleet vehicle records unavailable.';
+            }
+        }
+
+        async function renderDriverSafetyVerificationPanel(driverId, payload, docs) {
+            const container = document.getElementById('modal-kyc-safety-verifications');
+            container.replaceChildren();
+            const checks = Array.isArray(payload.checks) ? payload.checks : [];
+            const identity = checks.find(item => item.verification_type === 'IDENTITY' && item.is_current);
+            const background = checks.find(item => item.verification_type === 'BACKGROUND' && item.is_current);
+            [
+                ['Identity', identity],
+                ['Police clearance', background]
+            ].forEach(([label, item]) => {
+                const row = renderKycRecordRow(container, label,
+                    item ? (item.status || item.record_status) : 'NOT_SUBMITTED',
+                    item ? ((item.verification_method || 'Manual evidence') + ' · ' + (item.review_notes || 'Review status persisted')) : 'No current evidence record');
+                if (item && item.record_status === 'PENDING_REVIEW' && item.status === 'PENDING_REVIEW') {
+                    const actions = document.createElement('div');
+                    actions.className = 'flex gap-2 mt-2';
+                    const approve = document.createElement('button');
+                    approve.type = 'button';
+                    approve.className = 'px-2 py-1 rounded bg-emerald-glow text-black text-[10px] font-bold';
+                    approve.textContent = 'Approve (second Admin)';
+                    approve.addEventListener('click', () => reviewDriverSafetyEvidence(item.id, 'VERIFY', driverId));
+                    const reject = document.createElement('button');
+                    reject.type = 'button';
+                    reject.className = 'px-2 py-1 rounded bg-crimson-dim text-crimson-glow text-[10px] font-bold';
+                    reject.textContent = 'Reject';
+                    reject.addEventListener('click', () => reviewDriverSafetyEvidence(item.id, 'REJECT', driverId));
+                    actions.append(approve, reject);
+                    row.querySelector('div').appendChild(actions);
+                } else if (item && item.record_status === 'VERIFIED' && item.status === 'VERIFIED') {
+                    const revoke = document.createElement('button');
+                    revoke.type = 'button';
+                    revoke.className = 'mt-2 px-2 py-1 rounded bg-crimson-dim text-crimson-glow text-[10px] font-bold';
+                    revoke.textContent = 'Revoke evidence';
+                    revoke.addEventListener('click', () => revokeDriverSafetyEvidence(item.id, driverId));
+                    row.querySelector('div').appendChild(revoke);
+                }
+            });
+
+            const makeEvidenceForm = (kind, title, matchingTypes) => {
+                const available = docs.filter(doc => matchingTypes.includes(String(doc.document_type || '').toUpperCase()) &&
+                    String(doc.verification_status || '').toUpperCase() === 'VERIFIED');
+                const panel = document.createElement('form');
+                panel.className = 'p-3 rounded-xl bg-surface border border-border space-y-2';
+                const heading = document.createElement('div');
+                heading.className = 'text-xs font-bold text-white';
+                heading.textContent = 'Submit ' + title + ' evidence';
+                panel.appendChild(heading);
+                const select = document.createElement('select');
+                select.required = true;
+                select.className = 'w-full bg-card border border-border rounded-lg px-2 py-2 text-xs text-white';
+                const defaultOption = document.createElement('option');
+                defaultOption.value = '';
+                defaultOption.textContent = available.length ? 'Select verified source document' : 'No verified matching document — upload and review it first';
+                select.appendChild(defaultOption);
+                available.forEach(doc => {
+                    const option = document.createElement('option');
+                    option.value = doc.id;
+                    option.textContent = (doc.document_type || 'Document') + ' · ' + (doc.file_name || doc.id);
+                    select.appendChild(option);
+                });
+                panel.appendChild(select);
+
+                const reference = document.createElement('input');
+                reference.required = true;
+                reference.maxLength = 128;
+                reference.className = 'w-full bg-card border border-border rounded-lg px-2 py-2 text-xs text-white';
+                reference.placeholder = kind === 'IDENTITY' ? 'Internal reference, e.g. IN-PERSON-REVIEW-2026' : 'Police certificate / acknowledgement reference';
+                panel.appendChild(reference);
+
+                let authority = null;
+                if (kind === 'BACKGROUND') {
+                    authority = document.createElement('input');
+                    authority.required = true;
+                    authority.maxLength = 160;
+                    authority.className = reference.className;
+                    authority.placeholder = 'Issuing police station / authority';
+                    panel.appendChild(authority);
+                }
+                const issued = document.createElement('input');
+                issued.type = 'date';
+                issued.required = true;
+                issued.className = reference.className;
+                if (kind === 'BACKGROUND') {
+                    issued.max = new Date(Date.now() - 7 * 86400000).toISOString().slice(0, 10);
+                    issued.value = issued.max;
+                    issued.title = 'The police clearance must be at least seven days old.';
+                } else {
+                    issued.value = new Date().toISOString().slice(0, 10);
+                }
+                panel.appendChild(issued);
+
+                let attestation = null;
+                if (kind === 'IDENTITY') {
+                    const label = document.createElement('label');
+                    label.className = 'flex items-start gap-2 text-[10px] text-slate-300';
+                    attestation = document.createElement('input');
+                    attestation.type = 'checkbox';
+                    attestation.required = true;
+                    label.append(attestation, document.createTextNode('I checked the original identity document and matched its photo to the applicant in person.'));
+                    panel.appendChild(label);
+                }
+                const submit = document.createElement('button');
+                submit.type = 'submit';
+                submit.disabled = available.length === 0;
+                submit.className = 'px-3 py-2 rounded-lg bg-cyan-glow text-black text-[10px] font-extrabold disabled:opacity-40';
+                submit.textContent = 'Submit for second Admin approval';
+                panel.appendChild(submit);
+                panel.addEventListener('submit', async event => {
+                    event.preventDefault();
+                    const body = {
+                        verification_type: kind,
+                        evidence_document_id: select.value,
+                        evidence_reference: reference.value.trim(),
+                        evidence_issued_at: new Date(issued.value + 'T00:00:00.000Z').toISOString(),
+                        identity_and_live_person_match: kind === 'IDENTITY' ? Boolean(attestation && attestation.checked) : false
+                    };
+                    if (authority) body.issuing_authority = authority.value.trim();
+                    try {
+                        const headers = { 'Content-Type': 'application/json' };
+                        if (STATE.adminToken) headers.Authorization = 'Bearer ' + STATE.adminToken;
+                        const response = await fetch('/api/v1/admin/drivers/' + encodeURIComponent(driverId) + '/safety-verifications', {
+                            method: 'POST', headers, body: JSON.stringify(body)
+                        });
+                        const result = await response.json().catch(() => ({}));
+                        if (!response.ok) throw new Error(result.detail || 'Safety evidence submission failed.');
+                        showToast(title + ' evidence submitted. A different Admin must approve it.');
+                        await loadDriverKycDetails(driverId);
+                    } catch (error) {
+                        showToast(error.message || 'Safety evidence submission failed.', 'error');
+                    }
+                });
+                container.appendChild(panel);
+            };
+
+            makeEvidenceForm('IDENTITY', 'identity', ['IDENTITY_PROOF', 'AADHAAR', 'AADHAAR_CARD', 'PASSPORT', 'VOTER_ID']);
+            makeEvidenceForm('BACKGROUND', 'police clearance', ['POLICE_VERIFICATION']);
+        }
+
+        async function reviewDriverSafetyEvidence(verificationId, decision, driverId) {
+            const promptText = decision === 'VERIFY'
+                ? 'Record the independent verification notes (minimum 10 characters):'
+                : 'Enter the reason for rejecting this evidence (minimum 10 characters):';
+            const reviewNotes = window.prompt(promptText);
+            if (!reviewNotes || reviewNotes.trim().length < 10) return;
+            try {
+                const headers = { 'Content-Type': 'application/json' };
+                if (STATE.adminToken) headers.Authorization = 'Bearer ' + STATE.adminToken;
+                const response = await fetch('/api/v1/admin/driver-safety-verifications/' + encodeURIComponent(verificationId) + '/review', {
+                    method: 'PUT', headers, body: JSON.stringify({ decision, review_notes: reviewNotes.trim() })
+                });
+                const result = await response.json().catch(() => ({}));
+                if (!response.ok) throw new Error(result.detail || 'Safety verification review failed.');
+                showToast(decision === 'VERIFY' ? 'Independent safety evidence approved.' : 'Safety evidence rejected.');
+                await loadDriverKycDetails(driverId);
+            } catch (error) {
+                showToast(error.message || 'Safety verification review failed.', 'error');
+            }
+        }
+
+        async function revokeDriverSafetyEvidence(verificationId, driverId) {
+            const reason = window.prompt('Enter the revocation reason (minimum 10 characters):');
+            if (!reason || reason.trim().length < 10) return;
+            try {
+                const headers = { 'Content-Type': 'application/json' };
+                if (STATE.adminToken) headers.Authorization = 'Bearer ' + STATE.adminToken;
+                const response = await fetch('/api/v1/admin/driver-safety-verifications/' + encodeURIComponent(verificationId) + '/revoke', {
+                    method: 'PUT', headers, body: JSON.stringify({ reason: reason.trim() })
+                });
+                const result = await response.json().catch(() => ({}));
+                if (!response.ok) throw new Error(result.detail || 'Safety evidence revocation failed.');
+                showToast('Safety evidence revoked. Driver duty is blocked until new evidence is approved.');
+                await loadDriverKycDetails(driverId);
+            } catch (error) {
+                showToast(error.message || 'Safety evidence revocation failed.', 'error');
             }
         }
 

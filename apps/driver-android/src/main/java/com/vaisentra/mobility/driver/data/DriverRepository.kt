@@ -1213,6 +1213,22 @@ object DriverRepository {
         }
     }
 
+    suspend fun fetchDriverOnboardingOverview(): Result<DriverOnboardingOverviewDto> {
+        return try {
+            val response = DriverNetworkClient.apiService.getDriverOnboardingOverview()
+            val body = response.body()
+            if (response.isSuccessful && body != null) {
+                Result.success(body)
+            } else {
+                Result.failure(IllegalStateException("getDriverOnboardingOverview failed: HTTP ${response.code()}"))
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
     suspend fun fetchDriverProfile(): Result<DriverProfileDto> {
         return try {
             val res = DriverNetworkClient.apiService.getProfile()

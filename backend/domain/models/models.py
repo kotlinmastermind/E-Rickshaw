@@ -205,6 +205,41 @@ class DriverDocument(Base):
     driver: Mapped["DriverProfile"] = relationship(back_populates="documents")
 
 
+class DriverSafetyVerification(Base):
+    """Append-only evidence trail for manual driver safety verification."""
+    __tablename__ = "driver_safety_verifications"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=generate_uuid)
+    driver_id: Mapped[str] = mapped_column(String(36), ForeignKey("driver_profiles.id", ondelete="CASCADE"), nullable=False, index=True)
+    verification_type: Mapped[str] = mapped_column(String(24), nullable=False)  # IDENTITY, BACKGROUND
+    verification_method: Mapped[str] = mapped_column(String(48), nullable=False)
+    status: Mapped[str] = mapped_column(String(24), nullable=False, default="PENDING_REVIEW")
+    evidence_document_id: Mapped[str] = mapped_column(String(36), ForeignKey("driver_documents.id", ondelete="RESTRICT"), nullable=False)
+    evidence_reference: Mapped[str] = mapped_column(String(128), nullable=False)
+    issuing_authority: Mapped[Optional[str]] = mapped_column(String(160), nullable=True)
+    evidence_issued_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    expires_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    submitted_by: Mapped[str] = mapped_column(String(36), ForeignKey("users.id", ondelete="RESTRICT"), nullable=False)
+    reviewed_by: Mapped[Optional[str]] = mapped_column(String(36), ForeignKey("users.id", ondelete="RESTRICT"), nullable=True)
+    reviewed_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    review_notes: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    is_current: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, onupdate=utc_now, nullable=False)
+
+    __table_args__ = (
+        CheckConstraint("verification_type IN ('IDENTITY', 'BACKGROUND')", name="ck_driver_safety_verification_type"),
+        CheckConstraint("status IN ('PENDING_REVIEW', 'VERIFIED', 'REJECTED', 'REVOKED')", name="ck_driver_safety_verification_status"),
+        Index(
+            "uq_driver_safety_verification_current_type",
+            "driver_id", "verification_type", unique=True,
+            postgresql_where=text("is_current = true"),
+            sqlite_where=text("is_current = 1"),
+        ),
+        Index("ix_driver_safety_verification_driver_status", "driver_id", "status", "is_current"),
+    )
+
+
 class VehicleCategory(Base):
     __tablename__ = "vehicle_categories"
 
