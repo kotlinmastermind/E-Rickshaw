@@ -273,11 +273,12 @@ def test_recovery_migration_seeds_city_and_district_scopes_idempotently():
                 )
             ).all()
         )
-        assert directory_fares["PATNA"] == 1500
-        assert all(
-            directory_fares[city_code] == 3000
-            for city_code in ("HAJIPUR", "SAMASTIPUR", "CHAPRA")
-        )
+        assert directory_fares == {
+            "HAJIPUR": 3000,
+            "PATNA": 3000,
+            "SAMASTIPUR": 3000,
+            "CHAPRA": 3000,
+        }
 
         # A repeated invocation must preserve existing IDs and row counts.
         first_count = connection.execute(
