@@ -1,15 +1,15 @@
 """Add district-scoped tariff fallback and the initial Bihar district directory.
 
-Revision ID: 20261209_01
+Revision ID: 20261208_02
 Revises: 20261208_01
-Create Date: 2026-12-09
+Create Date: 2026-12-08
 """
 import uuid
 
 from alembic import op
 import sqlalchemy as sa
 
-revision = "20261209_01"
+revision = "20261208_02"
 down_revision = "20261208_01"
 branch_labels = None
 depends_on = None
