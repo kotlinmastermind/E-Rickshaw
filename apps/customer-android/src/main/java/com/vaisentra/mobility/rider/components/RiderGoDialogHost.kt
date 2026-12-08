@@ -348,17 +348,42 @@ private fun SosEmergencyPopup() {
 // 3. Promo Voucher Applied
 @Composable
 private fun PromoAppliedPopup() {
-    NeoCard(borderColor = EmeraldGreen) {
-        Text(text = "🎉 Promo Code Applied!", color = EmeraldGreen, fontSize = 18.sp, fontWeight = FontWeight.Bold)
-        Spacer(modifier = Modifier.height(8.dp))
-        Text(text = "Code 'ELECTRIC100' saved you ₹65.00 on this trip.", color = TextMuted, fontSize = 13.sp)
-        Spacer(modifier = Modifier.height(16.dp))
-        NeoBadge(text = "INSTANT DISCOUNT: -₹65.00", backgroundColor = EmeraldGlow, textColor = EmeraldGreen)
-        Spacer(modifier = Modifier.height(20.dp))
-        NeoButton(text = "Apply Savings", backgroundColor = EmeraldGreen, onClick = {
-            DialogController.dismiss()
-            DialogController.showToast("ELECTRIC100 applied to current fare.")
-        })
+    val draft by RiderRepository.bookingDraft.collectAsState()
+    val appliedCode = draft.promoCode?.trim().orEmpty()
+    val discountRupees = draft.promoDiscountRupees
+
+    NeoCard(borderColor = if (appliedCode.isNotEmpty()) EmeraldGreen else AmberGold) {
+        if (appliedCode.isNotEmpty() && discountRupees != null) {
+            Text(text = "🎉 Promo Code Applied!", color = EmeraldGreen, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+            Spacer(modifier = Modifier.height(8.dp))
+            Text(
+                text = "Code '$appliedCode' validated with ₹${"%.2f".format(discountRupees)} discount for this trip.",
+                color = TextMuted,
+                fontSize = 13.sp
+            )
+            Spacer(modifier = Modifier.height(16.dp))
+            NeoBadge(
+                text = "VALIDATED DISCOUNT: -₹${"%.2f".format(discountRupees)}",
+                backgroundColor = EmeraldGlow,
+                textColor = EmeraldGreen
+            )
+            Spacer(modifier = Modifier.height(20.dp))
+            NeoButton(text = "Done", backgroundColor = EmeraldGreen, onClick = {
+                DialogController.dismiss()
+            })
+        } else {
+            Text(text = "Promo Code Required", color = AmberGold, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+            Spacer(modifier = Modifier.height(8.dp))
+            Text(
+                text = "No validated promo code is active for this trip. Validate a real promo code from Promos & Coupons.",
+                color = TextMuted,
+                fontSize = 13.sp
+            )
+            Spacer(modifier = Modifier.height(20.dp))
+            NeoButton(text = "Close", backgroundColor = SurfaceDark, onClick = {
+                DialogController.dismiss()
+            })
+        }
     }
 }
 
@@ -433,7 +458,7 @@ private fun SplitFarePopup() {
     val scope = rememberCoroutineScope()
     val activeRide by RiderRepository.activeRide.collectAsState()
     val rideId = activeRide?.id.orEmpty()
-    val totalFare = activeRide?.fare?.takeIf { it > 0.0 } ?: 129.0
+    val totalFare = activeRide?.fare?.takeIf { it > 0.0 }
 
     var phoneInput by remember { mutableStateOf("") }
     var isSubmitting by remember { mutableStateOf(false) }
@@ -442,14 +467,18 @@ private fun SplitFarePopup() {
         phoneInput.split(",").map { it.trim() }.filter { it.isNotBlank() }
     }
     val splitCount = phones.size + 1
-    val sharePerPerson = if (splitCount > 0) totalFare / splitCount else totalFare
+    val sharePerPerson = if (totalFare != null && splitCount > 0) totalFare / splitCount else null
 
     NeoCard {
         Text(text = "➗ Split Fare with Co-Riders", color = TextWhite, fontSize = 18.sp, fontWeight = FontWeight.Bold)
         Spacer(modifier = Modifier.height(8.dp))
         Text(
-            text = "Total Trip Fare: ₹${"%.2f".format(totalFare)}. Divided among $splitCount riders (₹${"%.2f".format(sharePerPerson)} per person via UPI).",
-            color = TextMuted,
+            text = if (totalFare != null && sharePerPerson != null) {
+                "Total Trip Fare: ₹${"%.2f".format(totalFare)}. Divided among $splitCount riders (₹${"%.2f".format(sharePerPerson)} per person via UPI)."
+            } else {
+                "Authoritative trip fare is currently unavailable. Split fare cannot be calculated until an active ride fare is available."
+            },
+            color = if (totalFare != null) TextMuted else AmberGold,
             fontSize = 13.sp
         )
         Spacer(modifier = Modifier.height(14.dp))
@@ -463,7 +492,7 @@ private fun SplitFarePopup() {
         NeoButton(
             text = if (isSubmitting) "Queuing Requests..." else "Send Split Requests (${phones.size})",
             backgroundColor = SapphirePrimary,
-            enabled = phones.isNotEmpty() && rideId.isNotBlank() && !isSubmitting,
+            enabled = totalFare != null && phones.isNotEmpty() && rideId.isNotBlank() && !isSubmitting,
             onClick = {
                 isSubmitting = true
                 scope.launch {
@@ -473,7 +502,8 @@ private fun SplitFarePopup() {
                     isSubmitting = false
                     if (res.isSuccess) {
                         DialogController.dismiss()
-                        DialogController.showToast("Split requests sent! ₹${"%.2f".format(sharePerPerson)} / rider.")
+                        val perRiderLabel = sharePerPerson?.let { " ₹${"%.2f".format(it)} / rider." } ?: ""
+                        DialogController.showToast("Split requests sent!$perRiderLabel")
                     } else {
                         DialogController.showToast("Failed to initiate split: ${res.exceptionOrNull()?.message ?: "Check ride status"}")
                     }

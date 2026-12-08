@@ -97,6 +97,13 @@ class DriverSignupPayload(BaseModel):
     username: Optional[str] = Field(default=None)
     license_number: str = Field(..., min_length=6, max_length=50, description="Actual driving licence number.")
     vehicle_type: str = Field(..., min_length=1, description="ID or code of an existing active vehicle category.")
+    state_code: Optional[str] = Field(default=None, max_length=8)
+    state_name: Optional[str] = Field(default=None, max_length=80)
+    city_name: Optional[str] = Field(default=None, max_length=128)
+    locality_name: Optional[str] = Field(default=None, max_length=120)
+    postal_code: Optional[str] = Field(default=None, max_length=10)
+    home_latitude: Optional[float] = Field(default=None, ge=-90.0, le=90.0)
+    home_longitude: Optional[float] = Field(default=None, ge=-180.0, le=180.0)
 
 class UnifiedLoginPayload(BaseModel):
     login_type: str = Field(default="PASSWORD")

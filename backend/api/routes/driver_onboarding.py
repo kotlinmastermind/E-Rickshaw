@@ -484,15 +484,30 @@ async def submit_driver_service_area_request(
     # immediately. New/unknown localities remain pending until a real polygon
     # and active tariff are configured by an administrator.
     if driver.approval_status == "APPROVED" and user.is_active:
-        from sqlalchemy import or_
+        from sqlalchemy import and_, or_
         from backend.domain.models import (
             DriverServiceAreaAssignment, FareRule, VehicleCategory, GeofenceZoneAudit,
-            DriverVehicleAssignment, Vehicle,
+            DriverVehicleAssignment, Vehicle, MultiCityOperatingConfig,
         )
         from backend.application.services.service_area_service import ServiceAreaService
         try:
             zone = await ServiceAreaService(db).resolve_point(payload.latitude, payload.longitude)
             now = datetime.now(timezone.utc)
+            district_code = (await db.execute(
+                select(MultiCityOperatingConfig.district_code).where(
+                    MultiCityOperatingConfig.city_code == zone.city_code,
+                    MultiCityOperatingConfig.is_active.is_(True),
+                ).limit(1)
+            )).scalar_one_or_none()
+            tariff_scope = FareRule.city_code == zone.city_code
+            if district_code:
+                tariff_scope = or_(
+                    tariff_scope,
+                    and_(
+                        FareRule.city_code.is_(None),
+                        FareRule.district_code == district_code,
+                    ),
+                )
             tariff_id = (await db.execute(
                 select(FareRule.id)
                 .join(VehicleCategory, VehicleCategory.id == FareRule.category_id)
@@ -502,7 +517,7 @@ async def submit_driver_service_area_request(
                     DriverVehicleAssignment.driver_id == driver.id,
                     DriverVehicleAssignment.is_active.is_(True),
                     Vehicle.is_active.is_(True),
-                    FareRule.city_code == zone.city_code,
+                    tariff_scope,
                     FareRule.is_active.is_(True),
                     FareRule.workflow_status.in_(["ACTIVE", "APPROVED"]),
                     FareRule.effective_from <= now,

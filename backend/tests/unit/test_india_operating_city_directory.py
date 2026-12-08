@@ -441,6 +441,13 @@ def test_admin_spa_connects_india_operating_city_workflows():
         "submitCreateFareDraft",
         "approveFareDraft",
         "activateFareDraft",
+        "fare-draft-scope",
+        "fare-draft-district",
+        "fare-draft-cancellation",
+        "fare-draft-tax",
+        "fare-draft-inter-city",
+        "district_code",
+        "district_name",
         "/api/v1/admin/fares",
     ):
         assert required_token in admin_html, f"Missing expected Admin SPA wiring: {required_token}"

@@ -83,7 +83,12 @@ data class DriverSignupRequest(
     @SerializedName("license_number") val licenseNumber: String,
     @SerializedName("vehicle_type") val vehicleType: String,
     @SerializedName("email") val email: String? = null,
-    @SerializedName("username") val username: String? = null
+    @SerializedName("username") val username: String? = null,
+    @SerializedName("state_code") val stateCode: String? = null,
+    @SerializedName("state_name") val stateName: String? = null,
+    @SerializedName("city_name") val cityName: String? = null,
+    @SerializedName("locality_name") val localityName: String? = null,
+    @SerializedName("postal_code") val postalCode: String? = null
 )
 
 data class VehicleCategoryDto(

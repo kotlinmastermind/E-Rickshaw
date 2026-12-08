@@ -200,6 +200,7 @@ __all__ = [
     "GeofenceZoneAudit",
     "DriverServiceAreaAssignment",
     "DriverServiceAreaRequest",
+    "ServiceAreaCorridor",
     "GiftCard",
     "GiftCardTransaction",
     "HelpArticleRating",

@@ -686,6 +686,7 @@ class LocationOpsService:
         outside = []
         nearest_border_distance_km = 0.0
         nearest_hub = "Aerocity Chauffeur Staging Hub"
+        route_meta = None
 
         if service_zones:
             for label, lat, lng in points_to_check:
@@ -702,7 +703,7 @@ class LocationOpsService:
             service_area_service = ServiceAreaService(self.db)
             try:
                 if dest_latitude is not None and dest_longitude is not None:
-                    await service_area_service.resolve_route(
+                    route_meta = await service_area_service.evaluate_route_serviceability(
                         pickup_lat=latitude,
                         pickup_lng=longitude,
                         destination_lat=dest_latitude,
@@ -713,11 +714,22 @@ class LocationOpsService:
                 eligible = not restricted
                 status = "ELIGIBLE" if eligible else "RESTRICTED"
                 if eligible:
-                    explanation = (
-                        "Both pickup and destination locations fall within our active Grand Chauffeur coverage zone."
-                        if dest_latitude is not None
-                        else "Pickup location falls within our active Grand Chauffeur coverage zone."
-                    )
+                    if route_meta is not None and route_meta.drop_off_only:
+                        explanation = (
+                            f"Pickup is inside active {route_meta.origin_city_code} coverage and drop-outside-coverage "
+                            f"is permitted up to {route_meta.max_trip_distance_km:.0f} km."
+                        )
+                    elif route_meta is not None and route_meta.trip_scope != "SAME_AREA":
+                        explanation = (
+                            f"Authorized {route_meta.trip_scope.lower().replace('_', '-')} journey from "
+                            f"{route_meta.origin_city_code} to {route_meta.destination_city_code or 'destination'}."
+                        )
+                    else:
+                        explanation = (
+                            "Both pickup and destination locations fall within active operational coverage."
+                            if dest_latitude is not None
+                            else "Pickup location falls within active operational coverage."
+                        )
                 else:
                     explanation = "Selected location falls inside an active restricted zone."
             except HTTPException as exc:
@@ -728,10 +740,13 @@ class LocationOpsService:
                     "BOUNDARY_CONFLICT" if exc.status_code == 409
                     else ("RESTRICTED" if restricted else "OUT_OF_ZONE")
                 )
-                if outside:
+                if "distance" in str(exc.detail).lower() and "exceeds" in str(exc.detail).lower():
+                    status = "DISTANCE_LIMIT_EXCEEDED"
+                    explanation = str(exc.detail)
+                elif outside:
                     explanation = (
-                        f"Selected {', '.join(outside)} is approximately {nearest_border_distance_km} km outside active city boundaries. "
-                        f"To proceed, please set pickup within licensed zones or coordinate a cross-border dispatch via concierge."
+                        f"Selected {', '.join(outside)} is approximately {nearest_border_distance_km} km outside active service boundaries. "
+                        f"{exc.detail}"
                     )
                 else:
                     explanation = str(exc.detail)
@@ -782,6 +797,14 @@ class LocationOpsService:
             "status": status,
             "eligible": eligible,
             "coverage_configured": bool(service_zones),
+            "trip_scope": route_meta.trip_scope if route_meta is not None else ("SAME_AREA" if eligible else None),
+            "drop_off_only": route_meta.drop_off_only if route_meta is not None else False,
+            "origin_service_area_id": route_meta.origin_zone.id if route_meta is not None else None,
+            "origin_city_code": route_meta.origin_city_code if route_meta is not None else None,
+            "destination_service_area_id": route_meta.destination_zone.id if (route_meta is not None and route_meta.destination_zone) else None,
+            "destination_city_code": route_meta.destination_city_code if route_meta is not None else None,
+            "corridor_id": route_meta.corridor_id if route_meta is not None else None,
+            "max_trip_distance_km": route_meta.max_trip_distance_km if route_meta is not None else None,
             "outside_points": outside,
             "nearest_border_distance_km": nearest_border_distance_km if outside else 0.0,
             "nearest_relay_hub": nearest_hub,

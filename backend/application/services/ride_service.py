@@ -273,13 +273,15 @@ class RideService:
 
         from backend.application.services.service_area_service import ServiceAreaService
         service_areas = ServiceAreaService(self.db)
-        service_area = await service_areas.resolve_route(
+        serviceability = await service_areas.evaluate_route_serviceability(
             pickup_lat=estimate.pickup_latitude,
             pickup_lng=estimate.pickup_longitude,
             destination_lat=estimate.destination_latitude,
             destination_lng=estimate.destination_longitude,
             lock_for_booking=True,
+            actual_route_distance_km=estimate.distance_km,
         )
+        service_area = serviceability.origin_zone
         for stop_data in stops or []:
             try:
                 stop_lat = float(stop_data["latitude"])
@@ -288,7 +290,7 @@ class RideService:
                 raise HTTPException(status_code=400, detail="Each intermediate stop requires valid latitude and longitude coordinates.")
             if not (-90 <= stop_lat <= 90 and -180 <= stop_lng <= 180):
                 raise HTTPException(status_code=400, detail="Intermediate stop coordinates are outside valid geographic ranges.")
-            await service_areas.require_point_in_area(service_area.id, stop_lat, stop_lng)
+            await service_areas.require_stop_allowed(serviceability, stop_lat, stop_lng)
 
         now = datetime.now(timezone.utc)
 
@@ -338,6 +340,9 @@ class RideService:
             vehicle_category_id=estimate.category_id,
             fare_rule_id=estimate.fare_rule_id,
             service_area_id=service_area.id,
+            destination_service_area_id=serviceability.destination_zone.id if serviceability.destination_zone else None,
+            corridor_id=serviceability.corridor_id,
+            trip_scope=serviceability.trip_scope,
             status=RideStatus.REQUESTED.value,
             pickup_address=pickup_address,
             pickup_latitude=estimate.pickup_latitude,

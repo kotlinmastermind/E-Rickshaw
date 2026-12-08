@@ -53,6 +53,10 @@ import androidx.compose.material3.TextButton
 fun ReferEarnScreen(onNavigate: (String) -> Unit) {
     val loyalty by RiderRepository.loyalty.collectAsState()
 
+    LaunchedEffect(Unit) {
+        RiderRepository.fetchLoyaltySummary()
+    }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -94,21 +98,31 @@ fun ReferEarnScreen(onNavigate: (String) -> Unit) {
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = loyalty.referralCode,
-                    color = EmeraldGreen,
+                    text = loyalty.referralCode.ifBlank { "Unavailable" },
+                    color = if (loyalty.referralCode.isNotBlank()) EmeraldGreen else TextMuted,
                     fontSize = 24.sp,
                     fontWeight = FontWeight.ExtraBold,
                     modifier = Modifier.weight(1f),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
-                NeoBadge(text = "COPY CODE", backgroundColor = EmeraldGlow, textColor = EmeraldGreen)
+                NeoBadge(
+                    text = if (loyalty.referralCode.isNotBlank()) "COPY CODE" else "UNAVAILABLE",
+                    backgroundColor = EmeraldGlow,
+                    textColor = EmeraldGreen
+                )
             }
         }
         Spacer(modifier = Modifier.height(20.dp))
-        NeoButton(text = "Share Referral Link via WhatsApp", onClick = {
-            DialogController.showToast("Referral link shared to WhatsApp contacts!")
-        }, backgroundColor = EmeraldGreen, icon = "💬")
+        NeoButton(
+            text = "Share Referral Link via WhatsApp",
+            enabled = loyalty.referralCode.isNotBlank(),
+            onClick = {
+                DialogController.showToast("Referral link shared to WhatsApp contacts!")
+            },
+            backgroundColor = EmeraldGreen,
+            icon = "💬"
+        )
     }
 }
 
@@ -139,15 +153,19 @@ fun GreenClubLoyaltyScreen(onNavigate: (String) -> Unit) {
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = loyalty.tierName,
-                    color = AmberGold,
+                    text = loyalty.tierName.ifBlank { "Unavailable" },
+                    color = if (loyalty.tierName.isNotBlank()) AmberGold else TextMuted,
                     fontSize = 18.sp,
                     fontWeight = FontWeight.Bold,
                     modifier = Modifier.weight(1f),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
-                NeoBadge(text = "GOLD COMMUTER", backgroundColor = AmberGold.copy(alpha = 0.2f), textColor = AmberGold)
+                NeoBadge(
+                    text = if (loyalty.tierName.isNotBlank()) loyalty.tierName.uppercase() else "UNAVAILABLE",
+                    backgroundColor = AmberGold.copy(alpha = 0.2f),
+                    textColor = AmberGold
+                )
             }
             Spacer(modifier = Modifier.height(12.dp))
             Text(text = "🌱 Total Carbon Offset: ${loyalty.co2OffsetKg} kg CO₂ saved", color = EmeraldGreen, fontSize = 14.sp, fontWeight = FontWeight.Bold)

@@ -5,6 +5,7 @@ and surge multipliers at runtime directly from backend without requiring a new c
 """
 import uuid
 import pytest
+from fastapi import HTTPException
 from datetime import datetime, timezone
 from httpx import AsyncClient, ASGITransport
 from sqlalchemy import select
@@ -12,7 +13,7 @@ from sqlalchemy import select
 from backend.main import app
 from backend.api.deps import get_current_admin, get_current_user, get_current_customer
 from backend.domain.models import (
-    User, VehicleCategory, FareRule, AuditLog, CustomerProfile
+    User, VehicleCategory, FareRule, AuditLog, CustomerProfile, MultiCityOperatingConfig
 )
 
 @pytest.mark.asyncio
@@ -33,6 +34,15 @@ async def test_admin_runtime_fare_update_reflects_immediately_in_estimates(db_se
         is_active=True
     )
     db_session.add(cat)
+    delhi_entry = (await db_session.execute(
+        select(MultiCityOperatingConfig).where(MultiCityOperatingConfig.city_code == "DELHI_NCR")
+    )).scalar_one_or_none()
+    if delhi_entry is None:
+        db_session.add(MultiCityOperatingConfig(
+            city_code="DELHI_NCR", city_name="Delhi NCR", district_code="DELHI",
+            district_name="Delhi", state_code="DL", country="IND",
+            timezone="Asia/Kolkata", is_active=True,
+        ))
     await db_session.flush()
 
     # 2. Initial Fare Rule: Base = 3000 cents (₹30), per_km = 1000 cents (₹10/km)
@@ -251,3 +261,46 @@ async def test_runtime_fare_update_rejects_invalid_values(db_session):
             assert resp_surge_high.status_code == 422
     finally:
         app.dependency_overrides.pop(get_current_admin, None)
+
+
+@pytest.mark.asyncio
+async def test_runtime_fare_update_fails_closed_without_existing_city_vehicle_rule(db_session):
+    """A missing city/category tariff must not be provisioned from hidden defaults."""
+    suffix = uuid.uuid4().hex[:6]
+    category = VehicleCategory(
+        id=f"cat_missing_{suffix}",
+        code=f"MISSING_{suffix.upper()}",
+        name="Unpriced Vehicle",
+        is_active=True,
+    )
+    city = MultiCityOperatingConfig(
+        city_code=f"UNPRICED_{suffix.upper()}",
+        city_name="Unpriced City",
+        district_code=f"UNPRICED_DISTRICT_{suffix.upper()}",
+        district_name="Unpriced District",
+        state_code="BR",
+        country="IND",
+        timezone="Asia/Kolkata",
+        is_active=True,
+    )
+    db_session.add_all([category, city])
+    await db_session.commit()
+
+    from backend.application.services.admin_governance_service import AdminGovernanceService
+    service = AdminGovernanceService(db_session)
+    with pytest.raises(HTTPException) as exc_info:
+        await service.update_runtime_fare_rule(
+            admin_id=str(uuid.uuid4()),
+            category_identifier=category.id,
+            values={
+                "city_code": city.city_code,
+                "base_fare_rupees": 20,
+                "per_km_rupees": 10,
+            },
+        )
+    assert exc_info.value.status_code == 409
+
+    persisted = (await db_session.execute(
+        select(FareRule).where(FareRule.category_id == category.id)
+    )).scalars().all()
+    assert persisted == []

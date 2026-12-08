@@ -611,14 +611,42 @@ class AuthService:
         vehicle_type: str,
         email: Optional[str] = None,
         username: Optional[str] = None,
+        state_code: Optional[str] = None,
+        state_name: Optional[str] = None,
+        city_name: Optional[str] = None,
+        locality_name: Optional[str] = None,
+        postal_code: Optional[str] = None,
+        home_latitude: Optional[float] = None,
+        home_longitude: Optional[float] = None,
         ip_address: Optional[str] = None,
         user_agent: Optional[str] = None
     ) -> Dict[str, Any]:
+        from backend.api.routes.admin import INDIA_ADMIN_REGIONS
+        from backend.application.services.service_area_service import ServiceAreaService
+
         phone_raw = (phone_number or "").strip()
         email_raw = (email or "").strip().lower()
         name_clean = (full_name or "").strip()
         license_clean = (license_number or "").strip().upper()
         category_input = (vehicle_type or "").strip()
+        clean_state_code = (state_code or "").strip().upper() or None
+        clean_state_name = (state_name or "").strip() or None
+        clean_city_name = (city_name or "").strip() or None
+        clean_locality_name = (locality_name or "").strip() or None
+        clean_postal_code = (postal_code or "").strip() or None
+
+        if clean_state_code:
+            if clean_state_code not in INDIA_ADMIN_REGIONS:
+                raise HTTPException(status_code=422, detail="state_code must be a valid Indian state or union territory code.")
+            if not clean_state_name:
+                clean_state_name = INDIA_ADMIN_REGIONS[clean_state_code][0]
+        if clean_postal_code and not re.fullmatch(r"\d{6}", clean_postal_code):
+            raise HTTPException(status_code=422, detail="Enter a valid 6-digit Indian PIN code.")
+        if (home_latitude is None) != (home_longitude is None):
+            raise HTTPException(status_code=422, detail="Provide both home_latitude and home_longitude, or neither.")
+        if home_latitude is not None and home_longitude is not None:
+            if not ServiceAreaService.is_within_india(home_latitude, home_longitude):
+                raise HTTPException(status_code=422, detail="Driver registration coordinates must lie inside India.")
 
         phone = normalize_e164_phone(phone_raw)
         if not phone or not re.fullmatch(r"\+91[6-9]\d{9}", phone):
@@ -690,7 +718,14 @@ class AuthService:
             onboarding_step="DOCUMENTS_PENDING",
             profile_completeness_percentage=0,
             preferred_vehicle_categories=category.code,
-            preferred_operating_zones=""
+            preferred_operating_zones=clean_city_name or clean_state_name or "",
+            state_code=clean_state_code,
+            state_name=clean_state_name,
+            city_name=clean_city_name,
+            locality_name=clean_locality_name,
+            postal_code=clean_postal_code,
+            home_latitude=home_latitude,
+            home_longitude=home_longitude,
         )
         self.db.add(driver_prof)
         await self.db.flush()
@@ -700,7 +735,7 @@ class AuthService:
         await self.db.commit()
 
         return {
-            "message": "Driver registration submitted. Upload the required documents; vehicle onboarding and assignment are completed through fleet review.",
+            "message": "Driver registration submitted. Upload the required documents; vehicle onboarding, area review, and activation are completed through admin approval.",
             "phone_verification_required": True,
             "user": {
                 "id": user.id,
@@ -709,6 +744,15 @@ class AuthService:
                 "username": user.username,
                 "full_name": user.full_name,
                 "role": user.role
+            },
+            "driver_profile_id": driver_prof.id,
+            "approval_status": driver_prof.approval_status,
+            "service_locality": {
+                "state_code": clean_state_code,
+                "state_name": clean_state_name,
+                "city_name": clean_city_name,
+                "locality_name": clean_locality_name,
+                "postal_code": clean_postal_code,
             },
             "vehicle": None,
             "requested_vehicle_category": {

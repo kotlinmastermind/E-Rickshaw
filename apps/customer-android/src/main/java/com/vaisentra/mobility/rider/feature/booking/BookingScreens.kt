@@ -61,6 +61,7 @@ import com.vaisentra.mobility.rider.data.RiderRepository
 import com.vaisentra.mobility.rider.data.RoutePointDto
 import com.vaisentra.mobility.rider.theme.*
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -718,25 +719,13 @@ fun MapHomeScreen(onNavigate: (String) -> Unit) {
                     )
                 }
 
-                LazyRow(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    item {
-                        PickupActionChip(label = "Change Pickup") { onNavigate("pickup_picker") }
+                PickupActionRow(
+                    onSearchPickup = { onNavigate("pickup_picker") },
+                    onChooseOnMap = { onNavigate("pickup_map_picker") },
+                    onUseCurrentLocation = {
+                        requestCurrentLocationWithPermission(forceUseAsPickup = true, showToast = true)
                     }
-                    item {
-                        PickupActionChip(label = "Choose on Map") { onNavigate("pickup_map_picker") }
-                    }
-                    item {
-                        PickupActionChip(label = "Search Pickup") { onNavigate("pickup_picker") }
-                    }
-                    item {
-                        PickupActionChip(label = "Use Current Location", accent = true) {
-                            requestCurrentLocationWithPermission(forceUseAsPickup = true, showToast = true)
-                        }
-                    }
-                }
+                )
             }
 
             Spacer(modifier = Modifier.height(10.dp))
@@ -906,6 +895,24 @@ fun MapHomeScreen(onNavigate: (String) -> Unit) {
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun PickupActionRow(
+    onSearchPickup: () -> Unit,
+    onChooseOnMap: () -> Unit,
+    onUseCurrentLocation: () -> Unit
+) {
+    FlowRow(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        PickupActionChip(label = "Search Pickup", onClick = onSearchPickup)
+        PickupActionChip(label = "Choose on Map", onClick = onChooseOnMap)
+        PickupActionChip(label = "Use Current GPS", accent = true, onClick = onUseCurrentLocation)
+    }
+}
+
 @Composable
 private fun PickupActionChip(
     label: String,
@@ -954,6 +961,7 @@ fun PickupSelectionScreen(
     var isSearching by remember { mutableStateOf(false) }
     var isResolving by remember { mutableStateOf(false) }
     var isConfirming by remember { mutableStateOf(false) }
+    var reverseGeocodeJob by remember { mutableStateOf<Job?>(null) }
 
     val startLat = when {
         NativeLocationEvaluator.isValidCoordinate(bookingDraft.pickupLat, bookingDraft.pickupLng) -> bookingDraft.pickupLat
@@ -996,7 +1004,11 @@ fun PickupSelectionScreen(
         candidateSource = source
         isReverseGeocoding = true
         reverseGeocodeError = null
-        scope.launch {
+        reverseGeocodeJob?.cancel()
+        reverseGeocodeJob = scope.launch {
+            if (source == PickupSource.MAP_PIN) {
+                delay(250)
+            }
             val res = withContext(Dispatchers.IO) {
                 RiderRepository.reverseGeocodeCoordinates(lat, lng)
             }
@@ -2276,10 +2288,14 @@ fun VehicleFareMatrixScreen(onNavigate: (String) -> Unit) {
                 if (list.isNotEmpty() && list.none { it.code == selectedCategory }) {
                     val fallbackCode = list.first().code
                     selectedCategory = fallbackCode
-                    RiderRepository.selectVehicleCategory(fallbackCode)
+                    RiderRepository.selectVehicleCategory(fallbackCode, list.first().estimate?.estimatedFareRupees)
+                } else {
+                    val activeTier = list.firstOrNull { it.code == selectedCategory }
+                    RiderRepository.updateQuotedFare(activeTier?.estimate?.estimatedFareRupees)
                 }
             }.onFailure { err ->
                 fareComparisons = emptyList()
+                RiderRepository.updateQuotedFare(null)
                 errorMessage = err.message ?: "Failed to calculate live fare"
                 isNetworkError = err is RiderRepository.FareCompareException.NetworkError ||
                     (err.message?.contains("Network", ignoreCase = true) == true)
@@ -2527,9 +2543,18 @@ fun VehicleFareMatrixScreen(onNavigate: (String) -> Unit) {
                                 val isSelected = selectedCategory == tier.code
                                 val fareRupees = tier.estimate?.estimatedFareRupees ?: 0.0
                                 val etaMins = tier.estimate?.estimatedDurationMinutes?.toInt()
+                                val tripScope = tier.estimate?.tripScope?.uppercase()
+                                val surcharge = tier.estimate?.interAreaSurchargeRupees ?: 0.0
                                 val subtitleText = buildString {
                                     append("${tier.capacity} Seats")
                                     if (etaMins != null && etaMins > 0) append(" • $etaMins min")
+                                    when (tripScope) {
+                                        "CROSS_AREA" -> append(" • Cross-Area")
+                                        "INTER_CITY" -> append(" • Inter-City")
+                                        "INTER_STATE" -> append(" • Inter-State")
+                                        "DROP_OUTSIDE_COVERAGE" -> append(" • Drop Outside Coverage")
+                                    }
+                                    if (surcharge > 0.0) append(" (+₹${surcharge.toInt()} corridor fee)")
                                     if (!tier.description.isNullOrBlank()) append(" • ${tier.description}")
                                 }
 
@@ -2545,7 +2570,7 @@ fun VehicleFareMatrixScreen(onNavigate: (String) -> Unit) {
                                         )
                                         .clickable {
                                             selectedCategory = tier.code
-                                            RiderRepository.selectVehicleCategory(tier.code)
+                                            RiderRepository.selectVehicleCategory(tier.code, tier.estimate?.estimatedFareRupees)
                                         }
                                         .padding(horizontal = 12.dp, vertical = 10.dp)
                                 ) {
@@ -2622,14 +2647,15 @@ fun VehicleFareMatrixScreen(onNavigate: (String) -> Unit) {
                         )
                         Text(text = " ▾", color = TextMuted, fontSize = 12.sp, maxLines = 1, softWrap = false)
                     }
+                    val appliedPromoCode = bookingDraft.promoCode?.trim().orEmpty()
                     Text(
-                        text = "Apply Promo →",
+                        text = if (appliedPromoCode.isNotEmpty()) "Promo: $appliedPromoCode ✓" else "Apply Promo →",
                         color = EmeraldGreen,
                         fontSize = 11.sp,
                         fontWeight = FontWeight.Bold,
                         maxLines = 1,
                         softWrap = false,
-                        modifier = Modifier.clickable { DialogController.show(RiderPopupType.PROMO_APPLIED) }
+                        modifier = Modifier.clickable { onNavigate("promo_vouchers") }
                     )
                 }
 

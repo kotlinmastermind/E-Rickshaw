@@ -3,7 +3,7 @@ from sqlalchemy import select
 from fastapi import HTTPException
 
 from backend.application.services.service_area_service import ServiceAreaService
-from backend.domain.models import DriverProfile, DriverServiceAreaAssignment, User, GeofenceZone
+from backend.domain.models import DriverProfile, DriverServiceAreaAssignment, User, GeofenceZone, MultiCityOperatingConfig
 
 
 @pytest.mark.asyncio
@@ -130,7 +130,7 @@ async def test_driver_can_submit_one_pending_locality_request(db_session):
 @pytest.mark.asyncio
 async def test_admin_approval_assigns_driver_only_inside_configured_area(db_session):
     import json
-    from backend.domain.models import DriverServiceAreaAssignment, VehicleCategory, FareRule, Vehicle, DriverVehicleAssignment
+    from backend.domain.models import DriverServiceAreaAssignment, VehicleCategory, FareRule, Vehicle, DriverVehicleAssignment, MultiCityOperatingConfig
 
     driver_user = User(
         phone_number="+919900001236",
@@ -178,9 +178,20 @@ async def test_admin_approval_assigns_driver_only_inside_configured_area(db_sess
     db_session.add(vehicle)
     await db_session.flush()
     db_session.add(DriverVehicleAssignment(driver_id=driver.id, vehicle_id=vehicle.id, is_active=True))
+    db_session.add(MultiCityOperatingConfig(
+        city_code="TEST_LOCALITY",
+        city_name="Test Locality",
+        district_code="TEST_DISTRICT",
+        district_name="Test District",
+        state_code="BR",
+        country="IND",
+        timezone="Asia/Kolkata",
+        is_active=True,
+    ))
     db_session.add(FareRule(
         category_id=category.id,
-        city_code="TEST_LOCALITY",
+        city_code=None,
+        district_code="TEST_DISTRICT",
         base_fare_cents=1000,
         per_km_cents=500,
         per_minute_cents=100,

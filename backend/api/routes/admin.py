@@ -4,7 +4,7 @@ from typing import Annotated, Optional, List, Dict, Any, Literal
 from datetime import datetime, timezone, timedelta
 from fastapi import APIRouter, Depends, Query, HTTPException, status, Request
 from pydantic import BaseModel, Field, ConfigDict, model_validator
-from sqlalchemy import select, desc, func, or_, update
+from sqlalchemy import select, desc, func, or_, and_, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from backend.infrastructure.database.session import get_db
@@ -518,6 +518,8 @@ class OperatingCityCreate(BaseModel):
     city_code: str = Field(..., min_length=2, max_length=32)
     city_name: str = Field(..., min_length=2, max_length=128)
     state_code: str = Field(..., min_length=2, max_length=8)
+    district_code: Optional[str] = Field(None, min_length=2, max_length=32)
+    district_name: Optional[str] = Field(None, min_length=2, max_length=128)
     timezone: str = Field(default="Asia/Kolkata", min_length=1, max_length=64)
 
     @model_validator(mode="after")
@@ -531,6 +533,14 @@ class OperatingCityCreate(BaseModel):
             raise ValueError("city_name must contain at least 2 non-whitespace characters.")
         self.state_code = self.state_code.strip().upper()
         self.timezone = self.timezone.strip()
+        if self.district_code is not None:
+            self.district_code = self.district_code.strip().upper()
+        if self.district_name is not None:
+            self.district_name = self.district_name.strip()
+        if bool(self.district_code) != bool(self.district_name):
+            raise ValueError("district_code and district_name must be supplied together.")
+        if self.district_code and not re.fullmatch(r"[A-Z0-9_]{2,32}", self.district_code):
+            raise ValueError("district_code must contain only A-Z, 0-9, and underscores.")
         if not re.fullmatch(r"[A-Z0-9_]{2,32}", self.city_code):
             raise ValueError("city_code must contain only A-Z, 0-9, and underscores.")
         if self.state_code not in INDIA_ADMIN_REGIONS:
@@ -546,6 +556,8 @@ class OperatingCityUpdate(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     city_name: Optional[str] = Field(None, min_length=2, max_length=128)
+    district_code: Optional[str] = Field(None, min_length=2, max_length=32)
+    district_name: Optional[str] = Field(None, min_length=2, max_length=128)
     state_code: Optional[str] = Field(None, min_length=2, max_length=8)
     timezone: Optional[str] = Field(None, min_length=1, max_length=64)
     is_active: Optional[bool] = None
@@ -556,6 +568,17 @@ class OperatingCityUpdate(BaseModel):
 
         if not self.model_fields_set:
             raise ValueError("At least one field must be supplied.")
+        if ("district_code" in self.model_fields_set) != ("district_name" in self.model_fields_set):
+            raise ValueError("district_code and district_name must be updated together.")
+        if self.district_code is not None:
+            import re
+            self.district_code = self.district_code.strip().upper()
+            if not re.fullmatch(r"[A-Z0-9_]{2,32}", self.district_code):
+                raise ValueError("district_code must contain only A-Z, 0-9, and underscores.")
+        if self.district_name is not None:
+            self.district_name = self.district_name.strip()
+            if len(self.district_name) < 2:
+                raise ValueError("district_name must contain at least 2 non-whitespace characters.")
         if self.city_name is not None:
             self.city_name = self.city_name.strip()
             if len(self.city_name) < 2:
@@ -611,6 +634,8 @@ def _operating_city_payload(
         "id": city.id,
         "city_code": city.city_code,
         "city_name": city.city_name,
+        "district_code": city.district_code,
+        "district_name": city.district_name,
         "state_code": city.state_code,
         "state_name": region[0] if region else None,
         "region_type": region[1] if region else None,
@@ -652,30 +677,48 @@ async def _build_operating_city_metrics(db: AsyncSession, city_codes: List[str])
                 valid_service_counts[code] = valid_service_counts.get(code, 0) + 1
             except (KeyError, TypeError, ValueError, json.JSONDecodeError):
                 invalid_service_counts[code] = invalid_service_counts.get(code, 0) + 1
+        directory = (
+            select(
+                func.upper(MultiCityOperatingConfig.city_code).label("city_code"),
+                func.upper(MultiCityOperatingConfig.district_code).label("district_code"),
+            )
+            .where(func.upper(MultiCityOperatingConfig.city_code).in_(normalized_codes))
+            .subquery()
+        )
+        tariff_scope = or_(
+            func.upper(FareRule.city_code) == directory.c.city_code,
+            and_(
+                FareRule.city_code.is_(None),
+                directory.c.district_code.is_not(None),
+                func.upper(FareRule.district_code) == directory.c.district_code,
+            ),
+        )
         fare_rows = (await db.execute(
-            select(func.upper(FareRule.city_code), func.count(FareRule.id))
+            select(directory.c.city_code, func.count(FareRule.id))
+            .select_from(directory)
+            .join(FareRule, tariff_scope)
             .join(VehicleCategory, VehicleCategory.id == FareRule.category_id)
             .where(
-                func.upper(FareRule.city_code).in_(normalized_codes),
                 FareRule.is_active.is_(True),
                 FareRule.workflow_status.in_(["ACTIVE", "APPROVED"]),
                 FareRule.effective_from <= now,
                 or_(FareRule.effective_until.is_(None), FareRule.effective_until > now),
                 VehicleCategory.is_active.is_(True),
-            ).group_by(func.upper(FareRule.city_code))
+            ).group_by(directory.c.city_code)
         )).all()
         fare_counts = {str(code): int(count) for code, count in fare_rows if code}
         category_rows = (await db.execute(
-            select(func.upper(FareRule.city_code), func.count(func.distinct(FareRule.category_id)))
+            select(directory.c.city_code, func.count(func.distinct(FareRule.category_id)))
+            .select_from(directory)
+            .join(FareRule, tariff_scope)
             .join(VehicleCategory, VehicleCategory.id == FareRule.category_id)
             .where(
-                func.upper(FareRule.city_code).in_(normalized_codes),
                 FareRule.is_active.is_(True),
                 FareRule.workflow_status.in_(["ACTIVE", "APPROVED"]),
                 FareRule.effective_from <= now,
                 or_(FareRule.effective_until.is_(None), FareRule.effective_until > now),
                 VehicleCategory.is_active.is_(True),
-            ).group_by(func.upper(FareRule.city_code))
+            ).group_by(directory.c.city_code)
         )).all()
         category_counts = {str(code): int(count) for code, count in category_rows if code}
     return total_active_categories, valid_service_counts, invalid_service_counts, fare_counts, category_counts
@@ -735,6 +778,8 @@ async def create_operating_city(
     city = MultiCityOperatingConfig(
         city_code=payload.city_code,
         city_name=payload.city_name,
+        district_code=payload.district_code,
+        district_name=payload.district_name,
         state_code=payload.state_code,
         country="IND",
         timezone=payload.timezone,
@@ -802,6 +847,28 @@ async def update_operating_city(
             raise HTTPException(
                 status_code=409,
                 detail="Deactivate this city's active service-area polygons and fare rules before deactivating its directory entry.",
+            )
+    if "district_code" in changes and changes["district_code"] != city.district_code:
+        now = datetime.now(timezone.utc)
+        live_zone = (await db.execute(
+            select(func.count(GeofenceZone.id)).where(
+                func.upper(GeofenceZone.city_code) == normalized_city_code,
+                GeofenceZone.zone_type == "SERVICE_AREA",
+                GeofenceZone.is_active.is_(True),
+            )
+        )).scalar_one()
+        live_city_rule = (await db.execute(
+            select(func.count(FareRule.id)).where(
+                func.upper(FareRule.city_code) == normalized_city_code,
+                FareRule.is_active.is_(True),
+                FareRule.workflow_status.in_(["ACTIVE", "APPROVED"]),
+                or_(FareRule.effective_until.is_(None), FareRule.effective_until > now),
+            )
+        )).scalar_one()
+        if live_zone or live_city_rule:
+            raise HTTPException(
+                status_code=409,
+                detail="District mapping cannot change while this city has active service-area polygons or active city fare rules.",
             )
     before = {key: getattr(city, key) for key in changes}
     for key, value in changes.items():
@@ -875,12 +942,33 @@ class DriverDocumentReviewPayload(BaseModel):
 class CreateFareRulePayload(BaseModel):
     category_id: str
     city_code: Optional[str] = Field(None, min_length=2, max_length=32)
+    district_code: Optional[str] = Field(None, min_length=2, max_length=32)
     base_fare_cents: int = Field(..., ge=0)
     per_km_cents: int = Field(..., ge=0)
     per_minute_cents: int = Field(..., ge=0)
     minimum_fare_cents: int = Field(..., ge=0)
     surge_multiplier: float = Field(default=1.0, ge=1.0)
     fare_cap_cents: Optional[int] = Field(default=None, ge=0)
+    inter_area_surcharge_cents: int = Field(default=0, ge=0)
+    inter_city_surcharge_cents: int = Field(default=0, ge=0)
+    inter_state_surcharge_cents: int = Field(default=0, ge=0)
+    outside_area_surcharge_cents: int = Field(default=0, ge=0)
+    cancellation_fee_cents: int = Field(default=0, ge=0)
+    tax_percentage: float = Field(default=0.0, ge=0.0, le=50.0)
+    amenities_fee_cents: int = Field(default=0, ge=0)
+    grace_waiting_minutes: int = Field(default=5, ge=0, le=120)
+    per_minute_waiting_cents: int = Field(default=0, ge=0)
+    shared_discount_percentage: float = Field(default=0.0, ge=0.0, le=100.0)
+
+    @model_validator(mode="after")
+    def validate_fare_scope(self):
+        if not self.city_code and not self.district_code:
+            raise ValueError("Provide either city_code, district_code, or both for an explicit tariff scope.")
+        if self.city_code:
+            self.city_code = self.city_code.strip().upper()
+        if self.district_code:
+            self.district_code = self.district_code.strip().upper()
+        return self
 
 class UpdateFareRulePayload(BaseModel):
     city_code: str = Field(..., min_length=2, max_length=32)
@@ -895,6 +983,21 @@ class UpdateFareRulePayload(BaseModel):
     per_km_cents: Optional[int] = Field(None, ge=0)
     per_minute_cents: Optional[int] = Field(None, ge=0)
     minimum_fare_cents: Optional[int] = Field(None, ge=0)
+    inter_area_surcharge_cents: Optional[int] = Field(None, ge=0)
+    inter_city_surcharge_cents: Optional[int] = Field(None, ge=0)
+    inter_state_surcharge_cents: Optional[int] = Field(None, ge=0)
+    outside_area_surcharge_cents: Optional[int] = Field(None, ge=0)
+    inter_area_surcharge_rupees: Optional[float] = Field(None, ge=0.0)
+    inter_city_surcharge_rupees: Optional[float] = Field(None, ge=0.0)
+    inter_state_surcharge_rupees: Optional[float] = Field(None, ge=0.0)
+    outside_area_surcharge_rupees: Optional[float] = Field(None, ge=0.0)
+    tax_percentage: Optional[float] = Field(None, ge=0.0, le=50.0)
+    amenities_fee_rupees: Optional[float] = Field(None, ge=0.0)
+    amenities_fee_cents: Optional[int] = Field(None, ge=0)
+    grace_waiting_minutes: Optional[int] = Field(None, ge=0, le=120)
+    per_minute_waiting_rupees: Optional[float] = Field(None, ge=0.0)
+    per_minute_waiting_cents: Optional[int] = Field(None, ge=0)
+    shared_discount_percentage: Optional[float] = Field(None, ge=0.0, le=100.0)
     reason: Optional[str] = "Admin runtime tariff adjustment"
 
 class UpdateSurgePayload(BaseModel):
@@ -938,10 +1041,20 @@ async def update_user_status(
 @router.get("/drivers")
 async def list_drivers(
     approval_status: Optional[str] = Query(None),
+    state_code: Optional[str] = Query(None),
+    city: Optional[str] = Query(None),
+    locality: Optional[str] = Query(None),
+    service_area_id: Optional[str] = Query(None),
     admin: User = Depends(get_admin_actor),
     db: AsyncSession = Depends(get_db)
 ):
-    return await AdminGovernanceService(db).list_drivers(approval_status or "")
+    return await AdminGovernanceService(db).list_drivers(
+        approval_status=approval_status or "",
+        state_code=state_code or "",
+        city=city or "",
+        locality=locality or "",
+        service_area_id=service_area_id or "",
+    )
 
 @router.put("/drivers/{driver_id}/approval")
 async def review_driver(
@@ -1204,10 +1317,13 @@ async def get_ride_admin_details(
 async def list_fare_rules(
     include_drafts: bool = Query(False),
     city_code: Optional[str] = Query(None, min_length=2, max_length=32),
+    district_code: Optional[str] = Query(None, min_length=2, max_length=32),
     admin: User = Depends(get_current_admin),
     db: AsyncSession = Depends(get_db)
 ):
-    return await AdminGovernanceService(db).list_fare_rules(include_drafts=include_drafts, city_code=city_code)
+    return await AdminGovernanceService(db).list_fare_rules(
+        include_drafts=include_drafts, city_code=city_code, district_code=district_code
+    )
 
 @router.post("/fares")
 async def create_fare_rule(
@@ -1217,10 +1333,22 @@ async def create_fare_rule(
 ):
     service = AdminGovernanceService(db)
     return await service.create_fare_draft(admin.id, {
-        "category_id": payload.category_id, "city_code": payload.city_code, "base_fare_cents": payload.base_fare_cents,
+        "category_id": payload.category_id, "city_code": payload.city_code,
+        "district_code": payload.district_code, "base_fare_cents": payload.base_fare_cents,
         "per_km_cents": payload.per_km_cents, "per_minute_cents": payload.per_minute_cents,
         "minimum_fare_cents": payload.minimum_fare_cents, "surge_multiplier": payload.surge_multiplier,
-        "fare_cap_cents": getattr(payload, "fare_cap_cents", None), "effective_from": datetime.now(timezone.utc),
+        "fare_cap_cents": getattr(payload, "fare_cap_cents", None),
+        "inter_area_surcharge_cents": payload.inter_area_surcharge_cents,
+        "inter_city_surcharge_cents": payload.inter_city_surcharge_cents,
+        "inter_state_surcharge_cents": payload.inter_state_surcharge_cents,
+        "outside_area_surcharge_cents": payload.outside_area_surcharge_cents,
+        "cancellation_fee_cents": payload.cancellation_fee_cents,
+        "tax_percentage": payload.tax_percentage,
+        "amenities_fee_cents": payload.amenities_fee_cents,
+        "grace_waiting_minutes": payload.grace_waiting_minutes,
+        "per_minute_waiting_cents": payload.per_minute_waiting_cents,
+        "shared_discount_percentage": payload.shared_discount_percentage,
+        "effective_from": datetime.now(timezone.utc),
     })
 
 @router.put("/fares/category/{category_id}")
@@ -1305,8 +1433,49 @@ class GeofencePayload(BaseModel):
     zone_type: str = "RESTRICTED"  # RESTRICTED, SERVICE_AREA, HIGH_DEMAND
     coordinates: List[dict]  # [{"lat": 19.0, "lng": 72.8}, ...]
     city_code: Optional[str] = Field(None, min_length=2, max_length=32)
+    state_code: Optional[str] = Field(None, min_length=2, max_length=8)
     surge_multiplier: float = 1.0
     is_active: bool = True
+    max_trip_distance_km: float = Field(default=50.0, gt=0.0, le=1000.0)
+    allow_cross_area_trips: bool = True
+    allow_inter_city_trips: bool = True
+    allow_inter_state_trips: bool = False
+    outside_destination_policy: str = Field(default="DENY")
+    max_outside_drop_distance_km: Optional[float] = Field(default=None, gt=0.0, le=1000.0)
+
+
+class ServiceAreaCorridorPayload(BaseModel):
+    name: str = Field(..., min_length=2, max_length=128)
+    corridor_type: str = Field(default="CROSS_AREA")
+    origin_zone_id: Optional[str] = Field(default=None, max_length=36)
+    destination_zone_id: Optional[str] = Field(default=None, max_length=36)
+    origin_city_code: Optional[str] = Field(default=None, max_length=32)
+    destination_city_code: Optional[str] = Field(default=None, max_length=32)
+    is_bidirectional: bool = True
+    allow_inactive_destination: bool = False
+    max_distance_km: Optional[float] = Field(default=None, gt=0.0, le=1000.0)
+    inter_area_surcharge_cents: Optional[int] = Field(default=None, ge=0)
+    inter_area_surcharge_rupees: Optional[float] = Field(default=None, ge=0.0)
+    fare_multiplier: float = Field(default=1.0, ge=0.5, le=5.0)
+    per_km_override_cents: Optional[int] = Field(default=None, ge=0)
+    is_active: bool = True
+
+
+class ServiceAreaCorridorUpdatePayload(BaseModel):
+    name: Optional[str] = Field(default=None, min_length=2, max_length=128)
+    corridor_type: Optional[str] = Field(default=None)
+    origin_zone_id: Optional[str] = Field(default=None, max_length=36)
+    destination_zone_id: Optional[str] = Field(default=None, max_length=36)
+    origin_city_code: Optional[str] = Field(default=None, max_length=32)
+    destination_city_code: Optional[str] = Field(default=None, max_length=32)
+    is_bidirectional: Optional[bool] = None
+    allow_inactive_destination: Optional[bool] = None
+    max_distance_km: Optional[float] = Field(default=None, gt=0.0, le=1000.0)
+    inter_area_surcharge_cents: Optional[int] = Field(default=None, ge=0)
+    inter_area_surcharge_rupees: Optional[float] = Field(default=None, ge=0.0)
+    fare_multiplier: Optional[float] = Field(default=None, ge=0.5, le=5.0)
+    per_km_override_cents: Optional[int] = Field(default=None, ge=0)
+    is_active: Optional[bool] = None
 
 class GeofencePreviewPayload(BaseModel):
     coordinates: List[dict]
@@ -1636,8 +1805,19 @@ async def create_geofence(
     db: AsyncSession = Depends(get_db)
 ):
     result = await AdminGovernanceService(db).save_geofence(admin.id, None, {
-        "name": payload.name, "zone_type": payload.zone_type, "city_code": payload.city_code, "coordinates": payload.coordinates,
-        "surge_multiplier": payload.surge_multiplier, "is_active": True,
+        "name": payload.name,
+        "zone_type": payload.zone_type,
+        "city_code": payload.city_code,
+        "state_code": payload.state_code,
+        "coordinates": payload.coordinates,
+        "surge_multiplier": payload.surge_multiplier,
+        "is_active": payload.is_active,
+        "max_trip_distance_km": payload.max_trip_distance_km,
+        "allow_cross_area_trips": payload.allow_cross_area_trips,
+        "allow_inter_city_trips": payload.allow_inter_city_trips,
+        "allow_inter_state_trips": payload.allow_inter_state_trips,
+        "outside_destination_policy": payload.outside_destination_policy,
+        "max_outside_drop_distance_km": payload.max_outside_drop_distance_km,
     })
     return {**result, "status": "CREATED", "zone_id": result["id"]}
 
@@ -1664,9 +1844,16 @@ async def update_geofence(
         "name": payload.name,
         "zone_type": payload.zone_type,
         "city_code": payload.city_code,
+        "state_code": payload.state_code,
         "coordinates": payload.coordinates,
         "surge_multiplier": payload.surge_multiplier,
         "is_active": payload.is_active,
+        "max_trip_distance_km": payload.max_trip_distance_km,
+        "allow_cross_area_trips": payload.allow_cross_area_trips,
+        "allow_inter_city_trips": payload.allow_inter_city_trips,
+        "allow_inter_state_trips": payload.allow_inter_state_trips,
+        "outside_destination_policy": payload.outside_destination_policy,
+        "max_outside_drop_distance_km": payload.max_outside_drop_distance_km,
     })
     return {**result, "status": "UPDATED" if result["is_active"] else "DEACTIVATED", "zone_id": result["id"]}
 
@@ -1686,6 +1873,52 @@ async def list_geofences(
     db: AsyncSession = Depends(get_db)
 ):
     return await AdminGovernanceService(db).list_geofences()
+
+
+@router.get("/service-area-corridors")
+async def list_service_area_corridors(
+    active_only: bool = Query(False),
+    admin: User = Depends(get_current_admin),
+    db: AsyncSession = Depends(get_db),
+):
+    return await AdminGovernanceService(db).list_corridors(active_only=active_only)
+
+
+@router.post("/service-area-corridors", status_code=status.HTTP_201_CREATED)
+async def create_service_area_corridor(
+    payload: ServiceAreaCorridorPayload,
+    admin: User = Depends(get_current_admin),
+    db: AsyncSession = Depends(get_db),
+):
+    return await AdminGovernanceService(db).save_corridor(admin.id, None, payload.model_dump())
+
+
+@router.patch("/service-area-corridors/{corridor_id}")
+async def update_service_area_corridor(
+    corridor_id: str,
+    payload: ServiceAreaCorridorUpdatePayload,
+    admin: User = Depends(get_current_admin),
+    db: AsyncSession = Depends(get_db),
+):
+    return await AdminGovernanceService(db).save_corridor(admin.id, corridor_id, payload.model_dump(exclude_unset=True))
+
+
+@router.delete("/service-area-corridors/{corridor_id}")
+async def deactivate_service_area_corridor(
+    corridor_id: str,
+    admin: User = Depends(get_current_admin),
+    db: AsyncSession = Depends(get_db),
+):
+    return await AdminGovernanceService(db).delete_corridor(admin.id, corridor_id)
+
+
+@router.get("/service-areas/coverage-monitor")
+async def monitor_service_area_coverage(
+    min_online_drivers: int = Query(2, ge=1, le=100),
+    admin: User = Depends(get_current_admin),
+    db: AsyncSession = Depends(get_db),
+):
+    return await AdminGovernanceService(db).coverage_monitor(min_online_drivers=min_online_drivers)
 
 @router.put("/drivers/{driver_id}/service-areas/{service_area_id}")
 async def assign_driver_to_service_area(
@@ -2975,6 +3208,22 @@ async def approve_driver_service_area_request(
         raise HTTPException(status_code=409, detail="The selected service area has no city code; configure it before approval.")
 
     now = datetime.now(timezone.utc)
+    from backend.domain.models import MultiCityOperatingConfig
+    district_code = (await db.execute(
+        select(MultiCityOperatingConfig.district_code).where(
+            func.upper(MultiCityOperatingConfig.city_code) == str(zone.city_code).strip().upper(),
+            MultiCityOperatingConfig.is_active.is_(True),
+        ).limit(1)
+    )).scalar_one_or_none()
+    tariff_scope = FareRule.city_code == zone.city_code
+    if district_code:
+        tariff_scope = or_(
+            tariff_scope,
+            and_(
+                FareRule.city_code.is_(None),
+                func.upper(FareRule.district_code) == str(district_code).strip().upper(),
+            ),
+        )
     active_tariff_id = (await db.execute(
         select(FareRule.id)
         .join(VehicleCategory, VehicleCategory.id == FareRule.category_id)
@@ -2984,7 +3233,7 @@ async def approve_driver_service_area_request(
             DriverVehicleAssignment.driver_id == driver.id,
             DriverVehicleAssignment.is_active.is_(True),
             Vehicle.is_active.is_(True),
-            FareRule.city_code == zone.city_code,
+            tariff_scope,
             FareRule.is_active.is_(True),
             FareRule.workflow_status.in_(["ACTIVE", "APPROVED"]),
             FareRule.effective_from <= now,
@@ -2994,7 +3243,14 @@ async def approve_driver_service_area_request(
         .limit(1)
     )).scalar_one_or_none()
     if not active_tariff_id:
-        raise HTTPException(status_code=409, detail="No active fare tariff is configured for this service area's city code. Configure a tariff before assigning the driver.")
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                "No active fare tariff matches this driver's assigned vehicle category "
+                f"for city '{zone.city_code}' or district '{district_code or 'unmapped'}'. "
+                "Configure a city override or district default before enabling service."
+            ),
+        )
 
     resolved_area = await ServiceAreaService(db).resolve_point(
         request.latitude, request.longitude
