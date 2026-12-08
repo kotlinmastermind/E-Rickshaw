@@ -567,6 +567,15 @@ class AdminGovernanceService:
                  "version": f.version, "base_fare_cents": f.base_fare_cents, "per_km_cents": f.per_km_cents,
                  "per_minute_cents": f.per_minute_cents, "minimum_fare_cents": f.minimum_fare_cents,
                  "fare_cap_cents": f.fare_cap_cents, "surge_multiplier": f.surge_multiplier,
+                 "cancellation_fee_cents": f.cancellation_fee_cents,
+                 "per_minute_waiting_cents": f.per_minute_waiting_cents,
+                 "grace_waiting_minutes": f.grace_waiting_minutes,
+                 "tax_percentage": f.tax_percentage,
+                 "amenities_fee_cents": f.amenities_fee_cents,
+                 "inter_area_surcharge_cents": f.inter_area_surcharge_cents,
+                 "inter_city_surcharge_cents": f.inter_city_surcharge_cents,
+                 "inter_state_surcharge_cents": f.inter_state_surcharge_cents,
+                 "outside_area_surcharge_cents": f.outside_area_surcharge_cents,
                  "workflow_status": f.workflow_status, "is_active": f.is_active,
                  "effective_from": f.effective_from.isoformat() if f.effective_from else None,
                  "effective_until": f.effective_until.isoformat() if f.effective_until else None,
@@ -707,6 +716,26 @@ class AdminGovernanceService:
         if minimum_fare_cents is None and current_rule:
             minimum_fare_cents = current_rule.minimum_fare_cents
 
+        # Never provision an active tariff from implicit/example amounts. A new
+        # city+vehicle pair must receive all four core prices explicitly.
+        if current_rule is None:
+            missing_core_prices = [
+                label for label, amount in (
+                    ("base_fare_rupees/base_fare_cents", base_fare_cents),
+                    ("per_km_rupees/per_km_cents", per_km_cents),
+                    ("per_minute_rupees/per_minute_cents", per_minute_cents),
+                    ("minimum_fare_rupees/minimum_fare_cents", minimum_fare_cents),
+                ) if amount is None
+            ]
+            if missing_core_prices:
+                raise HTTPException(
+                    status_code=422,
+                    detail=(
+                        f"No active fare rule exists for city '{city_code}' and vehicle '{category.code}'. "
+                        "Provide explicit values for: " + ", ".join(missing_core_prices) + "."
+                    ),
+                )
+
         cancellation_fee_cents = values.get("cancellation_fee_cents")
         if cancellation_fee_cents is None and "cancellation_fee_rupees" in values and values["cancellation_fee_rupees"] is not None:
             cancellation_fee_cents = int(round(float(values["cancellation_fee_rupees"]) * 100))
@@ -764,22 +793,22 @@ class AdminGovernanceService:
             category_id=category.id,
             city_code=city_code,
             version=next_version,
-            base_fare_cents=base_fare_cents if base_fare_cents is not None else 2000,
-            per_km_cents=per_km_cents if per_km_cents is not None else 1000,
-            per_minute_cents=per_minute_cents if per_minute_cents is not None else 100,
-            minimum_fare_cents=minimum_fare_cents if minimum_fare_cents is not None else 2000,
-            cancellation_fee_cents=cancellation_fee_cents if cancellation_fee_cents is not None else 1000,
+            base_fare_cents=base_fare_cents,
+            per_km_cents=per_km_cents,
+            per_minute_cents=per_minute_cents,
+            minimum_fare_cents=minimum_fare_cents,
+            cancellation_fee_cents=cancellation_fee_cents if cancellation_fee_cents is not None else 0,
             surge_multiplier=surge_multiplier,
             fare_cap_cents=fare_cap_cents,
-            shared_discount_percentage=values.get("shared_discount_percentage", 25.0),
-            tax_percentage=values.get("tax_percentage", 5.0),
-            amenities_fee_cents=values.get("amenities_fee_cents", 5000),
+            shared_discount_percentage=values.get("shared_discount_percentage", current_rule.shared_discount_percentage if current_rule else 0.0),
+            tax_percentage=values.get("tax_percentage", current_rule.tax_percentage if current_rule else 0.0),
+            amenities_fee_cents=values.get("amenities_fee_cents", current_rule.amenities_fee_cents if current_rule else 0),
             inter_area_surcharge_cents=inter_area_surcharge_cents,
             inter_city_surcharge_cents=inter_city_surcharge_cents,
             inter_state_surcharge_cents=inter_state_surcharge_cents,
             outside_area_surcharge_cents=outside_area_surcharge_cents,
-            grace_waiting_minutes=values.get("grace_waiting_minutes", 5),
-            per_minute_waiting_cents=values.get("per_minute_waiting_cents", 1000),
+            grace_waiting_minutes=values.get("grace_waiting_minutes", current_rule.grace_waiting_minutes if current_rule else 0),
+            per_minute_waiting_cents=values.get("per_minute_waiting_cents", current_rule.per_minute_waiting_cents if current_rule else 0),
             is_active=True,
             workflow_status="ACTIVE",
             effective_from=now,
