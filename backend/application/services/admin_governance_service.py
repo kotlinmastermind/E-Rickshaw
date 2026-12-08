@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from fastapi import HTTPException
-from sqlalchemy import delete, desc, func, or_, select, case
+from sqlalchemy import and_, delete, desc, func, or_, select, case
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.core.config import settings
@@ -554,23 +554,82 @@ class AdminGovernanceService:
         await self.db.commit()
         return {"ride_id": ride.id, "status": ride.status}
 
-    async def list_fare_rules(self, include_drafts: bool = False, city_code: Optional[str] = None) -> List[Dict[str, Any]]:
+    async def list_fare_rules(
+        self,
+        include_drafts: bool = False,
+        city_code: Optional[str] = None,
+        district_code: Optional[str] = None,
+    ) -> List[Dict[str, Any]]:
         stmt = select(FareRule, VehicleCategory).join(VehicleCategory, FareRule.category_id == VehicleCategory.id)
         if not include_drafts:
             stmt = stmt.where(FareRule.workflow_status != "DRAFT")
+
         clean_city = (city_code or "").strip().upper()
+        clean_district = (district_code or "").strip().upper()
         if clean_city:
-            stmt = stmt.where(func.upper(FareRule.city_code) == clean_city)
-        rows = (await self.db.execute(stmt.order_by(VehicleCategory.sort_order.asc(), FareRule.version.desc()))).all()
-        return [{"id": f.id, "category_id": f.category_id, "category_name": c.name, "category_code": c.code,
-                 "category_is_active": bool(c.is_active), "city_code": f.city_code,
-                 "version": f.version, "base_fare_cents": f.base_fare_cents, "per_km_cents": f.per_km_cents,
-                 "per_minute_cents": f.per_minute_cents, "minimum_fare_cents": f.minimum_fare_cents,
-                 "fare_cap_cents": f.fare_cap_cents, "surge_multiplier": f.surge_multiplier,
-                 "workflow_status": f.workflow_status, "is_active": f.is_active,
-                 "effective_from": f.effective_from.isoformat() if f.effective_from else None,
-                 "effective_until": f.effective_until.isoformat() if f.effective_until else None,
-                 "approved_by": f.approved_by, "approval_reason": f.approval_reason} for f, c in rows]
+            city_entry = (await self.db.execute(
+                select(MultiCityOperatingConfig).where(
+                    func.upper(MultiCityOperatingConfig.city_code) == clean_city
+                ).limit(1)
+            )).scalar_one_or_none()
+            registered_district = (
+                (city_entry.district_code or "").strip().upper()
+                if city_entry and city_entry.district_code else None
+            )
+            if clean_district and registered_district and clean_district != registered_district:
+                raise HTTPException(422, "district_code does not match the selected city's registered district.")
+            clean_district = registered_district or clean_district
+            scope_filter = FareRule.city_code == clean_city
+            if clean_district:
+                scope_filter = or_(
+                    scope_filter,
+                    and_(
+                        FareRule.city_code.is_(None),
+                        func.upper(FareRule.district_code) == clean_district,
+                    ),
+                )
+            stmt = stmt.where(scope_filter)
+        elif clean_district:
+            stmt = stmt.where(
+                FareRule.city_code.is_(None),
+                func.upper(FareRule.district_code) == clean_district,
+            )
+
+        rows = (await self.db.execute(
+            stmt.order_by(VehicleCategory.sort_order.asc(), FareRule.version.desc())
+        )).all()
+        return [{
+            "id": rule.id,
+            "category_id": rule.category_id,
+            "category_name": category.name,
+            "category_code": category.code,
+            "category_is_active": bool(category.is_active),
+            "city_code": rule.city_code,
+            "district_code": rule.district_code,
+            "version": rule.version,
+            "base_fare_cents": rule.base_fare_cents,
+            "per_km_cents": rule.per_km_cents,
+            "per_minute_cents": rule.per_minute_cents,
+            "minimum_fare_cents": rule.minimum_fare_cents,
+            "cancellation_fee_cents": rule.cancellation_fee_cents,
+            "tax_percentage": rule.tax_percentage,
+            "amenities_fee_cents": rule.amenities_fee_cents,
+            "grace_waiting_minutes": rule.grace_waiting_minutes,
+            "per_minute_waiting_cents": rule.per_minute_waiting_cents,
+            "shared_discount_percentage": rule.shared_discount_percentage,
+            "fare_cap_cents": rule.fare_cap_cents,
+            "surge_multiplier": rule.surge_multiplier,
+            "inter_area_surcharge_cents": rule.inter_area_surcharge_cents,
+            "inter_city_surcharge_cents": rule.inter_city_surcharge_cents,
+            "inter_state_surcharge_cents": rule.inter_state_surcharge_cents,
+            "outside_area_surcharge_cents": rule.outside_area_surcharge_cents,
+            "workflow_status": rule.workflow_status,
+            "is_active": rule.is_active,
+            "effective_from": rule.effective_from.isoformat() if rule.effective_from else None,
+            "effective_until": rule.effective_until.isoformat() if rule.effective_until else None,
+            "approved_by": rule.approved_by,
+            "approval_reason": rule.approval_reason,
+        } for rule, category in rows]
 
     async def create_fare_draft(self, admin_id: str, values: Dict[str, Any]) -> Dict[str, Any]:
         category = await self.db.get(VehicleCategory, values["category_id"])
@@ -578,28 +637,96 @@ class AdminGovernanceService:
             raise HTTPException(404, "Vehicle category not found.")
         if not category.is_active:
             raise HTTPException(409, f"Vehicle category '{category.name}' is inactive and cannot receive new fare drafts.")
+
         city_code = (values.get("city_code") or "").strip().upper() or None
-        ver_stmt = select(func.max(FareRule.version)).where(FareRule.category_id == category.id)
-        if city_code is not None:
-            ver_stmt = ver_stmt.where(func.upper(FareRule.city_code) == city_code)
+        district_code = (values.get("district_code") or "").strip().upper() or None
+        if city_code:
+            city_entry = (await self.db.execute(
+                select(MultiCityOperatingConfig).where(
+                    func.upper(MultiCityOperatingConfig.city_code) == city_code
+                ).limit(1)
+            )).scalar_one_or_none()
+            if not city_entry or not city_entry.is_active:
+                raise HTTPException(409, f"City '{city_code}' is not registered and active in the India operating directory.")
+            registered_district = (
+                (city_entry.district_code or "").strip().upper()
+                if city_entry.district_code else None
+            )
+            if district_code and registered_district and district_code != registered_district:
+                raise HTTPException(409, "The selected district does not match the registered city-to-district mapping.")
+            district_code = registered_district or district_code
+        elif district_code:
+            district_exists = (await self.db.execute(
+                select(MultiCityOperatingConfig.id).where(
+                    func.upper(MultiCityOperatingConfig.district_code) == district_code,
+                    MultiCityOperatingConfig.is_active.is_(True),
+                ).limit(1)
+            )).scalar_one_or_none()
+            if not district_exists:
+                raise HTTPException(409, f"District '{district_code}' has no active operating-city directory entry.")
         else:
-            ver_stmt = ver_stmt.where(FareRule.city_code.is_(None))
+            raise HTTPException(422, "A fare draft must target either a city or a district.")
+
+        # City override and district default are separate scopes and maintain
+        # independent version sequences.
+        ver_stmt = select(func.max(FareRule.version)).where(FareRule.category_id == category.id)
+        if city_code:
+            ver_stmt = ver_stmt.where(FareRule.city_code == city_code)
+        else:
+            ver_stmt = ver_stmt.where(
+                FareRule.city_code.is_(None),
+                FareRule.district_code == district_code,
+            )
         current = (await self.db.execute(ver_stmt)).scalar_one() or 0
-        rule = FareRule(category_id=category.id, version=current + 1, base_fare_cents=values["base_fare_cents"],
-                        per_km_cents=values["per_km_cents"], per_minute_cents=values["per_minute_cents"],
-                        minimum_fare_cents=values["minimum_fare_cents"], surge_multiplier=values["surge_multiplier"],
-                        fare_cap_cents=values.get("fare_cap_cents"),
-                        inter_area_surcharge_cents=int(values.get("inter_area_surcharge_cents") or 0),
-                        inter_city_surcharge_cents=int(values.get("inter_city_surcharge_cents") or 0),
-                        inter_state_surcharge_cents=int(values.get("inter_state_surcharge_cents") or 0),
-                        outside_area_surcharge_cents=int(values.get("outside_area_surcharge_cents") or 0),
-                        city_code=city_code, is_active=False, workflow_status="DRAFT",
-                        effective_from=values["effective_from"], created_by=admin_id)
+
+        rule = FareRule(
+            category_id=category.id,
+            version=current + 1,
+            base_fare_cents=values["base_fare_cents"],
+            per_km_cents=values["per_km_cents"],
+            per_minute_cents=values["per_minute_cents"],
+            minimum_fare_cents=values["minimum_fare_cents"],
+            surge_multiplier=values["surge_multiplier"],
+            fare_cap_cents=values.get("fare_cap_cents"),
+            cancellation_fee_cents=int(values.get("cancellation_fee_cents") or 0),
+            tax_percentage=float(values.get("tax_percentage") or 0.0),
+            amenities_fee_cents=int(values.get("amenities_fee_cents") or 0),
+            grace_waiting_minutes=int(
+                values.get("grace_waiting_minutes")
+                if values.get("grace_waiting_minutes") is not None else 5
+            ),
+            per_minute_waiting_cents=int(values.get("per_minute_waiting_cents") or 0),
+            shared_discount_percentage=float(values.get("shared_discount_percentage") or 0.0),
+            inter_area_surcharge_cents=int(values.get("inter_area_surcharge_cents") or 0),
+            inter_city_surcharge_cents=int(values.get("inter_city_surcharge_cents") or 0),
+            inter_state_surcharge_cents=int(values.get("inter_state_surcharge_cents") or 0),
+            outside_area_surcharge_cents=int(values.get("outside_area_surcharge_cents") or 0),
+            city_code=city_code,
+            district_code=district_code,
+            is_active=False,
+            workflow_status="DRAFT",
+            effective_from=values["effective_from"],
+            created_by=admin_id,
+        )
         self.db.add(rule)
         await self.db.flush()
-        self.audit(admin_id, "FARE_RULE_DRAFT_CREATED", "fare_rules", rule.id, {"version": rule.version, "category_id": category.id, "city_code": rule.city_code})
+        self.audit(admin_id, "FARE_RULE_DRAFT_CREATED", "fare_rules", rule.id, {
+            "version": rule.version,
+            "category_id": category.id,
+            "city_code": rule.city_code,
+            "district_code": rule.district_code,
+        })
         await self.db.commit()
-        return {"id": rule.id, "category_id": category.id, "city_code": rule.city_code, "version": rule.version, "workflow_status": rule.workflow_status, "is_active": False, "effective_from": rule.effective_from.isoformat()}
+        return {
+            "id": rule.id,
+            "category_id": rule.category_id,
+            "city_code": rule.city_code,
+            "district_code": rule.district_code,
+            "version": rule.version,
+            "workflow_status": rule.workflow_status,
+            "is_active": False,
+            "effective_from": rule.effective_from.isoformat(),
+        }
 
     async def approve_fare_draft(self, admin_id: str, rule_id: str, reason: str) -> Dict[str, Any]:
         rule = await self.db.get(FareRule, rule_id)
@@ -610,7 +737,9 @@ class AdminGovernanceService:
         rule.workflow_status, rule.approved_by, rule.approved_at, rule.approval_reason = "APPROVED", admin_id, datetime.now(timezone.utc), reason.strip()
         self.audit(admin_id, "FARE_RULE_APPROVED", "fare_rules", rule.id, {"version": rule.version, "city_code": rule.city_code, "reason": reason.strip()})
         await self.db.commit()
-        return {"id": rule.id, "city_code": rule.city_code, "workflow_status": rule.workflow_status, "is_active": bool(rule.is_active), "approved_at": rule.approved_at.isoformat()}
+        return {"id": rule.id, "city_code": rule.city_code, "district_code": rule.district_code,
+                "workflow_status": rule.workflow_status, "is_active": bool(rule.is_active),
+                "approved_at": rule.approved_at.isoformat()}
 
     async def activate_fare_draft(self, admin_id: str, rule_id: str, effective_from: Optional[datetime] = None) -> Dict[str, Any]:
         rule = await self.db.get(FareRule, rule_id)
@@ -634,8 +763,13 @@ class AdminGovernanceService:
         )
         if rule.city_code is not None:
             cur_stmt = cur_stmt.where(func.upper(FareRule.city_code) == rule.city_code.upper())
+        elif rule.district_code is not None:
+            cur_stmt = cur_stmt.where(
+                FareRule.city_code.is_(None),
+                func.upper(FareRule.district_code) == rule.district_code.upper(),
+            )
         else:
-            cur_stmt = cur_stmt.where(FareRule.city_code.is_(None))
+            cur_stmt = cur_stmt.where(FareRule.city_code.is_(None), FareRule.district_code.is_(None))
         current = (await self.db.execute(cur_stmt)).scalars().all()
         for old in current:
             old.effective_until = effective_from
@@ -648,12 +782,14 @@ class AdminGovernanceService:
         self.audit(admin_id, "FARE_RULE_ACTIVATION_SCHEDULED", "fare_rules", rule.id,
                    {"effective_from": effective_from.isoformat(), "version": rule.version, "city_code": rule.city_code})
         await self.db.commit()
-        return {"id": rule.id, "city_code": rule.city_code, "workflow_status": rule.workflow_status, "is_active": True, "effective_from": effective_from.isoformat(), "scheduled": effective_from > now}
+        return {"id": rule.id, "city_code": rule.city_code, "district_code": rule.district_code,
+                "workflow_status": rule.workflow_status, "is_active": True,
+                "effective_from": effective_from.isoformat(), "scheduled": effective_from > now}
 
     async def update_runtime_fare_rule(self, admin_id: str, category_identifier: str, values: Dict[str, Any]) -> Dict[str, Any]:
         """
-        Dynamically updates or provisions live fare rules for a vehicle category at runtime.
-        Changes take effect immediately across all customer and driver apps without rebuilding APKs.
+        Applies edits to an existing active city-specific fare rule.
+        New city/district tariffs must use the audited draft -> approval -> activation workflow.
         """
         # Resolve category by ID or Code
         cat_stmt = select(VehicleCategory).where(
@@ -666,6 +802,8 @@ class AdminGovernanceService:
         category = (await self.db.execute(cat_stmt)).scalars().first()
         if not category:
             raise HTTPException(404, f"Vehicle category '{category_identifier}' not found.")
+        if not category.is_active:
+            raise HTTPException(409, f"Vehicle category '{category.name}' is inactive.")
 
         city_code = (values.get("city_code") or "").strip().upper()
         if not city_code:
@@ -674,13 +812,27 @@ class AdminGovernanceService:
                 detail="city_code is required for a runtime tariff update. Select the operating city explicitly.",
             )
 
-        # Find existing active rule for this specific city & category
+        city_entry = (await self.db.execute(
+            select(MultiCityOperatingConfig).where(
+                func.upper(MultiCityOperatingConfig.city_code) == city_code
+            ).limit(1)
+        )).scalar_one_or_none()
+        if not city_entry or not city_entry.is_active:
+            raise HTTPException(409, f"City '{city_code}' is not registered and active in the India operating directory.")
+
+        # Runtime updates are edits only. New city/district tariffs must go through
+        # draft -> approval -> activation; never fabricate a tariff from code defaults.
         current_stmt = select(FareRule).where(
             FareRule.category_id == category.id,
             FareRule.city_code == city_code,
             FareRule.is_active == True
         ).order_by(FareRule.effective_from.desc(), FareRule.version.desc())
         current_rule = (await self.db.execute(current_stmt)).scalars().first()
+        if current_rule is None:
+            raise HTTPException(
+                409,
+                "No active city-specific fare rule exists for this vehicle. Create a city or district fare draft, approve it, and activate it before live adjustments.",
+            )
 
         # Convert rupee fields to cents if provided in rupees
         base_fare_cents = values.get("base_fare_cents")
@@ -740,6 +892,38 @@ class AdminGovernanceService:
         inter_state_surcharge_cents = _surcharge("inter_state_surcharge")
         outside_area_surcharge_cents = _surcharge("outside_area_surcharge")
 
+        def _money_setting(cents_key: str, rupees_key: str, current_value: int) -> int:
+            if values.get(cents_key) is not None:
+                return int(values[cents_key])
+            if values.get(rupees_key) is not None:
+                return int(round(float(values[rupees_key]) * 100))
+            return int(current_value or 0)
+
+        cancellation_fee_cents = _money_setting(
+            "cancellation_fee_cents", "cancellation_fee_rupees", current_rule.cancellation_fee_cents
+        )
+        amenities_fee_cents = _money_setting(
+            "amenities_fee_cents", "amenities_fee_rupees", current_rule.amenities_fee_cents
+        )
+        per_minute_waiting_cents = _money_setting(
+            "per_minute_waiting_cents", "per_minute_waiting_rupees", current_rule.per_minute_waiting_cents
+        )
+        grace_waiting_minutes = int(
+            values.get("grace_waiting_minutes")
+            if values.get("grace_waiting_minutes") is not None
+            else current_rule.grace_waiting_minutes
+        )
+        shared_discount_percentage = float(
+            values.get("shared_discount_percentage")
+            if values.get("shared_discount_percentage") is not None
+            else current_rule.shared_discount_percentage
+        )
+        tax_percentage = float(
+            values.get("tax_percentage")
+            if values.get("tax_percentage") is not None
+            else current_rule.tax_percentage
+        )
+
         now = datetime.now(timezone.utc)
         reason = values.get("reason", "Admin runtime tariff adjustment")
 
@@ -763,23 +947,24 @@ class AdminGovernanceService:
             id=str(uuid.uuid4()),
             category_id=category.id,
             city_code=city_code,
+            district_code=current_rule.district_code,
             version=next_version,
-            base_fare_cents=base_fare_cents if base_fare_cents is not None else 2000,
-            per_km_cents=per_km_cents if per_km_cents is not None else 1000,
-            per_minute_cents=per_minute_cents if per_minute_cents is not None else 100,
-            minimum_fare_cents=minimum_fare_cents if minimum_fare_cents is not None else 2000,
-            cancellation_fee_cents=cancellation_fee_cents if cancellation_fee_cents is not None else 1000,
+            base_fare_cents=int(base_fare_cents),
+            per_km_cents=int(per_km_cents),
+            per_minute_cents=int(per_minute_cents),
+            minimum_fare_cents=int(minimum_fare_cents),
+            cancellation_fee_cents=cancellation_fee_cents,
             surge_multiplier=surge_multiplier,
             fare_cap_cents=fare_cap_cents,
-            shared_discount_percentage=values.get("shared_discount_percentage", 25.0),
-            tax_percentage=values.get("tax_percentage", 5.0),
-            amenities_fee_cents=values.get("amenities_fee_cents", 5000),
+            shared_discount_percentage=shared_discount_percentage,
+            tax_percentage=tax_percentage,
+            amenities_fee_cents=amenities_fee_cents,
             inter_area_surcharge_cents=inter_area_surcharge_cents,
             inter_city_surcharge_cents=inter_city_surcharge_cents,
             inter_state_surcharge_cents=inter_state_surcharge_cents,
             outside_area_surcharge_cents=outside_area_surcharge_cents,
-            grace_waiting_minutes=values.get("grace_waiting_minutes", 5),
-            per_minute_waiting_cents=values.get("per_minute_waiting_cents", 1000),
+            grace_waiting_minutes=grace_waiting_minutes,
+            per_minute_waiting_cents=per_minute_waiting_cents,
             is_active=True,
             workflow_status="ACTIVE",
             effective_from=now,
@@ -796,6 +981,7 @@ class AdminGovernanceService:
             "category_id": category.id,
             "category_code": category.code,
             "city_code": city_code,
+            "district_code": current_rule.district_code,
             "version": new_rule.version,
             "base_fare_cents": new_rule.base_fare_cents,
             "per_km_cents": new_rule.per_km_cents,
@@ -823,6 +1009,11 @@ class AdminGovernanceService:
             "inter_city_surcharge_cents": new_rule.inter_city_surcharge_cents,
             "inter_state_surcharge_cents": new_rule.inter_state_surcharge_cents,
             "outside_area_surcharge_cents": new_rule.outside_area_surcharge_cents,
+            "tax_percentage": new_rule.tax_percentage,
+            "amenities_fee_rupees": round(new_rule.amenities_fee_cents / 100.0, 2),
+            "grace_waiting_minutes": new_rule.grace_waiting_minutes,
+            "per_minute_waiting_rupees": round(new_rule.per_minute_waiting_cents / 100.0, 2),
+            "shared_discount_percentage": new_rule.shared_discount_percentage,
             "is_active": new_rule.is_active,
             "workflow_status": new_rule.workflow_status,
             "effective_from": new_rule.effective_from.isoformat()

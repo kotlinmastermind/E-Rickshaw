@@ -18,7 +18,7 @@ from backend.application.services.payment_service import PaymentService
 import asyncio
 from backend.domain.models import (
     VehicleCategory, FareRule, FarePriceLock, Ride, User,
-    CustomerProfile, DriverProfile, DriverWallet, Payment
+    CustomerProfile, DriverProfile, DriverWallet, Payment, MultiCityOperatingConfig
 )
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
@@ -987,6 +987,15 @@ async def test_historical_ride_preserves_fare_snapshot_after_fare_rule_update(db
         is_active=True
     )
     db_session.add(cat)
+    delhi_entry = (await db_session.execute(
+        select(MultiCityOperatingConfig).where(MultiCityOperatingConfig.city_code == "DELHI_NCR")
+    )).scalar_one_or_none()
+    if delhi_entry is None:
+        db_session.add(MultiCityOperatingConfig(
+            city_code="DELHI_NCR", city_name="Delhi NCR", district_code="DELHI",
+            district_name="Delhi", state_code="DL", country="IND",
+            timezone="Asia/Kolkata", is_active=True,
+        ))
     await db_session.flush()
 
     # Rule Version 1: Base ₹20.00, Per Km ₹10.00
@@ -1500,3 +1509,99 @@ async def test_fare_comparison_does_not_hide_unexpected_service_failures(db_sess
         )
     assert exc_info.value.status_code == status.HTTP_404_NOT_FOUND
     assert "Routing provider" in exc_info.value.detail
+
+
+@pytest.mark.asyncio
+async def test_district_tariff_fallback_and_city_override_precedence(db_session):
+    """District defaults serve mapped towns; a city tariff wins when explicitly present."""
+    suffix = uuid.uuid4().hex[:6]
+    category = VehicleCategory(
+        id=f"cat_district_{suffix}",
+        code=f"DISTRICT_{suffix.upper()}",
+        name="District Fare Test Vehicle",
+        is_active=True,
+    )
+    hajipur = MultiCityOperatingConfig(
+        city_code=f"HAJIPUR_{suffix.upper()}",
+        city_name="Hajipur",
+        district_code=f"VAISHALI_{suffix.upper()}",
+        district_name="Vaishali",
+        state_code="BR",
+        country="IND",
+        timezone="Asia/Kolkata",
+        is_active=True,
+    )
+    lalganj = MultiCityOperatingConfig(
+        city_code=f"LALGANJ_{suffix.upper()}",
+        city_name="Lalganj",
+        district_code=f"VAISHALI_{suffix.upper()}",
+        district_name="Vaishali",
+        state_code="BR",
+        country="IND",
+        timezone="Asia/Kolkata",
+        is_active=True,
+    )
+    patna = MultiCityOperatingConfig(
+        city_code=f"PATNA_{suffix.upper()}",
+        city_name="Patna",
+        district_code=f"PATNA_{suffix.upper()}",
+        district_name="Patna",
+        state_code="BR",
+        country="IND",
+        timezone="Asia/Kolkata",
+        is_active=True,
+    )
+    now = datetime.now(timezone.utc)
+    district_rule = FareRule(
+        id=f"rule_district_{suffix}",
+        category_id=category.id,
+        district_code=hajipur.district_code,
+        city_code=None,
+        version=1,
+        base_fare_cents=2500,
+        per_km_cents=900,
+        per_minute_cents=100,
+        minimum_fare_cents=2500,
+        surge_multiplier=1.0,
+        is_active=True,
+        workflow_status="ACTIVE",
+        effective_from=now,
+    )
+    db_session.add_all([category, hajipur, lalganj, patna, district_rule])
+    await db_session.commit()
+
+    service = FareService(db_session)
+    # Hajipur and another town inherit Vaishali district's same vehicle tariff.
+    assert (await service.get_active_rule_for_category(
+        category.id, city_code=hajipur.city_code
+    )).id == district_rule.id
+    assert (await service.get_active_rule_for_category(
+        category.id, city_code=lalganj.city_code
+    )).id == district_rule.id
+
+    # A city-scoped active rule is a more specific override than the district rule.
+    city_override = FareRule(
+        id=f"rule_city_{suffix}",
+        category_id=category.id,
+        district_code=hajipur.district_code,
+        city_code=hajipur.city_code,
+        version=1,
+        base_fare_cents=3500,
+        per_km_cents=1200,
+        per_minute_cents=100,
+        minimum_fare_cents=3500,
+        surge_multiplier=1.0,
+        is_active=True,
+        workflow_status="ACTIVE",
+        effective_from=now,
+    )
+    db_session.add(city_override)
+    await db_session.commit()
+    assert (await service.get_active_rule_for_category(
+        category.id, city_code=hajipur.city_code
+    )).id == city_override.id
+
+    # A different district cannot silently borrow Vaishali's tariff.
+    with pytest.raises(HTTPException) as exc_info:
+        await service.get_active_rule_for_category(category.id, city_code=patna.city_code)
+    assert exc_info.value.status_code == 404

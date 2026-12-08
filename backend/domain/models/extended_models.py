@@ -469,6 +469,8 @@ class MultiCityOperatingConfig(Base):
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=generate_uuid)
     city_code: Mapped[Optional[str]] = mapped_column(String(32), nullable=True)
     city_name: Mapped[Optional[str]] = mapped_column(String(128), nullable=True)
+    district_code: Mapped[Optional[str]] = mapped_column(String(32), nullable=True, index=True)
+    district_name: Mapped[Optional[str]] = mapped_column(String(128), nullable=True)
     state_code: Mapped[Optional[str]] = mapped_column(String(8), nullable=True, index=True)
     country: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
     timezone: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)

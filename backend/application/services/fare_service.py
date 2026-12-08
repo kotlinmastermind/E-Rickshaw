@@ -5,7 +5,7 @@ from typing import Dict, Any, List, Optional
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, or_
 from fastapi import HTTPException, status
-from backend.domain.models import FareRule, FareEstimate, VehicleCategory, SurgeRule, GeofenceZone
+from backend.domain.models import FareRule, FareEstimate, VehicleCategory, SurgeRule, GeofenceZone, MultiCityOperatingConfig
 from backend.integrations.maps.provider import get_maps_provider
 
 
@@ -71,7 +71,26 @@ class FareService:
             )
         return category
 
-    async def get_active_rule_for_category(self, category_id: str, city_code: Optional[str] = None) -> FareRule:
+    async def resolve_district_code(self, city_code: Optional[str]) -> Optional[str]:
+        clean_city = (city_code or "").strip().upper()
+        if not clean_city:
+            return None
+        city_entry = (await self.db.execute(
+            select(MultiCityOperatingConfig.district_code).where(
+                MultiCityOperatingConfig.city_code == clean_city,
+                MultiCityOperatingConfig.is_active.is_(True),
+            ).limit(1)
+        )).scalar_one_or_none()
+        if not city_entry:
+            return None
+        return str(city_entry).strip().upper() or None
+
+    async def get_active_rule_for_category(
+        self,
+        category_id: str,
+        city_code: Optional[str] = None,
+        district_code: Optional[str] = None,
+    ) -> FareRule:
         category = await self.resolve_active_category(category_id)
         now = datetime.now(timezone.utc)
         base_filters = [
@@ -82,29 +101,52 @@ class FareService:
             (FareRule.effective_until.is_(None) | (FareRule.effective_until > now)),
         ]
         ordering = (FareRule.effective_from.desc(), FareRule.version.desc())
-        if city_code:
-            # City-specific rules win. A universal rule is used only when explicitly
-            # configured with city_code=NULL; no other city's tariff is eligible.
+        clean_city = (city_code or "").strip().upper() or None
+        clean_district = (district_code or "").strip().upper() or None
+
+        # Resolve metadata from the operating-city directory when callers only
+        # know the service-area's city_code (e.g. normal and pooled fare requests).
+        if clean_city and not clean_district:
+            clean_district = await self.resolve_district_code(clean_city)
+
+        rule = None
+        if clean_city:
             city_stmt = select(FareRule).where(
-                *base_filters, FareRule.city_code == city_code
+                *base_filters,
+                FareRule.city_code == clean_city,
             ).order_by(*ordering)
             rule = (await self.db.execute(city_stmt)).scalars().first()
-            if rule is None:
-                universal_stmt = select(FareRule).where(
-                    *base_filters, FareRule.city_code.is_(None)
-                ).order_by(*ordering)
-                rule = (await self.db.execute(universal_stmt)).scalars().first()
-        else:
-            stmt = select(FareRule).where(*base_filters).order_by(*ordering)
-            rule = (await self.db.execute(stmt)).scalars().first()
+
+        # City overrides take precedence; then use a district-scoped tariff for
+        # other towns and villages inside that district.
+        if rule is None and clean_district:
+            district_stmt = select(FareRule).where(
+                *base_filters,
+                FareRule.city_code.is_(None),
+                FareRule.district_code == clean_district,
+            ).order_by(*ordering)
+            rule = (await self.db.execute(district_stmt)).scalars().first()
+
+        # A universal tariff is a deliberate final fallback only when explicitly
+        # configured with both city_code and district_code NULL.
+        if rule is None:
+            universal_stmt = select(FareRule).where(
+                *base_filters,
+                FareRule.city_code.is_(None),
+                FareRule.district_code.is_(None),
+            ).order_by(*ordering)
+            rule = (await self.db.execute(universal_stmt)).scalars().first()
 
         if rule is None:
-            city_str = f" in city '{city_code}'" if city_code else ""
+            scope = f" in city '{clean_city}'" if clean_city else ""
+            if clean_district:
+                scope += f" / district '{clean_district}'"
             raise FareRuleNotFoundError(
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail=(
                     f"No active fare rule configured for vehicle category "
-                    f"'{category.code}'{city_str}. Configure an applicable tariff in Admin."
+                    f"'{category.code}'{scope}. Configure an applicable city, district, "
+                    "or explicitly universal tariff in Admin."
                 ),
             )
         return rule
@@ -151,8 +193,11 @@ class FareService:
             requested_city_code=city_code,
         )
         resolved_city = preliminary.origin_city_code
+        resolved_district = await self.resolve_district_code(resolved_city)
         category = await self.resolve_active_category(category_id)
-        rule = await self.get_active_rule_for_category(category.id, city_code=resolved_city)
+        rule = await self.get_active_rule_for_category(
+            category.id, city_code=resolved_city, district_code=resolved_district
+        )
         route = await self.maps_provider.get_route(pickup_lat, pickup_lng, dest_lat, dest_lng)
 
         # Re-validate with actual driving route distance against corridor/area distance caps

@@ -369,6 +369,8 @@ class FareRule(Base):
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=generate_uuid)
     category_id: Mapped[str] = mapped_column(String(36), ForeignKey("vehicle_categories.id"), nullable=False, index=True)
     city_code: Mapped[Optional[str]] = mapped_column(String(32), nullable=True, index=True)
+    # A district tariff is inherited by its cities unless a city-specific rule exists.
+    district_code: Mapped[Optional[str]] = mapped_column(String(32), nullable=True, index=True)
     version: Mapped[int] = mapped_column(Integer, default=1)
     base_fare_cents: Mapped[int] = mapped_column(Integer, nullable=False)
     per_km_cents: Mapped[int] = mapped_column(Integer, nullable=False)
@@ -405,6 +407,14 @@ class FareRule(Base):
             unique=True,
             postgresql_where=text("is_active = TRUE"),
             sqlite_where=text("is_active = 1"),
+        ),
+        Index(
+            "uq_fare_rules_active_category_district",
+            "category_id",
+            "district_code",
+            unique=True,
+            postgresql_where=text("is_active = TRUE AND city_code IS NULL AND district_code IS NOT NULL"),
+            sqlite_where=text("is_active = 1 AND city_code IS NULL AND district_code IS NOT NULL"),
         ),
     )
 
