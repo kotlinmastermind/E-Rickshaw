@@ -638,6 +638,8 @@ fun DriverNavigation() {
                     if (route == "shift_started") {
                         DriverRepository.setShiftActive(true)
                         router.returnToDutyDashboard()
+                    } else if (route == "duty_dashboard" || route == "home") {
+                        router.returnToDutyDashboard()
                     } else {
                         router.popBack()
                     }

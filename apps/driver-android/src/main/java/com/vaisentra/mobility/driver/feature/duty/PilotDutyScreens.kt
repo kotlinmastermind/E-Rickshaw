@@ -608,7 +608,7 @@ fun VehicleInspectionScreen(onNavigate: (String) -> Unit) {
 
                         if (submitRes.isSuccess) {
                             val data = submitRes.getOrNull()
-                            val status = data?.get("status")?.toString()?.trim()?.uppercase() ?: "APPROVED"
+                            val status = data?.get("status")?.toString()?.trim()?.uppercase() ?: "UNKNOWN"
                             // Re-read the authoritative profile before routing into any shift workflow.
                             // The locally cached profile can lag behind the server's KYC decision.
                             val latestProfileResult = DriverRepository.fetchDriverProfile()
@@ -637,8 +637,12 @@ fun VehicleInspectionScreen(onNavigate: (String) -> Unit) {
                                     )
                                     onNavigate("duty_dashboard")
                                 }
-                                else -> {
+                                "FAILED", "REJECTED" -> {
                                     DriverDialogController.showToast("⚠️ Inspection FAILED on critical items. Vehicle grounded.")
+                                    onNavigate("duty_dashboard")
+                                }
+                                else -> {
+                                    DriverDialogController.showToast("Inspection was submitted, but its status could not be confirmed. Duty remains locked.")
                                     onNavigate("duty_dashboard")
                                 }
                             }
@@ -890,12 +894,17 @@ fun ShiftStartScreen(onNavigate: (String) -> Unit) {
         val profileResult = DriverRepository.fetchDriverProfile()
         val approvalStatus = profileResult.getOrNull()?.approvalStatus
         if (!DriverDutyAccessPolicy.isApprovedForDuty(approvalStatus)) {
-            statusError = if (profileResult.isSuccess) {
+            val message = if (profileResult.isSuccess) {
                 DriverDutyAccessPolicy.lockedMessage(approvalStatus)
             } else {
                 "Driver Admin approval could not be verified. Duty remains locked; please retry."
             }
+            statusError = message
             isStatusLoading = false
+            if (profileResult.isSuccess) {
+                DriverDialogController.showToast(message)
+                onNavigate("duty_dashboard")
+            }
             return@LaunchedEffect
         }
 

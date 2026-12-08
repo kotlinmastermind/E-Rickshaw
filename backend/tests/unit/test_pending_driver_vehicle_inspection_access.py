@@ -1,10 +1,16 @@
 import uuid
+from types import SimpleNamespace
 
 import pytest
 from fastapi import HTTPException
 from sqlalchemy import select
+from starlette.requests import Request
 
-from backend.api.deps import _is_pending_vehicle_inspection_route, get_current_user
+from backend.api.deps import (
+    _is_pending_vehicle_inspection_route,
+    get_current_driver,
+    get_current_user,
+)
 from backend.core.config import settings
 from backend.application.services.admin_service import AdminService
 from backend.application.services.admin_governance_service import AdminGovernanceService
@@ -59,6 +65,61 @@ def test_pending_driver_inspection_allowlist(method, path):
 )
 def test_pending_driver_inspection_allowlist_rejects_other_operations(method, path):
     assert _is_pending_vehicle_inspection_route(method, path) is False
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("approval_status", "should_allow"),
+    [
+        ("APPROVED", True),
+        ("approved", True),
+        (" Approved ", True),
+        ("PENDING", False),
+        ("pending", False),
+    ],
+)
+async def test_driver_operational_gate_normalizes_approval_status(approval_status, should_allow):
+    user = SimpleNamespace(id="driver-user-1", role="driver")
+    driver_profile = SimpleNamespace(approval_status=approval_status)
+
+    class FakeResult:
+        def scalar_one_or_none(self):
+            return driver_profile
+
+    class FakeDatabase:
+        async def execute(self, _statement):
+            return FakeResult()
+
+    path = "/api/v1/drivers/financials/shifts/current"
+    request = Request(
+        {
+            "type": "http",
+            "http_version": "1.1",
+            "method": "GET",
+            "scheme": "https",
+            "path": path,
+            "raw_path": path.encode(),
+            "query_string": b"",
+            "headers": [],
+            "server": ("testserver", 443),
+            "client": ("testclient", 12345),
+        }
+    )
+
+    if should_allow:
+        assert await get_current_driver(
+            request=request,
+            user=user,
+            db=FakeDatabase(),
+        ) is user
+    else:
+        with pytest.raises(HTTPException) as exc:
+            await get_current_driver(
+                request=request,
+                user=user,
+                db=FakeDatabase(),
+            )
+        assert exc.value.status_code == 403
 
 
 @pytest.mark.asyncio
@@ -158,6 +219,11 @@ async def test_pending_driver_can_complete_assigned_vehicle_inspection_without_o
         assert current.status_code == 200, current.text
         assert current.json()["inspection_id"] == inspection_id
 
+        # Pending drivers may read their assigned vehicle list during onboarding,
+        # but the separate operational shift-status endpoint remains forbidden.
+        pending_vehicles = await client.get("/api/v1/driver-onboarding/vehicles")
+        assert pending_vehicles.status_code == 200, pending_vehicles.text
+
         foreign_vehicle = await client.post(
             "/api/v1/drivers/vehicle-inspections/start",
             json={"vehicle_id": other_vehicle.id},
@@ -211,6 +277,9 @@ async def test_pending_driver_can_complete_assigned_vehicle_inspection_without_o
         # Completing inspection does not auto-approve KYC or grant operational access.
         await db_session.refresh(pending_profile)
         assert pending_profile.approval_status == "PENDING"
+
+        shift_status = await client.get("/api/v1/drivers/financials/shifts/current")
+        assert shift_status.status_code == 403, shift_status.text
 
         go_online = await client.post(
             "/api/v1/drivers/availability",
