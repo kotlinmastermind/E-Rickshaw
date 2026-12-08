@@ -15,6 +15,7 @@ from backend.main import app
 from backend.application.services.fare_service import FareService
 from backend.application.services.ride_service import RideService
 from backend.application.services.payment_service import PaymentService
+from backend.application.services.admin_governance_service import AdminGovernanceService
 import asyncio
 from backend.domain.models import (
     VehicleCategory, FareRule, FarePriceLock, Ride, User,
@@ -1056,6 +1057,43 @@ async def test_historical_ride_preserves_fare_snapshot_after_fare_rule_update(db
     assert ride.fare_rule_id == rule_v1.id
     assert ride.estimated_fare_cents == 7500
     assert ride.final_fare_cents == 7500
+
+
+@pytest.mark.asyncio
+async def test_runtime_fare_rule_refuses_implicit_prices_for_unconfigured_city_vehicle(db_session: AsyncSession):
+    """A new city/vehicle tariff must never be activated with sample/default prices."""
+    suffix = uuid.uuid4().hex[:6]
+    admin = User(
+        id=str(uuid.uuid4()), phone_number=f"+91977{suffix}01",
+        full_name="Fare Config Admin", role="admin", is_active=True, is_verified=True
+    )
+    city_code = f"UNPRICED_{suffix.upper()}"
+    category = VehicleCategory(
+        id=f"cat_unpriced_{suffix}", code=f"UNPRICED_{suffix.upper()}",
+        name="Unpriced Vehicle", sort_order=1, is_active=True
+    )
+    city = MultiCityOperatingConfig(
+        city_code=city_code, city_name="Unpriced City",
+        district_code=f"DISTRICT_{suffix.upper()}", district_name="Unpriced District",
+        state_code="BR", country="IND", timezone="Asia/Kolkata", is_active=True,
+    )
+    db_session.add_all([admin, category, city])
+    await db_session.commit()
+
+    service = AdminGovernanceService(db_session)
+    with pytest.raises(HTTPException) as exc_info:
+        await service.update_runtime_fare_rule(
+            admin_id=admin.id,
+            category_identifier=category.id,
+            values={"city_code": city_code, "reason": "Initial tariff must be owner supplied"},
+        )
+
+    assert exc_info.value.status_code == 409
+    assert "Create a city or district fare draft" in str(exc_info.value.detail)
+    persisted = (await db_session.execute(
+        select(FareRule).where(FareRule.category_id == category.id)
+    )).scalars().all()
+    assert persisted == []
 
 
 @pytest.mark.asyncio

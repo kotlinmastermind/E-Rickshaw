@@ -859,6 +859,26 @@ class AdminGovernanceService:
         if minimum_fare_cents is None and current_rule:
             minimum_fare_cents = current_rule.minimum_fare_cents
 
+        # Never provision an active tariff from implicit/example amounts. A new
+        # city+vehicle pair must receive all four core prices explicitly.
+        if current_rule is None:
+            missing_core_prices = [
+                label for label, amount in (
+                    ("base_fare_rupees/base_fare_cents", base_fare_cents),
+                    ("per_km_rupees/per_km_cents", per_km_cents),
+                    ("per_minute_rupees/per_minute_cents", per_minute_cents),
+                    ("minimum_fare_rupees/minimum_fare_cents", minimum_fare_cents),
+                ) if amount is None
+            ]
+            if missing_core_prices:
+                raise HTTPException(
+                    status_code=422,
+                    detail=(
+                        f"No active fare rule exists for city '{city_code}' and vehicle '{category.code}'. "
+                        "Provide explicit values for: " + ", ".join(missing_core_prices) + "."
+                    ),
+                )
+
         cancellation_fee_cents = values.get("cancellation_fee_cents")
         if cancellation_fee_cents is None and "cancellation_fee_rupees" in values and values["cancellation_fee_rupees"] is not None:
             cancellation_fee_cents = int(round(float(values["cancellation_fee_rupees"]) * 100))
