@@ -336,7 +336,11 @@ fun PriceLockScreen(onNavigate: (String) -> Unit) {
 // Screen 14: Promo Codes & Vouchers
 @Composable
 fun PromoVouchersScreen(onNavigate: (String) -> Unit) {
-    var promoCode by remember { mutableStateOf("ELECTRIC100") }
+    val draft by RiderRepository.bookingDraft.collectAsState()
+    val activeRide by RiderRepository.activeRide.collectAsState()
+    val authoritativeFareRupees = activeRide?.fare?.takeIf { it > 0.0 }
+        ?: draft.quotedFareRupees?.takeIf { it > 0.0 }
+    var promoCode by remember { mutableStateOf(draft.promoCode.orEmpty()) }
     var isValidating by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
 
@@ -352,6 +356,14 @@ fun PromoVouchersScreen(onNavigate: (String) -> Unit) {
         Spacer(modifier = Modifier.height(16.dp))
 
         NeoCard {
+            if (authoritativeFareRupees == null) {
+                Text(
+                    text = "Select pickup and destination with an active tariff quote before validating a promo code.",
+                    color = AmberGold,
+                    fontSize = 12.sp
+                )
+                Spacer(modifier = Modifier.height(12.dp))
+            }
             NeoTextField(
                 value = promoCode,
                 onValueChange = { promoCode = it },
@@ -362,20 +374,32 @@ fun PromoVouchersScreen(onNavigate: (String) -> Unit) {
             Spacer(modifier = Modifier.height(16.dp))
             NeoButton(
                 text = if (isValidating) "Validating Code..." else "Apply Promo Code",
-                enabled = !isValidating && promoCode.trim().isNotEmpty(),
+                enabled = !isValidating && promoCode.trim().isNotEmpty() && authoritativeFareRupees != null,
                 onClick = {
-                    val code = promoCode.trim()
+                    val code = promoCode.trim().uppercase()
+                    val fareInt = kotlin.math.round(authoritativeFareRupees ?: 0.0).toInt()
+                    if (fareInt <= 0) {
+                        DialogController.showToast("An active route fare quote is required.")
+                        return@NeoButton
+                    }
                     isValidating = true
                     scope.launch {
-                        val res = RiderRepository.validatePromo(code, 129)
+                        val res = RiderRepository.validatePromo(code, fareInt)
                         isValidating = false
                         if (res.isSuccess) {
                             val data = res.getOrNull()
-                            val discountAmt = data?.get("discount_amount_rupees") ?: data?.get("discount_value") ?: 25
-                            DialogController.show(RiderPopupType.PROMO_APPLIED)
-                            DialogController.showToast("Promo $code applied! ₹$discountAmt saved.")
+                            val discountCents = (data?.get("discount_cents") as? Number)?.toDouble()
+                            val discountRupees = discountCents?.div(100.0)
+                                ?: (data?.get("discount_amount_rupees") as? Number)?.toDouble()
+                            if (discountRupees != null) {
+                                RiderRepository.applyValidatedPromo(code, discountRupees)
+                                DialogController.show(RiderPopupType.PROMO_APPLIED)
+                                DialogController.showToast("Promo $code applied! ₹${"%.2f".format(discountRupees)} saved.")
+                            } else {
+                                DialogController.showToast("Promo response missing discount amount.")
+                            }
                         } else {
-                            DialogController.showToast("Invalid or expired coupon code: $code")
+                            DialogController.showToast(res.exceptionOrNull()?.message ?: "Invalid or expired coupon code: $code")
                         }
                     }
                 }

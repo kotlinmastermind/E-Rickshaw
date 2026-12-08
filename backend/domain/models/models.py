@@ -166,6 +166,15 @@ class DriverProfile(Base):
     account_deletion_requested_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
     policy_acknowledged_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
 
+    # Pan-India registration locality (independent of active operational service areas)
+    state_code: Mapped[Optional[str]] = mapped_column(String(8), nullable=True, index=True)
+    state_name: Mapped[Optional[str]] = mapped_column(String(80), nullable=True)
+    city_name: Mapped[Optional[str]] = mapped_column(String(128), nullable=True)
+    locality_name: Mapped[Optional[str]] = mapped_column(String(120), nullable=True)
+    postal_code: Mapped[Optional[str]] = mapped_column(String(10), nullable=True)
+    home_latitude: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    home_longitude: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, onupdate=utc_now)
 
@@ -373,6 +382,10 @@ class FareRule(Base):
     fare_cap_cents: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
     tax_percentage: Mapped[float] = mapped_column(Float, default=5.0)
     amenities_fee_cents: Mapped[int] = mapped_column(Integer, default=5000)
+    inter_area_surcharge_cents: Mapped[int] = mapped_column(Integer, default=0, server_default="0", nullable=False)
+    inter_city_surcharge_cents: Mapped[int] = mapped_column(Integer, default=0, server_default="0", nullable=False)
+    inter_state_surcharge_cents: Mapped[int] = mapped_column(Integer, default=0, server_default="0", nullable=False)
+    outside_area_surcharge_cents: Mapped[int] = mapped_column(Integer, default=0, server_default="0", nullable=False)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True)
     effective_from: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
     effective_until: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
@@ -468,6 +481,9 @@ class Ride(Base):
     vehicle_id: Mapped[Optional[str]] = mapped_column(String(36), ForeignKey("vehicles.id"), nullable=True, index=True)
     fare_rule_id: Mapped[str] = mapped_column(String(36), ForeignKey("fare_rules.id"), nullable=False, index=True)
     service_area_id: Mapped[Optional[str]] = mapped_column(String(36), ForeignKey("geofence_zones.id", ondelete="RESTRICT"), nullable=True, index=True)
+    destination_service_area_id: Mapped[Optional[str]] = mapped_column(String(36), ForeignKey("geofence_zones.id", ondelete="SET NULL"), nullable=True, index=True)
+    corridor_id: Mapped[Optional[str]] = mapped_column(String(36), nullable=True, index=True)
+    trip_scope: Mapped[str] = mapped_column(String(32), default="SAME_AREA", server_default="SAME_AREA", nullable=False)
     
     # States: REQUESTED, ASSIGNED, ARRIVED, IN_PROGRESS, COMPLETED, CANCELLED, EXPIRED
     status: Mapped[str] = mapped_column(String(30), default="REQUESTED", index=True)
@@ -945,10 +961,17 @@ class GeofenceZone(Base):
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=generate_uuid)
     name: Mapped[str] = mapped_column(String(128), nullable=False)
     city_code: Mapped[Optional[str]] = mapped_column(String(32), nullable=True, index=True)
+    state_code: Mapped[Optional[str]] = mapped_column(String(8), nullable=True, index=True)
     zone_type: Mapped[str] = mapped_column(String(30), default="SERVICE_AREA")  # SERVICE_AREA, SURGE_ZONE, RESTRICTED
     coordinates_json: Mapped[str] = mapped_column(Text, nullable=False)  # JSON array [[lat, lng], ...]
     is_active: Mapped[bool] = mapped_column(Boolean, default=True)
     surge_multiplier: Mapped[float] = mapped_column(Float, default=1.0)
+    max_trip_distance_km: Mapped[float] = mapped_column(Float, default=50.0, server_default="50.0", nullable=False)
+    allow_cross_area_trips: Mapped[bool] = mapped_column(Boolean, default=True, server_default=text("true"), nullable=False)
+    allow_inter_city_trips: Mapped[bool] = mapped_column(Boolean, default=True, server_default=text("true"), nullable=False)
+    allow_inter_state_trips: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"), nullable=False)
+    outside_destination_policy: Mapped[str] = mapped_column(String(32), default="DENY", server_default="DENY", nullable=False)
+    max_outside_drop_distance_km: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, onupdate=utc_now)
 

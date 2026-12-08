@@ -440,6 +440,13 @@ async def driver_signup(payload: DriverSignupPayload, request: Request, db: Asyn
         username=payload.username,
         license_number=payload.license_number,
         vehicle_type=payload.vehicle_type,
+        state_code=payload.state_code,
+        state_name=payload.state_name,
+        city_name=payload.city_name,
+        locality_name=payload.locality_name,
+        postal_code=payload.postal_code,
+        home_latitude=payload.home_latitude,
+        home_longitude=payload.home_longitude,
         ip_address=ip,
         user_agent=ua
     )

@@ -489,8 +489,33 @@ object RiderRepository {
         _bookingDraft.value = _bookingDraft.value.copy(stops = stops)
     }
 
-    fun selectVehicleCategory(code: String) {
-        _bookingDraft.value = _bookingDraft.value.copy(selectedCategoryCode = code)
+    fun selectVehicleCategory(code: String, quotedFareRupees: Double? = null) {
+        _bookingDraft.value = _bookingDraft.value.copy(
+            selectedCategoryCode = code,
+            quotedFareRupees = quotedFareRupees ?: _bookingDraft.value.quotedFareRupees
+        )
+    }
+
+    fun updateQuotedFare(fareRupees: Double?) {
+        _bookingDraft.value = _bookingDraft.value.copy(
+            quotedFareRupees = fareRupees?.takeIf { it > 0.0 }
+        )
+    }
+
+    fun applyValidatedPromo(code: String, discountRupees: Double) {
+        val cleanCode = code.trim().uppercase()
+        if (cleanCode.isBlank()) return
+        _bookingDraft.value = _bookingDraft.value.copy(
+            promoCode = cleanCode,
+            promoDiscountRupees = discountRupees.coerceAtLeast(0.0)
+        )
+    }
+
+    fun clearPromo() {
+        _bookingDraft.value = _bookingDraft.value.copy(
+            promoCode = null,
+            promoDiscountRupees = null
+        )
     }
 
     private fun haversineMeters(lat1: Double, lng1: Double, lat2: Double, lng2: Double): Double {
@@ -1226,6 +1251,7 @@ object RiderRepository {
                 paymentMethod = paymentMethod,
                 bookingMode = bookingMode,
                 businessCostCenter = businessCostCenter,
+                promoCode = _bookingDraft.value.promoCode,
                 bookingForSelf = bookingForSelf,
                 passengerName = passengerName,
                 passengerPhone = passengerPhone,
@@ -2710,12 +2736,22 @@ object RiderRepository {
         }
     }
 
-    suspend fun validatePromo(code: String, fareRupees: Int = 120): Result<Map<String, Any>?> {
+    suspend fun validatePromo(code: String, fareRupees: Int): Result<Map<String, Any>?> {
+        if (fareRupees <= 0) {
+            return Result.failure(IllegalStateException("A valid route fare estimate is required before validating a promo code."))
+        }
         return try {
             val res = NetworkClient.apiService.validatePromo(
-                mapOf("code" to code, "fare_cents" to fareRupees * 100)
+                mapOf("code" to code.trim().uppercase(), "fare_cents" to fareRupees * 100)
             )
-            if (res.isSuccessful) Result.success(res.body()) else Result.failure(Exception("Invalid promo code"))
+            if (res.isSuccessful) {
+                Result.success(res.body())
+            } else {
+                val err = parseApiErrorMessage(res.errorBody()?.string(), "Invalid or expired promo code")
+                Result.failure(Exception(err))
+            }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Result.failure(e)
         }

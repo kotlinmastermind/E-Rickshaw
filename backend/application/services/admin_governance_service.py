@@ -84,7 +84,16 @@ class AdminGovernanceService:
         await self.db.commit()
         return {"changed_ids": changed, "skipped": skipped, "changed_count": len(changed), "skipped_count": len(skipped)}
 
-    async def list_drivers(self, approval_status: str = "") -> List[Dict[str, Any]]:
+    async def list_drivers(
+        self,
+        approval_status: str = "",
+        state_code: str = "",
+        city: str = "",
+        locality: str = "",
+        service_area_id: str = "",
+    ) -> List[Dict[str, Any]]:
+        from backend.domain.models import DriverServiceAreaAssignment
+
         status_canonical_map = {
             "APPROVED": "APPROVED",
             "APPROVE": "APPROVED",
@@ -102,10 +111,23 @@ class AdminGovernanceService:
             normalized_filter = status_canonical_map.get(approval_status.strip().upper(), approval_status.strip().upper())
             variants = [k for k, v in status_canonical_map.items() if v == normalized_filter] or [normalized_filter]
             stmt = stmt.where(or_(DriverProfile.approval_status.in_(variants), func.upper(DriverProfile.approval_status).in_(variants)))
-        
+        if state_code and state_code.strip():
+            stmt = stmt.where(func.upper(DriverProfile.state_code) == state_code.strip().upper())
+        if city and city.strip():
+            stmt = stmt.where(func.lower(DriverProfile.city_name).contains(city.strip().lower()))
+        if locality and locality.strip():
+            stmt = stmt.where(func.lower(DriverProfile.locality_name).contains(locality.strip().lower()))
+        if service_area_id and service_area_id.strip():
+            stmt = stmt.join(
+                DriverServiceAreaAssignment,
+                (DriverServiceAreaAssignment.driver_id == DriverProfile.id)
+                & (DriverServiceAreaAssignment.service_area_id == service_area_id.strip())
+                & DriverServiceAreaAssignment.is_active.is_(True),
+            )
+
         rows = (await self.db.execute(stmt.order_by(DriverProfile.created_at.asc()))).all()
 
-        # Batch-aggregate document counts to eliminate N+1 query loop
+        # Batch-aggregate document counts & active area assignments to eliminate N+1 loops
         doc_stats_stmt = (
             select(
                 DriverDocument.driver_id,
@@ -117,13 +139,28 @@ class AdminGovernanceService:
         doc_stats_rows = (await self.db.execute(doc_stats_stmt)).all()
         doc_stats = {r.driver_id: (int(r.total or 0), int(r.pending or 0)) for r in doc_stats_rows}
 
+        area_rows = (await self.db.execute(
+            select(DriverServiceAreaAssignment.driver_id, DriverServiceAreaAssignment.service_area_id)
+            .where(DriverServiceAreaAssignment.is_active.is_(True))
+        )).all()
+        driver_areas_map: Dict[str, List[str]] = {}
+        for d_id, sa_id in area_rows:
+            driver_areas_map.setdefault(d_id, []).append(sa_id)
+
         result = []
         for driver, user in rows:
             count, pending = doc_stats.get(driver.id, (0, 0))
             raw_st = str(driver.approval_status or "PENDING").strip().upper()
             canonical_status = status_canonical_map.get(raw_st, "PENDING")
             result.append({"id": driver.id, "user_id": user.id, "full_name": user.full_name, "email": user.email,
+                           "phone_number": user.phone_number,
                            "license_number": driver.license_number, "approval_status": canonical_status,
+                           "state_code": getattr(driver, "state_code", None),
+                           "state_name": getattr(driver, "state_name", None),
+                           "city_name": getattr(driver, "city_name", None),
+                           "locality_name": getattr(driver, "locality_name", None),
+                           "postal_code": getattr(driver, "postal_code", None),
+                           "assigned_service_area_ids": driver_areas_map.get(driver.id, []),
                            "rating_average": driver.rating_average, "total_trips": driver.total_trips,
                            "documents_count": count, "pending_documents": pending})
         return result
@@ -551,7 +588,12 @@ class AdminGovernanceService:
         rule = FareRule(category_id=category.id, version=current + 1, base_fare_cents=values["base_fare_cents"],
                         per_km_cents=values["per_km_cents"], per_minute_cents=values["per_minute_cents"],
                         minimum_fare_cents=values["minimum_fare_cents"], surge_multiplier=values["surge_multiplier"],
-                        fare_cap_cents=values.get("fare_cap_cents"), city_code=city_code, is_active=False, workflow_status="DRAFT",
+                        fare_cap_cents=values.get("fare_cap_cents"),
+                        inter_area_surcharge_cents=int(values.get("inter_area_surcharge_cents") or 0),
+                        inter_city_surcharge_cents=int(values.get("inter_city_surcharge_cents") or 0),
+                        inter_state_surcharge_cents=int(values.get("inter_state_surcharge_cents") or 0),
+                        outside_area_surcharge_cents=int(values.get("outside_area_surcharge_cents") or 0),
+                        city_code=city_code, is_active=False, workflow_status="DRAFT",
                         effective_from=values["effective_from"], created_by=admin_id)
         self.db.add(rule)
         await self.db.flush()
@@ -682,6 +724,22 @@ class AdminGovernanceService:
         if fare_cap_cents is None and current_rule:
             fare_cap_cents = current_rule.fare_cap_cents
 
+        def _surcharge(field_prefix: str) -> int:
+            cents_key = f"{field_prefix}_cents"
+            rupees_key = f"{field_prefix}_rupees"
+            if values.get(cents_key) is not None:
+                return int(values[cents_key])
+            if values.get(rupees_key) is not None:
+                return int(round(float(values[rupees_key]) * 100))
+            if current_rule is not None:
+                return int(getattr(current_rule, cents_key, 0) or 0)
+            return 0
+
+        inter_area_surcharge_cents = _surcharge("inter_area_surcharge")
+        inter_city_surcharge_cents = _surcharge("inter_city_surcharge")
+        inter_state_surcharge_cents = _surcharge("inter_state_surcharge")
+        outside_area_surcharge_cents = _surcharge("outside_area_surcharge")
+
         now = datetime.now(timezone.utc)
         reason = values.get("reason", "Admin runtime tariff adjustment")
 
@@ -716,6 +774,10 @@ class AdminGovernanceService:
             shared_discount_percentage=values.get("shared_discount_percentage", 25.0),
             tax_percentage=values.get("tax_percentage", 5.0),
             amenities_fee_cents=values.get("amenities_fee_cents", 5000),
+            inter_area_surcharge_cents=inter_area_surcharge_cents,
+            inter_city_surcharge_cents=inter_city_surcharge_cents,
+            inter_state_surcharge_cents=inter_state_surcharge_cents,
+            outside_area_surcharge_cents=outside_area_surcharge_cents,
             grace_waiting_minutes=values.get("grace_waiting_minutes", 5),
             per_minute_waiting_cents=values.get("per_minute_waiting_cents", 1000),
             is_active=True,
@@ -757,6 +819,10 @@ class AdminGovernanceService:
             "surge_multiplier": new_rule.surge_multiplier,
             "cancellation_fee_rupees": round(new_rule.cancellation_fee_cents / 100.0, 2),
             "fare_cap_rupees": round(new_rule.fare_cap_cents / 100.0, 2) if new_rule.fare_cap_cents else None,
+            "inter_area_surcharge_cents": new_rule.inter_area_surcharge_cents,
+            "inter_city_surcharge_cents": new_rule.inter_city_surcharge_cents,
+            "inter_state_surcharge_cents": new_rule.inter_state_surcharge_cents,
+            "outside_area_surcharge_cents": new_rule.outside_area_surcharge_cents,
             "is_active": new_rule.is_active,
             "workflow_status": new_rule.workflow_status,
             "effective_from": new_rule.effective_from.isoformat()
@@ -1030,9 +1096,16 @@ class AdminGovernanceService:
                 "name": z.name,
                 "zone_type": z.zone_type,
                 "city_code": z.city_code,
+                "state_code": getattr(z, "state_code", None),
                 "coordinates": coordinates,
                 "is_active": z.is_active,
                 "surge_multiplier": z.surge_multiplier,
+                "max_trip_distance_km": float(getattr(z, "max_trip_distance_km", 50.0) or 50.0),
+                "allow_cross_area_trips": bool(getattr(z, "allow_cross_area_trips", True)),
+                "allow_inter_city_trips": bool(getattr(z, "allow_inter_city_trips", True)),
+                "allow_inter_state_trips": bool(getattr(z, "allow_inter_state_trips", False)),
+                "outside_destination_policy": getattr(z, "outside_destination_policy", "DENY") or "DENY",
+                "max_outside_drop_distance_km": getattr(z, "max_outside_drop_distance_km", None),
             })
         return items
 
@@ -1109,10 +1182,13 @@ class AdminGovernanceService:
         zone = await self._get_geofence_for_update(zone_id) if zone_id else None
         if zone_id and not zone:
             raise HTTPException(404, "Service zone not found.")
+        resolved_state = (values.get("state_code") or "").strip().upper() or None
         if zone_type == "SERVICE_AREA":
             existing_city = (zone.city_code or "").strip().upper() if zone is not None else None
             if zone is None or is_active or clean_city != existing_city:
-                await self._require_registered_active_city(clean_city)
+                city_entry = await self._require_registered_active_city(clean_city)
+                if not resolved_state and city_entry.state_code:
+                    resolved_state = city_entry.state_code.strip().upper()
         if zone is not None and (not is_active or zone_type != "SERVICE_AREA"):
             await self._ensure_can_deactivate_service_area(zone)
         overlaps = await self.geofence_preview(points, zone_id)
@@ -1147,22 +1223,59 @@ class AdminGovernanceService:
                 "coordinates": prev_coords,
                 "is_active": zone.is_active,
             }
+        outside_policy = str(values.get("outside_destination_policy") or (getattr(zone, "outside_destination_policy", "DENY") if zone else "DENY")).strip().upper()
+        if outside_policy not in {"DENY", "ALLOW_DROP_ONLY"}:
+            raise HTTPException(422, "outside_destination_policy must be DENY or ALLOW_DROP_ONLY.")
+        max_trip_dist = float(values.get("max_trip_distance_km") if values.get("max_trip_distance_km") is not None else (getattr(zone, "max_trip_distance_km", 50.0) if zone else 50.0))
+        if max_trip_dist <= 0 or max_trip_dist > 1000:
+            raise HTTPException(422, "max_trip_distance_km must be between 0.1 and 1000.")
+        allow_cross = bool(values.get("allow_cross_area_trips") if values.get("allow_cross_area_trips") is not None else (getattr(zone, "allow_cross_area_trips", True) if zone else True))
+        allow_inter_city = bool(values.get("allow_inter_city_trips") if values.get("allow_inter_city_trips") is not None else (getattr(zone, "allow_inter_city_trips", True) if zone else True))
+        allow_inter_state = bool(values.get("allow_inter_state_trips") if values.get("allow_inter_state_trips") is not None else (getattr(zone, "allow_inter_state_trips", False) if zone else False))
+        max_outside_drop = values.get("max_outside_drop_distance_km") if "max_outside_drop_distance_km" in values else (getattr(zone, "max_outside_drop_distance_km", None) if zone else None)
+
         if not zone:
-            zone = GeofenceZone(name=values["name"].strip(), zone_type=zone_type, city_code=clean_city, coordinates_json=json.dumps(points), surge_multiplier=values["surge_multiplier"], is_active=is_active)
+            zone = GeofenceZone(
+                name=values["name"].strip(),
+                zone_type=zone_type,
+                city_code=clean_city,
+                state_code=resolved_state,
+                coordinates_json=json.dumps(points),
+                surge_multiplier=values["surge_multiplier"],
+                is_active=is_active,
+                max_trip_distance_km=max_trip_dist,
+                allow_cross_area_trips=allow_cross,
+                allow_inter_city_trips=allow_inter_city,
+                allow_inter_state_trips=allow_inter_state,
+                outside_destination_policy=outside_policy,
+                max_outside_drop_distance_km=max_outside_drop,
+            )
             self.db.add(zone)
         else:
             zone.name, zone.zone_type, zone.coordinates_json = values["name"].strip(), zone_type, json.dumps(points)
             zone.city_code = clean_city
+            if resolved_state is not None:
+                zone.state_code = resolved_state
             zone.surge_multiplier, zone.is_active = values["surge_multiplier"], is_active
+            zone.max_trip_distance_km = max_trip_dist
+            zone.allow_cross_area_trips = allow_cross
+            zone.allow_inter_city_trips = allow_inter_city
+            zone.allow_inter_state_trips = allow_inter_state
+            zone.outside_destination_policy = outside_policy
+            zone.max_outside_drop_distance_km = max_outside_drop
         await self.db.flush()
-        current = {"name": zone.name, "zone_type": zone.zone_type, "city_code": zone.city_code, "coordinates": points, "is_active": zone.is_active}
+        current = {"name": zone.name, "zone_type": zone.zone_type, "city_code": zone.city_code, "state_code": zone.state_code, "coordinates": points, "is_active": zone.is_active}
         action = "CREATED" if previous is None else ("ACTIVATED" if not previous["is_active"] and zone.is_active else "DEACTIVATED" if previous["is_active"] and not zone.is_active else "UPDATED")
         self.db.add(GeofenceZoneAudit(zone_id=zone.id, admin_user_id=admin_id, action=action,
             previous_state_json=json.dumps(previous) if previous else None, new_state_json=json.dumps(current)))
         self.audit(admin_id, "SERVICE_ZONE_SAVED", "geofence_zones", zone.id, {"name": zone.name, "zone_type": zone.zone_type, "city_code": zone.city_code, "is_active": zone.is_active, "overlap_warning_count": len(overlaps)})
         if commit:
             await self.db.commit()
-        return {"id": zone.id, "name": zone.name, "zone_type": zone.zone_type, "city_code": zone.city_code, "is_active": zone.is_active, "overlap_warnings": overlaps}
+        return {
+            "id": zone.id, "name": zone.name, "zone_type": zone.zone_type, "city_code": zone.city_code,
+            "state_code": zone.state_code, "is_active": zone.is_active, "overlap_warnings": overlaps,
+            "max_trip_distance_km": zone.max_trip_distance_km, "outside_destination_policy": zone.outside_destination_policy,
+        }
 
     async def delete_geofence(self, admin_id: str, zone_id: str) -> Dict[str, Any]:
         zone = await self._get_geofence_for_update(zone_id)
@@ -1203,3 +1316,229 @@ class AdminGovernanceService:
                  "action": audit.action, "previous_state": json.loads(audit.previous_state_json) if audit.previous_state_json else None,
                  "new_state": json.loads(audit.new_state_json) if audit.new_state_json else None,
                  "created_at": audit.created_at.isoformat()} for audit, admin_name, name in (await self.db.execute(stmt)).all()]
+
+    # ==================== PAN-INDIA CORRIDORS & COVERAGE MONITOR ====================
+
+    async def list_corridors(self, active_only: bool = False) -> List[Dict[str, Any]]:
+        from backend.domain.models import ServiceAreaCorridor
+
+        stmt = select(ServiceAreaCorridor).order_by(ServiceAreaCorridor.created_at.desc())
+        if active_only:
+            stmt = stmt.where(ServiceAreaCorridor.is_active.is_(True))
+        rows = (await self.db.execute(stmt)).scalars().all()
+        return [
+            {
+                "id": c.id,
+                "name": c.name,
+                "corridor_type": c.corridor_type,
+                "origin_zone_id": c.origin_zone_id,
+                "destination_zone_id": c.destination_zone_id,
+                "origin_city_code": c.origin_city_code,
+                "destination_city_code": c.destination_city_code,
+                "is_bidirectional": bool(c.is_bidirectional),
+                "allow_inactive_destination": bool(c.allow_inactive_destination),
+                "max_distance_km": c.max_distance_km,
+                "inter_area_surcharge_cents": c.inter_area_surcharge_cents,
+                "inter_area_surcharge_rupees": round(c.inter_area_surcharge_cents / 100.0, 2),
+                "fare_multiplier": c.fare_multiplier,
+                "per_km_override_cents": c.per_km_override_cents,
+                "is_active": bool(c.is_active),
+                "created_at": c.created_at.isoformat() if c.created_at else None,
+            }
+            for c in rows
+        ]
+
+    async def save_corridor(self, admin_id: str, corridor_id: Optional[str], values: Dict[str, Any]) -> Dict[str, Any]:
+        from backend.domain.models import ServiceAreaCorridor
+
+        corridor = await self.db.get(ServiceAreaCorridor, corridor_id) if corridor_id else None
+        if corridor_id and not corridor:
+            raise HTTPException(404, "Service-area corridor not found.")
+
+        orig_zone_id = (values.get("origin_zone_id") or (corridor.origin_zone_id if corridor else None))
+        dest_zone_id = (values.get("destination_zone_id") or (corridor.destination_zone_id if corridor else None))
+        orig_city = (values.get("origin_city_code") or (corridor.origin_city_code if corridor else None))
+        dest_city = (values.get("destination_city_code") or (corridor.destination_city_code if corridor else None))
+
+        if orig_zone_id:
+            orig_zone = await self.db.get(GeofenceZone, orig_zone_id)
+            if not orig_zone or orig_zone.zone_type != "SERVICE_AREA":
+                raise HTTPException(404, "Origin SERVICE_AREA zone not found.")
+            if not orig_city and orig_zone.city_code:
+                orig_city = orig_zone.city_code.strip().upper()
+        if dest_zone_id:
+            dest_zone = await self.db.get(GeofenceZone, dest_zone_id)
+            if not dest_zone or dest_zone.zone_type != "SERVICE_AREA":
+                raise HTTPException(404, "Destination SERVICE_AREA zone not found.")
+            if not dest_city and dest_zone.city_code:
+                dest_city = dest_zone.city_code.strip().upper()
+
+        if not (orig_zone_id or orig_city):
+            raise HTTPException(422, "Corridor requires origin_zone_id or origin_city_code.")
+
+        corridor_type = str(values.get("corridor_type") or (corridor.corridor_type if corridor else "CROSS_AREA")).strip().upper()
+        if corridor_type not in {"CROSS_AREA", "INTER_CITY", "INTER_STATE", "EXPANSION_DROP"}:
+            raise HTTPException(422, "corridor_type must be CROSS_AREA, INTER_CITY, INTER_STATE, or EXPANSION_DROP.")
+
+        surcharge_cents = values.get("inter_area_surcharge_cents")
+        if surcharge_cents is None and values.get("inter_area_surcharge_rupees") is not None:
+            surcharge_cents = int(round(float(values["inter_area_surcharge_rupees"]) * 100))
+
+        if corridor is None:
+            corridor = ServiceAreaCorridor(
+                name=values["name"].strip(),
+                corridor_type=corridor_type,
+                origin_zone_id=orig_zone_id,
+                destination_zone_id=dest_zone_id,
+                origin_city_code=orig_city.strip().upper() if orig_city else None,
+                destination_city_code=dest_city.strip().upper() if dest_city else None,
+                is_bidirectional=bool(values.get("is_bidirectional", True)),
+                allow_inactive_destination=bool(values.get("allow_inactive_destination", False)),
+                max_distance_km=values.get("max_distance_km"),
+                inter_area_surcharge_cents=int(surcharge_cents or 0),
+                fare_multiplier=float(values.get("fare_multiplier") or 1.0),
+                per_km_override_cents=values.get("per_km_override_cents"),
+                is_active=bool(values.get("is_active", True)),
+                created_by=admin_id,
+            )
+            self.db.add(corridor)
+        else:
+            if "name" in values and values["name"] is not None:
+                corridor.name = values["name"].strip()
+            corridor.corridor_type = corridor_type
+            if "origin_zone_id" in values:
+                corridor.origin_zone_id = orig_zone_id
+            if "destination_zone_id" in values:
+                corridor.destination_zone_id = dest_zone_id
+            if orig_city:
+                corridor.origin_city_code = orig_city.strip().upper()
+            if dest_city:
+                corridor.destination_city_code = dest_city.strip().upper()
+            for attr in ("is_bidirectional", "allow_inactive_destination", "max_distance_km", "fare_multiplier", "per_km_override_cents", "is_active"):
+                if attr in values and values[attr] is not None:
+                    setattr(corridor, attr, values[attr])
+            if surcharge_cents is not None:
+                corridor.inter_area_surcharge_cents = int(surcharge_cents)
+
+        await self.db.flush()
+        self.audit(admin_id, "SERVICE_AREA_CORRIDOR_SAVED", "service_area_corridors", corridor.id, {
+            "name": corridor.name,
+            "corridor_type": corridor.corridor_type,
+            "origin_zone_id": corridor.origin_zone_id,
+            "destination_zone_id": corridor.destination_zone_id,
+            "is_active": corridor.is_active,
+        })
+        await self.db.commit()
+        return {
+            "id": corridor.id,
+            "name": corridor.name,
+            "corridor_type": corridor.corridor_type,
+            "origin_zone_id": corridor.origin_zone_id,
+            "destination_zone_id": corridor.destination_zone_id,
+            "origin_city_code": corridor.origin_city_code,
+            "destination_city_code": corridor.destination_city_code,
+            "is_bidirectional": bool(corridor.is_bidirectional),
+            "allow_inactive_destination": bool(corridor.allow_inactive_destination),
+            "max_distance_km": corridor.max_distance_km,
+            "inter_area_surcharge_cents": corridor.inter_area_surcharge_cents,
+            "fare_multiplier": corridor.fare_multiplier,
+            "per_km_override_cents": corridor.per_km_override_cents,
+            "is_active": bool(corridor.is_active),
+        }
+
+    async def delete_corridor(self, admin_id: str, corridor_id: str) -> Dict[str, Any]:
+        from backend.domain.models import ServiceAreaCorridor
+
+        corridor = await self.db.get(ServiceAreaCorridor, corridor_id)
+        if not corridor:
+            raise HTTPException(404, "Service-area corridor not found.")
+        corridor.is_active = False
+        self.audit(admin_id, "SERVICE_AREA_CORRIDOR_DEACTIVATED", "service_area_corridors", corridor.id, {"name": corridor.name})
+        await self.db.commit()
+        return {"id": corridor.id, "is_active": False, "status": "DEACTIVATED"}
+
+    async def coverage_monitor(self, min_online_drivers: int = 2) -> Dict[str, Any]:
+        """Monitor live approved driver density and identify service areas with insufficient supply."""
+        from backend.domain.models import DriverAvailability, DriverServiceAreaAssignment, DriverServiceAreaRequest
+
+        zones = (await self.db.execute(
+            select(GeofenceZone).where(GeofenceZone.zone_type == "SERVICE_AREA").order_by(GeofenceZone.name.asc())
+        )).scalars().all()
+
+        assigned_rows = (await self.db.execute(
+            select(
+                DriverServiceAreaAssignment.service_area_id,
+                func.count(func.distinct(DriverServiceAreaAssignment.driver_id)),
+            )
+            .join(DriverProfile, DriverProfile.id == DriverServiceAreaAssignment.driver_id)
+            .where(
+                DriverServiceAreaAssignment.is_active.is_(True),
+                DriverProfile.approval_status == "APPROVED",
+            )
+            .group_by(DriverServiceAreaAssignment.service_area_id)
+        )).all()
+        assigned_map = {sa_id: int(cnt) for sa_id, cnt in assigned_rows}
+
+        online_rows = (await self.db.execute(
+            select(
+                DriverServiceAreaAssignment.service_area_id,
+                func.count(func.distinct(DriverServiceAreaAssignment.driver_id)),
+            )
+            .join(DriverProfile, DriverProfile.id == DriverServiceAreaAssignment.driver_id)
+            .join(DriverAvailability, DriverAvailability.driver_id == DriverProfile.id)
+            .where(
+                DriverServiceAreaAssignment.is_active.is_(True),
+                DriverProfile.approval_status == "APPROVED",
+                DriverAvailability.is_online.is_(True),
+            )
+            .group_by(DriverServiceAreaAssignment.service_area_id)
+        )).all()
+        online_map = {sa_id: int(cnt) for sa_id, cnt in online_rows}
+
+        req_rows = (await self.db.execute(
+            select(DriverServiceAreaRequest.state_name, DriverServiceAreaRequest.district_name, func.count(DriverServiceAreaRequest.id))
+            .where(DriverServiceAreaRequest.status == "PENDING")
+            .group_by(DriverServiceAreaRequest.state_name, DriverServiceAreaRequest.district_name)
+        )).all()
+
+        pending_reg_rows = (await self.db.execute(
+            select(DriverProfile.state_code, DriverProfile.state_name, DriverProfile.city_name, func.count(DriverProfile.id))
+            .where(DriverProfile.approval_status == "PENDING")
+            .group_by(DriverProfile.state_code, DriverProfile.state_name, DriverProfile.city_name)
+        )).all()
+
+        areas_report = []
+        insufficient_areas = []
+        for z in zones:
+            approved_count = assigned_map.get(z.id, 0)
+            online_count = online_map.get(z.id, 0)
+            low_supply = bool(z.is_active and online_count < min_online_drivers)
+            entry = {
+                "service_area_id": z.id,
+                "name": z.name,
+                "city_code": z.city_code,
+                "state_code": getattr(z, "state_code", None),
+                "is_active": bool(z.is_active),
+                "approved_driver_count": approved_count,
+                "online_driver_count": online_count,
+                "insufficient_supply": low_supply,
+                "max_trip_distance_km": float(getattr(z, "max_trip_distance_km", 50.0) or 50.0),
+                "outside_destination_policy": getattr(z, "outside_destination_policy", "DENY") or "DENY",
+            }
+            areas_report.append(entry)
+            if low_supply:
+                insufficient_areas.append(entry)
+
+        return {
+            "service_areas": areas_report,
+            "insufficient_supply_areas": insufficient_areas,
+            "insufficient_supply_count": len(insufficient_areas),
+            "pending_area_requests_by_district": [
+                {"state_name": s, "district_name": d, "pending_count": int(cnt)}
+                for s, d, cnt in req_rows
+            ],
+            "pending_driver_registrations_by_region": [
+                {"state_code": sc, "state_name": sn, "city_name": cn, "pending_count": int(cnt)}
+                for sc, sn, cn, cnt in pending_reg_rows
+            ],
+        }

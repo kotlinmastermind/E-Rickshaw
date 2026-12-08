@@ -881,6 +881,10 @@ class CreateFareRulePayload(BaseModel):
     minimum_fare_cents: int = Field(..., ge=0)
     surge_multiplier: float = Field(default=1.0, ge=1.0)
     fare_cap_cents: Optional[int] = Field(default=None, ge=0)
+    inter_area_surcharge_cents: int = Field(default=0, ge=0)
+    inter_city_surcharge_cents: int = Field(default=0, ge=0)
+    inter_state_surcharge_cents: int = Field(default=0, ge=0)
+    outside_area_surcharge_cents: int = Field(default=0, ge=0)
 
 class UpdateFareRulePayload(BaseModel):
     city_code: str = Field(..., min_length=2, max_length=32)
@@ -895,6 +899,15 @@ class UpdateFareRulePayload(BaseModel):
     per_km_cents: Optional[int] = Field(None, ge=0)
     per_minute_cents: Optional[int] = Field(None, ge=0)
     minimum_fare_cents: Optional[int] = Field(None, ge=0)
+    inter_area_surcharge_cents: Optional[int] = Field(None, ge=0)
+    inter_city_surcharge_cents: Optional[int] = Field(None, ge=0)
+    inter_state_surcharge_cents: Optional[int] = Field(None, ge=0)
+    outside_area_surcharge_cents: Optional[int] = Field(None, ge=0)
+    inter_area_surcharge_rupees: Optional[float] = Field(None, ge=0.0)
+    inter_city_surcharge_rupees: Optional[float] = Field(None, ge=0.0)
+    inter_state_surcharge_rupees: Optional[float] = Field(None, ge=0.0)
+    outside_area_surcharge_rupees: Optional[float] = Field(None, ge=0.0)
+    tax_percentage: Optional[float] = Field(None, ge=0.0, le=50.0)
     reason: Optional[str] = "Admin runtime tariff adjustment"
 
 class UpdateSurgePayload(BaseModel):
@@ -938,10 +951,20 @@ async def update_user_status(
 @router.get("/drivers")
 async def list_drivers(
     approval_status: Optional[str] = Query(None),
+    state_code: Optional[str] = Query(None),
+    city: Optional[str] = Query(None),
+    locality: Optional[str] = Query(None),
+    service_area_id: Optional[str] = Query(None),
     admin: User = Depends(get_admin_actor),
     db: AsyncSession = Depends(get_db)
 ):
-    return await AdminGovernanceService(db).list_drivers(approval_status or "")
+    return await AdminGovernanceService(db).list_drivers(
+        approval_status=approval_status or "",
+        state_code=state_code or "",
+        city=city or "",
+        locality=locality or "",
+        service_area_id=service_area_id or "",
+    )
 
 @router.put("/drivers/{driver_id}/approval")
 async def review_driver(
@@ -1220,7 +1243,12 @@ async def create_fare_rule(
         "category_id": payload.category_id, "city_code": payload.city_code, "base_fare_cents": payload.base_fare_cents,
         "per_km_cents": payload.per_km_cents, "per_minute_cents": payload.per_minute_cents,
         "minimum_fare_cents": payload.minimum_fare_cents, "surge_multiplier": payload.surge_multiplier,
-        "fare_cap_cents": getattr(payload, "fare_cap_cents", None), "effective_from": datetime.now(timezone.utc),
+        "fare_cap_cents": getattr(payload, "fare_cap_cents", None),
+        "inter_area_surcharge_cents": payload.inter_area_surcharge_cents,
+        "inter_city_surcharge_cents": payload.inter_city_surcharge_cents,
+        "inter_state_surcharge_cents": payload.inter_state_surcharge_cents,
+        "outside_area_surcharge_cents": payload.outside_area_surcharge_cents,
+        "effective_from": datetime.now(timezone.utc),
     })
 
 @router.put("/fares/category/{category_id}")
@@ -1305,8 +1333,49 @@ class GeofencePayload(BaseModel):
     zone_type: str = "RESTRICTED"  # RESTRICTED, SERVICE_AREA, HIGH_DEMAND
     coordinates: List[dict]  # [{"lat": 19.0, "lng": 72.8}, ...]
     city_code: Optional[str] = Field(None, min_length=2, max_length=32)
+    state_code: Optional[str] = Field(None, min_length=2, max_length=8)
     surge_multiplier: float = 1.0
     is_active: bool = True
+    max_trip_distance_km: float = Field(default=50.0, gt=0.0, le=1000.0)
+    allow_cross_area_trips: bool = True
+    allow_inter_city_trips: bool = True
+    allow_inter_state_trips: bool = False
+    outside_destination_policy: str = Field(default="DENY")
+    max_outside_drop_distance_km: Optional[float] = Field(default=None, gt=0.0, le=1000.0)
+
+
+class ServiceAreaCorridorPayload(BaseModel):
+    name: str = Field(..., min_length=2, max_length=128)
+    corridor_type: str = Field(default="CROSS_AREA")
+    origin_zone_id: Optional[str] = Field(default=None, max_length=36)
+    destination_zone_id: Optional[str] = Field(default=None, max_length=36)
+    origin_city_code: Optional[str] = Field(default=None, max_length=32)
+    destination_city_code: Optional[str] = Field(default=None, max_length=32)
+    is_bidirectional: bool = True
+    allow_inactive_destination: bool = False
+    max_distance_km: Optional[float] = Field(default=None, gt=0.0, le=1000.0)
+    inter_area_surcharge_cents: Optional[int] = Field(default=None, ge=0)
+    inter_area_surcharge_rupees: Optional[float] = Field(default=None, ge=0.0)
+    fare_multiplier: float = Field(default=1.0, ge=0.5, le=5.0)
+    per_km_override_cents: Optional[int] = Field(default=None, ge=0)
+    is_active: bool = True
+
+
+class ServiceAreaCorridorUpdatePayload(BaseModel):
+    name: Optional[str] = Field(default=None, min_length=2, max_length=128)
+    corridor_type: Optional[str] = Field(default=None)
+    origin_zone_id: Optional[str] = Field(default=None, max_length=36)
+    destination_zone_id: Optional[str] = Field(default=None, max_length=36)
+    origin_city_code: Optional[str] = Field(default=None, max_length=32)
+    destination_city_code: Optional[str] = Field(default=None, max_length=32)
+    is_bidirectional: Optional[bool] = None
+    allow_inactive_destination: Optional[bool] = None
+    max_distance_km: Optional[float] = Field(default=None, gt=0.0, le=1000.0)
+    inter_area_surcharge_cents: Optional[int] = Field(default=None, ge=0)
+    inter_area_surcharge_rupees: Optional[float] = Field(default=None, ge=0.0)
+    fare_multiplier: Optional[float] = Field(default=None, ge=0.5, le=5.0)
+    per_km_override_cents: Optional[int] = Field(default=None, ge=0)
+    is_active: Optional[bool] = None
 
 class GeofencePreviewPayload(BaseModel):
     coordinates: List[dict]
@@ -1636,8 +1705,19 @@ async def create_geofence(
     db: AsyncSession = Depends(get_db)
 ):
     result = await AdminGovernanceService(db).save_geofence(admin.id, None, {
-        "name": payload.name, "zone_type": payload.zone_type, "city_code": payload.city_code, "coordinates": payload.coordinates,
-        "surge_multiplier": payload.surge_multiplier, "is_active": True,
+        "name": payload.name,
+        "zone_type": payload.zone_type,
+        "city_code": payload.city_code,
+        "state_code": payload.state_code,
+        "coordinates": payload.coordinates,
+        "surge_multiplier": payload.surge_multiplier,
+        "is_active": payload.is_active,
+        "max_trip_distance_km": payload.max_trip_distance_km,
+        "allow_cross_area_trips": payload.allow_cross_area_trips,
+        "allow_inter_city_trips": payload.allow_inter_city_trips,
+        "allow_inter_state_trips": payload.allow_inter_state_trips,
+        "outside_destination_policy": payload.outside_destination_policy,
+        "max_outside_drop_distance_km": payload.max_outside_drop_distance_km,
     })
     return {**result, "status": "CREATED", "zone_id": result["id"]}
 
@@ -1664,9 +1744,16 @@ async def update_geofence(
         "name": payload.name,
         "zone_type": payload.zone_type,
         "city_code": payload.city_code,
+        "state_code": payload.state_code,
         "coordinates": payload.coordinates,
         "surge_multiplier": payload.surge_multiplier,
         "is_active": payload.is_active,
+        "max_trip_distance_km": payload.max_trip_distance_km,
+        "allow_cross_area_trips": payload.allow_cross_area_trips,
+        "allow_inter_city_trips": payload.allow_inter_city_trips,
+        "allow_inter_state_trips": payload.allow_inter_state_trips,
+        "outside_destination_policy": payload.outside_destination_policy,
+        "max_outside_drop_distance_km": payload.max_outside_drop_distance_km,
     })
     return {**result, "status": "UPDATED" if result["is_active"] else "DEACTIVATED", "zone_id": result["id"]}
 
@@ -1686,6 +1773,52 @@ async def list_geofences(
     db: AsyncSession = Depends(get_db)
 ):
     return await AdminGovernanceService(db).list_geofences()
+
+
+@router.get("/service-area-corridors")
+async def list_service_area_corridors(
+    active_only: bool = Query(False),
+    admin: User = Depends(get_current_admin),
+    db: AsyncSession = Depends(get_db),
+):
+    return await AdminGovernanceService(db).list_corridors(active_only=active_only)
+
+
+@router.post("/service-area-corridors", status_code=status.HTTP_201_CREATED)
+async def create_service_area_corridor(
+    payload: ServiceAreaCorridorPayload,
+    admin: User = Depends(get_current_admin),
+    db: AsyncSession = Depends(get_db),
+):
+    return await AdminGovernanceService(db).save_corridor(admin.id, None, payload.model_dump())
+
+
+@router.patch("/service-area-corridors/{corridor_id}")
+async def update_service_area_corridor(
+    corridor_id: str,
+    payload: ServiceAreaCorridorUpdatePayload,
+    admin: User = Depends(get_current_admin),
+    db: AsyncSession = Depends(get_db),
+):
+    return await AdminGovernanceService(db).save_corridor(admin.id, corridor_id, payload.model_dump(exclude_unset=True))
+
+
+@router.delete("/service-area-corridors/{corridor_id}")
+async def deactivate_service_area_corridor(
+    corridor_id: str,
+    admin: User = Depends(get_current_admin),
+    db: AsyncSession = Depends(get_db),
+):
+    return await AdminGovernanceService(db).delete_corridor(admin.id, corridor_id)
+
+
+@router.get("/service-areas/coverage-monitor")
+async def monitor_service_area_coverage(
+    min_online_drivers: int = Query(2, ge=1, le=100),
+    admin: User = Depends(get_current_admin),
+    db: AsyncSession = Depends(get_db),
+):
+    return await AdminGovernanceService(db).coverage_monitor(min_online_drivers=min_online_drivers)
 
 @router.put("/drivers/{driver_id}/service-areas/{service_area_id}")
 async def assign_driver_to_service_area(

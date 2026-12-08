@@ -802,16 +802,54 @@ class MapRoutePreviewPayload(BaseModel):
 
 
 @router.post("/route-preview")
-async def route_preview_mapbox(payload: MapRoutePreviewPayload):
-    """Calculates multi-stop Mapbox route preview with distance, ETA and polyline."""
+async def route_preview_mapbox(
+    payload: MapRoutePreviewPayload,
+    db: AsyncSession = Depends(get_db),
+):
+    """Calculates multi-stop Mapbox route preview with distance, ETA, polyline, and Pan-India serviceability summary."""
     from backend.application.services.mapbox_modular_services import MapRoutingService
+    from backend.application.services.service_area_service import ServiceAreaService
+
     service = MapRoutingService()
     stops = [(s.latitude, s.longitude) for s in payload.intermediate_stops] if payload.intermediate_stops else None
-    return await service.calculate_route(
+    route_data = await service.calculate_route(
         origin=(payload.origin_lat, payload.origin_lng),
         destination=(payload.destination_lat, payload.destination_lng),
         intermediate_stops=stops
     )
+    route_dist_km = float(route_data.get("distance_km") or 0.0) if isinstance(route_data, dict) else 0.0
+    serviceability_info: Dict[str, Any]
+    try:
+        meta = await ServiceAreaService(db).evaluate_route_serviceability(
+            pickup_lat=payload.origin_lat,
+            pickup_lng=payload.origin_lng,
+            destination_lat=payload.destination_lat,
+            destination_lng=payload.destination_lng,
+            actual_route_distance_km=route_dist_km if route_dist_km > 0 else None,
+        )
+        serviceability_info = {
+            "eligible": True,
+            "trip_scope": meta.trip_scope,
+            "drop_off_only": meta.drop_off_only,
+            "origin_service_area_id": meta.origin_zone.id,
+            "origin_city_code": meta.origin_city_code,
+            "destination_service_area_id": meta.destination_zone.id if meta.destination_zone else None,
+            "destination_city_code": meta.destination_city_code,
+            "corridor_id": meta.corridor_id,
+            "max_trip_distance_km": meta.max_trip_distance_km,
+            "reason": None,
+        }
+    except HTTPException as exc:
+        serviceability_info = {
+            "eligible": False,
+            "trip_scope": None,
+            "drop_off_only": False,
+            "reason": str(exc.detail),
+            "status_code": exc.status_code,
+        }
+    if isinstance(route_data, dict):
+        return {**route_data, "serviceability": serviceability_info}
+    return route_data
 
 
 class DriverTelemetryPayload(BaseModel):

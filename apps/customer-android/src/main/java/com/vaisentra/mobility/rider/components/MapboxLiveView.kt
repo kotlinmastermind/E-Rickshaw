@@ -336,6 +336,7 @@ fun MapboxLiveView(
             key(retryCounter, selectedStyleUri) {
                 MapboxMap(
                     modifier = Modifier.fillMaxSize(),
+                    scaleBar = {},
                     mapViewportState = mapViewportState,
                     style = {
                         MapStyle(style = selectedStyleUri)
@@ -641,7 +642,7 @@ private fun StyleOptionChip(
 private fun PickupMarkerNode(label: String) {
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
-        modifier = Modifier.offset(y = (-14).dp)
+        modifier = Modifier.padding(start = 6.dp, end = 6.dp, top = 8.dp, bottom = 10.dp)
     ) {
         Box(
             modifier = Modifier
@@ -677,7 +678,7 @@ private fun PickupMarkerNode(label: String) {
 private fun StopMarkerNode(index: Int, label: String) {
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
-        modifier = Modifier.offset(y = (-12).dp)
+        modifier = Modifier.padding(start = 6.dp, end = 6.dp, top = 8.dp, bottom = 10.dp)
     ) {
         Box(
             modifier = Modifier
@@ -713,7 +714,7 @@ private fun StopMarkerNode(index: Int, label: String) {
 private fun DropMarkerNode(label: String) {
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
-        modifier = Modifier.offset(y = (-14).dp)
+        modifier = Modifier.padding(start = 6.dp, end = 6.dp, top = 8.dp, bottom = 10.dp)
     ) {
         Box(
             modifier = Modifier
@@ -749,7 +750,7 @@ private fun DropMarkerNode(label: String) {
 private fun DriverMarkerNode(label: String) {
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
-        modifier = Modifier.offset(y = (-14).dp)
+        modifier = Modifier.padding(start = 6.dp, end = 6.dp, top = 8.dp, bottom = 10.dp)
     ) {
         Box(
             modifier = Modifier
@@ -896,6 +897,7 @@ fun MapboxPinPickerView(
             key(retryCounter, selectedStyleUri) {
                 MapboxMap(
                     modifier = Modifier.fillMaxSize(),
+                    scaleBar = {},
                     mapViewportState = mapViewportState,
                     style = {
                         MapStyle(style = selectedStyleUri)

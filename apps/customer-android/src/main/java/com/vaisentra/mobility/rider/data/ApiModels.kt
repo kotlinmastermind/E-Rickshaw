@@ -123,7 +123,13 @@ data class FareEstimateDetailDto(
     @SerializedName("base_fare_rupees") val baseFareRupees: Double = 0.0,
     @SerializedName("surge_multiplier") val surgeMultiplier: Double = 1.0,
     @SerializedName("currency") val currency: String = "INR",
-    @SerializedName("route_polyline") val routePolyline: String? = null
+    @SerializedName("route_polyline") val routePolyline: String? = null,
+    @SerializedName("trip_scope") val tripScope: String? = null,
+    @SerializedName("origin_city_code") val originCityCode: String? = null,
+    @SerializedName("destination_city_code") val destinationCityCode: String? = null,
+    @SerializedName("drop_off_only") val dropOffOnly: Boolean = false,
+    @SerializedName("max_trip_distance_km") val maxTripDistanceKm: Double? = null,
+    @SerializedName("inter_area_surcharge_rupees") val interAreaSurchargeRupees: Double = 0.0
 )
 
 data class VehicleFareComparisonDto(
@@ -441,10 +447,10 @@ data class SupportTicketDto(
 )
 
 data class LoyaltySummaryDto(
-    @SerializedName("tier_name") val tierName: String = "Green Club Gold",
-    @SerializedName("points_balance") val pointsBalance: Int = 1450,
-    @SerializedName("co2_offset_kg") val co2OffsetKg: Double = 84.5,
-    @SerializedName("referral_code") val referralCode: String = "ELECTRIC100"
+    @SerializedName("tier_name") val tierName: String = "",
+    @SerializedName("points_balance") val pointsBalance: Int = 0,
+    @SerializedName("co2_offset_kg") val co2OffsetKg: Double = 0.0,
+    @SerializedName("referral_code") val referralCode: String = ""
 )
 
 data class NotificationItemDto(
@@ -572,7 +578,10 @@ data class BookingDraftState(
     val destinationLng: Double = 0.0,
     val selectedCategoryCode: String = "E_RICKSHAW_STANDARD",
     val paymentMethod: String = "UPI",
-    val stops: List<IntermediateStopInput> = emptyList()
+    val stops: List<IntermediateStopInput> = emptyList(),
+    val promoCode: String? = null,
+    val promoDiscountRupees: Double? = null,
+    val quotedFareRupees: Double? = null
 ) {
     val hasValidPickup: Boolean
         get() = NativeLocationEvaluator.isValidCoordinate(pickupLat, pickupLng) &&

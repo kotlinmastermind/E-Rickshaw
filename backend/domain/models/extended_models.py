@@ -1283,3 +1283,30 @@ class DriverServiceAreaRequest(Base):
         Index("ix_driver_area_request_driver_status", "driver_id", "status"),
         Index("ix_driver_area_request_status_created", "status", "created_at"),
     )
+
+
+class ServiceAreaCorridor(Base):
+    """Admin-configured cross-area, inter-city, inter-state, or expansion-drop corridor."""
+    __tablename__ = "service_area_corridors"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=generate_uuid)
+    name: Mapped[str] = mapped_column(String(128), nullable=False)
+    corridor_type: Mapped[str] = mapped_column(String(32), nullable=False, default="CROSS_AREA")
+    origin_zone_id: Mapped[Optional[str]] = mapped_column(
+        String(36), ForeignKey("geofence_zones.id", ondelete="CASCADE"), nullable=True, index=True
+    )
+    destination_zone_id: Mapped[Optional[str]] = mapped_column(
+        String(36), ForeignKey("geofence_zones.id", ondelete="CASCADE"), nullable=True, index=True
+    )
+    origin_city_code: Mapped[Optional[str]] = mapped_column(String(32), nullable=True, index=True)
+    destination_city_code: Mapped[Optional[str]] = mapped_column(String(32), nullable=True, index=True)
+    is_bidirectional: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True, server_default=text("true"))
+    allow_inactive_destination: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default=text("false"))
+    max_distance_km: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    inter_area_surcharge_cents: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
+    fare_multiplier: Mapped[float] = mapped_column(Float, nullable=False, default=1.0, server_default="1.0")
+    per_km_override_cents: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True, server_default=text("true"), index=True)
+    created_by: Mapped[Optional[str]] = mapped_column(String(36), ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utc_now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utc_now, onupdate=utc_now)

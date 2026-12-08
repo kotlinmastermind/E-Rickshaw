@@ -1162,7 +1162,7 @@ async def test_out_of_bounds_and_cross_city_spoofing_rejected(db_session: AsyncS
             dest_lng=65.1
         )
     assert exc_ocean.value.status_code == 400
-    assert "same active operational service area" in exc_ocean.value.detail
+    assert "India operational boundaries" in exc_ocean.value.detail
 
     # 2. Coordinates in Delhi NCR but client claims city_code="PATNA"
     with pytest.raises(HTTPException) as exc_spoof:
@@ -1421,7 +1421,7 @@ async def test_database_service_area_route_resolution_and_city_code_spoofing(db_
     with pytest.raises(HTTPException) as exc_cross_area:
         await service.resolve_route(28.6139, 77.2090, 25.5941, 85.1376)
     assert exc_cross_area.value.status_code == 400
-    assert "same active operational service area" in exc_cross_area.value.detail
+    assert "inter-state" in exc_cross_area.value.detail.lower()
 
     with pytest.raises(HTTPException) as exc_unserviceable:
         await service.resolve_route(31.1048, 77.1734, 31.1100, 77.1800)

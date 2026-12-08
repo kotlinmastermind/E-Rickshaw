@@ -624,6 +624,44 @@
                     </table>
                 </div>
             </div>
+
+            <!-- Pan-India Cross-Area Corridors & Supply Monitor -->
+            <div class="grid grid-cols-1 lg:grid-cols-2 gap-6">
+                <div class="glass-card p-5 rounded-2xl border border-border space-y-3">
+                    <div class="flex items-center justify-between">
+                        <h3 class="text-sm font-bold text-white">Permitted Cross-Area Corridors</h3>
+                        <button onclick="loadCorridorsAndCoverageMonitor()" class="px-2.5 py-1 rounded-lg bg-surface text-slate-300 text-[11px]">Refresh</button>
+                    </div>
+                    <div class="grid grid-cols-2 gap-2">
+                        <input type="text" id="corridor-name" placeholder="Corridor name (e.g. Hajipur - Patna)"
+                            class="bg-card border border-border rounded-xl px-3 py-1.5 text-xs text-white">
+                        <select id="corridor-type" class="bg-card border border-border rounded-xl px-3 py-1.5 text-xs text-white font-mono">
+                            <option value="INTER_CITY">INTER_CITY</option>
+                            <option value="CROSS_AREA">CROSS_AREA</option>
+                            <option value="INTER_STATE">INTER_STATE</option>
+                            <option value="EXPANSION_DROP">EXPANSION_DROP</option>
+                        </select>
+                        <input type="text" id="corridor-origin-city" placeholder="Origin city code"
+                            class="bg-card border border-border rounded-xl px-3 py-1.5 text-xs text-white font-mono">
+                        <input type="text" id="corridor-dest-city" placeholder="Dest city code (optional)"
+                            class="bg-card border border-border rounded-xl px-3 py-1.5 text-xs text-white font-mono">
+                        <input type="number" id="corridor-max-km" min="1" max="1000" value="60" placeholder="Max distance km"
+                            class="bg-card border border-border rounded-xl px-3 py-1.5 text-xs text-white font-mono">
+                        <input type="number" id="corridor-surcharge" min="0" step="1" value="0" placeholder="Corridor fee (₹)"
+                            class="bg-card border border-border rounded-xl px-3 py-1.5 text-xs text-white font-mono">
+                    </div>
+                    <div class="flex items-center justify-between text-[11px] text-slate-300">
+                        <label class="flex items-center gap-1.5"><input type="checkbox" id="corridor-allow-inactive"> Allow inactive destination</label>
+                        <button onclick="submitCreateCorridor()" class="px-3.5 py-1.5 rounded-xl bg-cyan-glow text-black font-bold text-xs">Save Corridor</button>
+                    </div>
+                    <div id="corridors-list-body" class="text-[11px] text-slate-300 space-y-1 font-mono">Loading corridors...</div>
+                </div>
+
+                <div class="glass-card p-5 rounded-2xl border border-border space-y-3">
+                    <h3 class="text-sm font-bold text-white">Service-Area Driver Supply &amp; Shortage Alerts</h3>
+                    <div id="coverage-monitor-body" class="text-[11px] text-slate-300 space-y-1.5 font-mono">Loading supply monitor...</div>
+                </div>
+            </div>
         </section>
 
         <!-- ============================================================== -->
@@ -678,6 +716,44 @@
                     </table>
                 </div>
             </div>
+
+            <!-- Pan-India Cross-Area Corridors & Supply Monitor -->
+            <div class="grid grid-cols-1 lg:grid-cols-2 gap-6">
+                <div class="glass-card p-5 rounded-2xl border border-border space-y-3">
+                    <div class="flex items-center justify-between">
+                        <h3 class="text-sm font-bold text-white">Permitted Cross-Area Corridors</h3>
+                        <button onclick="loadCorridorsAndCoverageMonitor()" class="px-2.5 py-1 rounded-lg bg-surface text-slate-300 text-[11px]">Refresh</button>
+                    </div>
+                    <div class="grid grid-cols-2 gap-2">
+                        <input type="text" id="corridor-name" placeholder="Corridor name (e.g. Hajipur - Patna)"
+                            class="bg-card border border-border rounded-xl px-3 py-1.5 text-xs text-white">
+                        <select id="corridor-type" class="bg-card border border-border rounded-xl px-3 py-1.5 text-xs text-white font-mono">
+                            <option value="INTER_CITY">INTER_CITY</option>
+                            <option value="CROSS_AREA">CROSS_AREA</option>
+                            <option value="INTER_STATE">INTER_STATE</option>
+                            <option value="EXPANSION_DROP">EXPANSION_DROP</option>
+                        </select>
+                        <input type="text" id="corridor-origin-city" placeholder="Origin city code"
+                            class="bg-card border border-border rounded-xl px-3 py-1.5 text-xs text-white font-mono">
+                        <input type="text" id="corridor-dest-city" placeholder="Dest city code (optional)"
+                            class="bg-card border border-border rounded-xl px-3 py-1.5 text-xs text-white font-mono">
+                        <input type="number" id="corridor-max-km" min="1" max="1000" value="60" placeholder="Max distance km"
+                            class="bg-card border border-border rounded-xl px-3 py-1.5 text-xs text-white font-mono">
+                        <input type="number" id="corridor-surcharge" min="0" step="1" value="0" placeholder="Corridor fee (₹)"
+                            class="bg-card border border-border rounded-xl px-3 py-1.5 text-xs text-white font-mono">
+                    </div>
+                    <div class="flex items-center justify-between text-[11px] text-slate-300">
+                        <label class="flex items-center gap-1.5"><input type="checkbox" id="corridor-allow-inactive"> Allow inactive destination</label>
+                        <button onclick="submitCreateCorridor()" class="px-3.5 py-1.5 rounded-xl bg-cyan-glow text-black font-bold text-xs">Save Corridor</button>
+                    </div>
+                    <div id="corridors-list-body" class="text-[11px] text-slate-300 space-y-1 font-mono">Loading corridors...</div>
+                </div>
+
+                <div class="glass-card p-5 rounded-2xl border border-border space-y-3">
+                    <h3 class="text-sm font-bold text-white">Service-Area Driver Supply &amp; Shortage Alerts</h3>
+                    <div id="coverage-monitor-body" class="text-[11px] text-slate-300 space-y-1.5 font-mono">Loading supply monitor...</div>
+                </div>
+            </div>
         </section>
 
         <!-- ============================================================== -->
@@ -721,6 +797,44 @@
                             <!-- Populated dynamically -->
                         </tbody>
                     </table>
+                </div>
+            </div>
+
+            <!-- Pan-India Cross-Area Corridors & Supply Monitor -->
+            <div class="grid grid-cols-1 lg:grid-cols-2 gap-6">
+                <div class="glass-card p-5 rounded-2xl border border-border space-y-3">
+                    <div class="flex items-center justify-between">
+                        <h3 class="text-sm font-bold text-white">Permitted Cross-Area Corridors</h3>
+                        <button onclick="loadCorridorsAndCoverageMonitor()" class="px-2.5 py-1 rounded-lg bg-surface text-slate-300 text-[11px]">Refresh</button>
+                    </div>
+                    <div class="grid grid-cols-2 gap-2">
+                        <input type="text" id="corridor-name" placeholder="Corridor name (e.g. Hajipur - Patna)"
+                            class="bg-card border border-border rounded-xl px-3 py-1.5 text-xs text-white">
+                        <select id="corridor-type" class="bg-card border border-border rounded-xl px-3 py-1.5 text-xs text-white font-mono">
+                            <option value="INTER_CITY">INTER_CITY</option>
+                            <option value="CROSS_AREA">CROSS_AREA</option>
+                            <option value="INTER_STATE">INTER_STATE</option>
+                            <option value="EXPANSION_DROP">EXPANSION_DROP</option>
+                        </select>
+                        <input type="text" id="corridor-origin-city" placeholder="Origin city code"
+                            class="bg-card border border-border rounded-xl px-3 py-1.5 text-xs text-white font-mono">
+                        <input type="text" id="corridor-dest-city" placeholder="Dest city code (optional)"
+                            class="bg-card border border-border rounded-xl px-3 py-1.5 text-xs text-white font-mono">
+                        <input type="number" id="corridor-max-km" min="1" max="1000" value="60" placeholder="Max distance km"
+                            class="bg-card border border-border rounded-xl px-3 py-1.5 text-xs text-white font-mono">
+                        <input type="number" id="corridor-surcharge" min="0" step="1" value="0" placeholder="Corridor fee (₹)"
+                            class="bg-card border border-border rounded-xl px-3 py-1.5 text-xs text-white font-mono">
+                    </div>
+                    <div class="flex items-center justify-between text-[11px] text-slate-300">
+                        <label class="flex items-center gap-1.5"><input type="checkbox" id="corridor-allow-inactive"> Allow inactive destination</label>
+                        <button onclick="submitCreateCorridor()" class="px-3.5 py-1.5 rounded-xl bg-cyan-glow text-black font-bold text-xs">Save Corridor</button>
+                    </div>
+                    <div id="corridors-list-body" class="text-[11px] text-slate-300 space-y-1 font-mono">Loading corridors...</div>
+                </div>
+
+                <div class="glass-card p-5 rounded-2xl border border-border space-y-3">
+                    <h3 class="text-sm font-bold text-white">Service-Area Driver Supply &amp; Shortage Alerts</h3>
+                    <div id="coverage-monitor-body" class="text-[11px] text-slate-300 space-y-1.5 font-mono">Loading supply monitor...</div>
                 </div>
             </div>
         </section>
@@ -849,6 +963,44 @@
                             </div>
                         </div>
                     </div>
+                </div>
+            </div>
+
+            <!-- Pan-India Cross-Area Corridors & Supply Monitor -->
+            <div class="grid grid-cols-1 lg:grid-cols-2 gap-6">
+                <div class="glass-card p-5 rounded-2xl border border-border space-y-3">
+                    <div class="flex items-center justify-between">
+                        <h3 class="text-sm font-bold text-white">Permitted Cross-Area Corridors</h3>
+                        <button onclick="loadCorridorsAndCoverageMonitor()" class="px-2.5 py-1 rounded-lg bg-surface text-slate-300 text-[11px]">Refresh</button>
+                    </div>
+                    <div class="grid grid-cols-2 gap-2">
+                        <input type="text" id="corridor-name" placeholder="Corridor name (e.g. Hajipur - Patna)"
+                            class="bg-card border border-border rounded-xl px-3 py-1.5 text-xs text-white">
+                        <select id="corridor-type" class="bg-card border border-border rounded-xl px-3 py-1.5 text-xs text-white font-mono">
+                            <option value="INTER_CITY">INTER_CITY</option>
+                            <option value="CROSS_AREA">CROSS_AREA</option>
+                            <option value="INTER_STATE">INTER_STATE</option>
+                            <option value="EXPANSION_DROP">EXPANSION_DROP</option>
+                        </select>
+                        <input type="text" id="corridor-origin-city" placeholder="Origin city code"
+                            class="bg-card border border-border rounded-xl px-3 py-1.5 text-xs text-white font-mono">
+                        <input type="text" id="corridor-dest-city" placeholder="Dest city code (optional)"
+                            class="bg-card border border-border rounded-xl px-3 py-1.5 text-xs text-white font-mono">
+                        <input type="number" id="corridor-max-km" min="1" max="1000" value="60" placeholder="Max distance km"
+                            class="bg-card border border-border rounded-xl px-3 py-1.5 text-xs text-white font-mono">
+                        <input type="number" id="corridor-surcharge" min="0" step="1" value="0" placeholder="Corridor fee (₹)"
+                            class="bg-card border border-border rounded-xl px-3 py-1.5 text-xs text-white font-mono">
+                    </div>
+                    <div class="flex items-center justify-between text-[11px] text-slate-300">
+                        <label class="flex items-center gap-1.5"><input type="checkbox" id="corridor-allow-inactive"> Allow inactive destination</label>
+                        <button onclick="submitCreateCorridor()" class="px-3.5 py-1.5 rounded-xl bg-cyan-glow text-black font-bold text-xs">Save Corridor</button>
+                    </div>
+                    <div id="corridors-list-body" class="text-[11px] text-slate-300 space-y-1 font-mono">Loading corridors...</div>
+                </div>
+
+                <div class="glass-card p-5 rounded-2xl border border-border space-y-3">
+                    <h3 class="text-sm font-bold text-white">Service-Area Driver Supply &amp; Shortage Alerts</h3>
+                    <div id="coverage-monitor-body" class="text-[11px] text-slate-300 space-y-1.5 font-mono">Loading supply monitor...</div>
                 </div>
             </div>
         </section>
@@ -1011,6 +1163,44 @@
                     </button>
                 </div>
             </div>
+
+            <!-- Pan-India Cross-Area Corridors & Supply Monitor -->
+            <div class="grid grid-cols-1 lg:grid-cols-2 gap-6">
+                <div class="glass-card p-5 rounded-2xl border border-border space-y-3">
+                    <div class="flex items-center justify-between">
+                        <h3 class="text-sm font-bold text-white">Permitted Cross-Area Corridors</h3>
+                        <button onclick="loadCorridorsAndCoverageMonitor()" class="px-2.5 py-1 rounded-lg bg-surface text-slate-300 text-[11px]">Refresh</button>
+                    </div>
+                    <div class="grid grid-cols-2 gap-2">
+                        <input type="text" id="corridor-name" placeholder="Corridor name (e.g. Hajipur - Patna)"
+                            class="bg-card border border-border rounded-xl px-3 py-1.5 text-xs text-white">
+                        <select id="corridor-type" class="bg-card border border-border rounded-xl px-3 py-1.5 text-xs text-white font-mono">
+                            <option value="INTER_CITY">INTER_CITY</option>
+                            <option value="CROSS_AREA">CROSS_AREA</option>
+                            <option value="INTER_STATE">INTER_STATE</option>
+                            <option value="EXPANSION_DROP">EXPANSION_DROP</option>
+                        </select>
+                        <input type="text" id="corridor-origin-city" placeholder="Origin city code"
+                            class="bg-card border border-border rounded-xl px-3 py-1.5 text-xs text-white font-mono">
+                        <input type="text" id="corridor-dest-city" placeholder="Dest city code (optional)"
+                            class="bg-card border border-border rounded-xl px-3 py-1.5 text-xs text-white font-mono">
+                        <input type="number" id="corridor-max-km" min="1" max="1000" value="60" placeholder="Max distance km"
+                            class="bg-card border border-border rounded-xl px-3 py-1.5 text-xs text-white font-mono">
+                        <input type="number" id="corridor-surcharge" min="0" step="1" value="0" placeholder="Corridor fee (₹)"
+                            class="bg-card border border-border rounded-xl px-3 py-1.5 text-xs text-white font-mono">
+                    </div>
+                    <div class="flex items-center justify-between text-[11px] text-slate-300">
+                        <label class="flex items-center gap-1.5"><input type="checkbox" id="corridor-allow-inactive"> Allow inactive destination</label>
+                        <button onclick="submitCreateCorridor()" class="px-3.5 py-1.5 rounded-xl bg-cyan-glow text-black font-bold text-xs">Save Corridor</button>
+                    </div>
+                    <div id="corridors-list-body" class="text-[11px] text-slate-300 space-y-1 font-mono">Loading corridors...</div>
+                </div>
+
+                <div class="glass-card p-5 rounded-2xl border border-border space-y-3">
+                    <h3 class="text-sm font-bold text-white">Service-Area Driver Supply &amp; Shortage Alerts</h3>
+                    <div id="coverage-monitor-body" class="text-[11px] text-slate-300 space-y-1.5 font-mono">Loading supply monitor...</div>
+                </div>
+            </div>
         </section>
 
         <!-- ============================================================== -->
@@ -1054,6 +1244,44 @@
                             </tr>
                         </tbody>
                     </table>
+                </div>
+            </div>
+
+            <!-- Pan-India Cross-Area Corridors & Supply Monitor -->
+            <div class="grid grid-cols-1 lg:grid-cols-2 gap-6">
+                <div class="glass-card p-5 rounded-2xl border border-border space-y-3">
+                    <div class="flex items-center justify-between">
+                        <h3 class="text-sm font-bold text-white">Permitted Cross-Area Corridors</h3>
+                        <button onclick="loadCorridorsAndCoverageMonitor()" class="px-2.5 py-1 rounded-lg bg-surface text-slate-300 text-[11px]">Refresh</button>
+                    </div>
+                    <div class="grid grid-cols-2 gap-2">
+                        <input type="text" id="corridor-name" placeholder="Corridor name (e.g. Hajipur - Patna)"
+                            class="bg-card border border-border rounded-xl px-3 py-1.5 text-xs text-white">
+                        <select id="corridor-type" class="bg-card border border-border rounded-xl px-3 py-1.5 text-xs text-white font-mono">
+                            <option value="INTER_CITY">INTER_CITY</option>
+                            <option value="CROSS_AREA">CROSS_AREA</option>
+                            <option value="INTER_STATE">INTER_STATE</option>
+                            <option value="EXPANSION_DROP">EXPANSION_DROP</option>
+                        </select>
+                        <input type="text" id="corridor-origin-city" placeholder="Origin city code"
+                            class="bg-card border border-border rounded-xl px-3 py-1.5 text-xs text-white font-mono">
+                        <input type="text" id="corridor-dest-city" placeholder="Dest city code (optional)"
+                            class="bg-card border border-border rounded-xl px-3 py-1.5 text-xs text-white font-mono">
+                        <input type="number" id="corridor-max-km" min="1" max="1000" value="60" placeholder="Max distance km"
+                            class="bg-card border border-border rounded-xl px-3 py-1.5 text-xs text-white font-mono">
+                        <input type="number" id="corridor-surcharge" min="0" step="1" value="0" placeholder="Corridor fee (₹)"
+                            class="bg-card border border-border rounded-xl px-3 py-1.5 text-xs text-white font-mono">
+                    </div>
+                    <div class="flex items-center justify-between text-[11px] text-slate-300">
+                        <label class="flex items-center gap-1.5"><input type="checkbox" id="corridor-allow-inactive"> Allow inactive destination</label>
+                        <button onclick="submitCreateCorridor()" class="px-3.5 py-1.5 rounded-xl bg-cyan-glow text-black font-bold text-xs">Save Corridor</button>
+                    </div>
+                    <div id="corridors-list-body" class="text-[11px] text-slate-300 space-y-1 font-mono">Loading corridors...</div>
+                </div>
+
+                <div class="glass-card p-5 rounded-2xl border border-border space-y-3">
+                    <h3 class="text-sm font-bold text-white">Service-Area Driver Supply &amp; Shortage Alerts</h3>
+                    <div id="coverage-monitor-body" class="text-[11px] text-slate-300 space-y-1.5 font-mono">Loading supply monitor...</div>
                 </div>
             </div>
         </section>
@@ -1360,6 +1588,44 @@
                     </div>
                 </div>
             </div>
+
+            <!-- Pan-India Cross-Area Corridors & Supply Monitor -->
+            <div class="grid grid-cols-1 lg:grid-cols-2 gap-6">
+                <div class="glass-card p-5 rounded-2xl border border-border space-y-3">
+                    <div class="flex items-center justify-between">
+                        <h3 class="text-sm font-bold text-white">Permitted Cross-Area Corridors</h3>
+                        <button onclick="loadCorridorsAndCoverageMonitor()" class="px-2.5 py-1 rounded-lg bg-surface text-slate-300 text-[11px]">Refresh</button>
+                    </div>
+                    <div class="grid grid-cols-2 gap-2">
+                        <input type="text" id="corridor-name" placeholder="Corridor name (e.g. Hajipur - Patna)"
+                            class="bg-card border border-border rounded-xl px-3 py-1.5 text-xs text-white">
+                        <select id="corridor-type" class="bg-card border border-border rounded-xl px-3 py-1.5 text-xs text-white font-mono">
+                            <option value="INTER_CITY">INTER_CITY</option>
+                            <option value="CROSS_AREA">CROSS_AREA</option>
+                            <option value="INTER_STATE">INTER_STATE</option>
+                            <option value="EXPANSION_DROP">EXPANSION_DROP</option>
+                        </select>
+                        <input type="text" id="corridor-origin-city" placeholder="Origin city code"
+                            class="bg-card border border-border rounded-xl px-3 py-1.5 text-xs text-white font-mono">
+                        <input type="text" id="corridor-dest-city" placeholder="Dest city code (optional)"
+                            class="bg-card border border-border rounded-xl px-3 py-1.5 text-xs text-white font-mono">
+                        <input type="number" id="corridor-max-km" min="1" max="1000" value="60" placeholder="Max distance km"
+                            class="bg-card border border-border rounded-xl px-3 py-1.5 text-xs text-white font-mono">
+                        <input type="number" id="corridor-surcharge" min="0" step="1" value="0" placeholder="Corridor fee (₹)"
+                            class="bg-card border border-border rounded-xl px-3 py-1.5 text-xs text-white font-mono">
+                    </div>
+                    <div class="flex items-center justify-between text-[11px] text-slate-300">
+                        <label class="flex items-center gap-1.5"><input type="checkbox" id="corridor-allow-inactive"> Allow inactive destination</label>
+                        <button onclick="submitCreateCorridor()" class="px-3.5 py-1.5 rounded-xl bg-cyan-glow text-black font-bold text-xs">Save Corridor</button>
+                    </div>
+                    <div id="corridors-list-body" class="text-[11px] text-slate-300 space-y-1 font-mono">Loading corridors...</div>
+                </div>
+
+                <div class="glass-card p-5 rounded-2xl border border-border space-y-3">
+                    <h3 class="text-sm font-bold text-white">Service-Area Driver Supply &amp; Shortage Alerts</h3>
+                    <div id="coverage-monitor-body" class="text-[11px] text-slate-300 space-y-1.5 font-mono">Loading supply monitor...</div>
+                </div>
+            </div>
         </section>
 
         <!-- INDIA-WIDE OPERATING CITY DIRECTORY -->
@@ -1462,6 +1728,26 @@
                                 class="w-full bg-card border border-border rounded-xl px-3 py-2 text-xs text-white font-mono">
                                 <option value="">Select registered active operating city</option>
                             </select>
+                        </div>
+                        <div class="grid grid-cols-2 gap-3">
+                            <div>
+                                <label class="block text-[11px] text-slate-400 mb-1">Max Trip Distance (km)</label>
+                                <input type="number" id="geo-max-distance" min="1" max="1000" step="1" value="50"
+                                    class="w-full bg-card border border-border rounded-xl px-3 py-2 text-xs text-white font-mono">
+                            </div>
+                            <div>
+                                <label class="block text-[11px] text-slate-400 mb-1">Outside Drop Policy</label>
+                                <select id="geo-outside-policy"
+                                    class="w-full bg-card border border-border rounded-xl px-3 py-2 text-xs text-white font-mono">
+                                    <option value="DENY">DENY (Active Polygons Only)</option>
+                                    <option value="ALLOW_DROP_ONLY">ALLOW_DROP_ONLY (Pan-India Drop)</option>
+                                </select>
+                            </div>
+                        </div>
+                        <div class="flex flex-wrap gap-3 text-[11px] text-slate-300">
+                            <label class="flex items-center gap-1.5"><input type="checkbox" id="geo-allow-cross" checked> Cross-Area</label>
+                            <label class="flex items-center gap-1.5"><input type="checkbox" id="geo-allow-city" checked> Inter-City</label>
+                            <label class="flex items-center gap-1.5"><input type="checkbox" id="geo-allow-state"> Inter-State</label>
                         </div>
                         <div>
                             <div class="flex justify-between items-center mb-1 gap-2">
@@ -1653,6 +1939,44 @@
                     </table>
                 </div>
             </div>
+
+            <!-- Pan-India Cross-Area Corridors & Supply Monitor -->
+            <div class="grid grid-cols-1 lg:grid-cols-2 gap-6">
+                <div class="glass-card p-5 rounded-2xl border border-border space-y-3">
+                    <div class="flex items-center justify-between">
+                        <h3 class="text-sm font-bold text-white">Permitted Cross-Area Corridors</h3>
+                        <button onclick="loadCorridorsAndCoverageMonitor()" class="px-2.5 py-1 rounded-lg bg-surface text-slate-300 text-[11px]">Refresh</button>
+                    </div>
+                    <div class="grid grid-cols-2 gap-2">
+                        <input type="text" id="corridor-name" placeholder="Corridor name (e.g. Hajipur - Patna)"
+                            class="bg-card border border-border rounded-xl px-3 py-1.5 text-xs text-white">
+                        <select id="corridor-type" class="bg-card border border-border rounded-xl px-3 py-1.5 text-xs text-white font-mono">
+                            <option value="INTER_CITY">INTER_CITY</option>
+                            <option value="CROSS_AREA">CROSS_AREA</option>
+                            <option value="INTER_STATE">INTER_STATE</option>
+                            <option value="EXPANSION_DROP">EXPANSION_DROP</option>
+                        </select>
+                        <input type="text" id="corridor-origin-city" placeholder="Origin city code"
+                            class="bg-card border border-border rounded-xl px-3 py-1.5 text-xs text-white font-mono">
+                        <input type="text" id="corridor-dest-city" placeholder="Dest city code (optional)"
+                            class="bg-card border border-border rounded-xl px-3 py-1.5 text-xs text-white font-mono">
+                        <input type="number" id="corridor-max-km" min="1" max="1000" value="60" placeholder="Max distance km"
+                            class="bg-card border border-border rounded-xl px-3 py-1.5 text-xs text-white font-mono">
+                        <input type="number" id="corridor-surcharge" min="0" step="1" value="0" placeholder="Corridor fee (₹)"
+                            class="bg-card border border-border rounded-xl px-3 py-1.5 text-xs text-white font-mono">
+                    </div>
+                    <div class="flex items-center justify-between text-[11px] text-slate-300">
+                        <label class="flex items-center gap-1.5"><input type="checkbox" id="corridor-allow-inactive"> Allow inactive destination</label>
+                        <button onclick="submitCreateCorridor()" class="px-3.5 py-1.5 rounded-xl bg-cyan-glow text-black font-bold text-xs">Save Corridor</button>
+                    </div>
+                    <div id="corridors-list-body" class="text-[11px] text-slate-300 space-y-1 font-mono">Loading corridors...</div>
+                </div>
+
+                <div class="glass-card p-5 rounded-2xl border border-border space-y-3">
+                    <h3 class="text-sm font-bold text-white">Service-Area Driver Supply &amp; Shortage Alerts</h3>
+                    <div id="coverage-monitor-body" class="text-[11px] text-slate-300 space-y-1.5 font-mono">Loading supply monitor...</div>
+                </div>
+            </div>
         </section>
 
         <!-- ============================================================== -->
@@ -1801,6 +2125,44 @@
                             </tr>
                         </tbody>
                     </table>
+                </div>
+            </div>
+
+            <!-- Pan-India Cross-Area Corridors & Supply Monitor -->
+            <div class="grid grid-cols-1 lg:grid-cols-2 gap-6">
+                <div class="glass-card p-5 rounded-2xl border border-border space-y-3">
+                    <div class="flex items-center justify-between">
+                        <h3 class="text-sm font-bold text-white">Permitted Cross-Area Corridors</h3>
+                        <button onclick="loadCorridorsAndCoverageMonitor()" class="px-2.5 py-1 rounded-lg bg-surface text-slate-300 text-[11px]">Refresh</button>
+                    </div>
+                    <div class="grid grid-cols-2 gap-2">
+                        <input type="text" id="corridor-name" placeholder="Corridor name (e.g. Hajipur - Patna)"
+                            class="bg-card border border-border rounded-xl px-3 py-1.5 text-xs text-white">
+                        <select id="corridor-type" class="bg-card border border-border rounded-xl px-3 py-1.5 text-xs text-white font-mono">
+                            <option value="INTER_CITY">INTER_CITY</option>
+                            <option value="CROSS_AREA">CROSS_AREA</option>
+                            <option value="INTER_STATE">INTER_STATE</option>
+                            <option value="EXPANSION_DROP">EXPANSION_DROP</option>
+                        </select>
+                        <input type="text" id="corridor-origin-city" placeholder="Origin city code"
+                            class="bg-card border border-border rounded-xl px-3 py-1.5 text-xs text-white font-mono">
+                        <input type="text" id="corridor-dest-city" placeholder="Dest city code (optional)"
+                            class="bg-card border border-border rounded-xl px-3 py-1.5 text-xs text-white font-mono">
+                        <input type="number" id="corridor-max-km" min="1" max="1000" value="60" placeholder="Max distance km"
+                            class="bg-card border border-border rounded-xl px-3 py-1.5 text-xs text-white font-mono">
+                        <input type="number" id="corridor-surcharge" min="0" step="1" value="0" placeholder="Corridor fee (₹)"
+                            class="bg-card border border-border rounded-xl px-3 py-1.5 text-xs text-white font-mono">
+                    </div>
+                    <div class="flex items-center justify-between text-[11px] text-slate-300">
+                        <label class="flex items-center gap-1.5"><input type="checkbox" id="corridor-allow-inactive"> Allow inactive destination</label>
+                        <button onclick="submitCreateCorridor()" class="px-3.5 py-1.5 rounded-xl bg-cyan-glow text-black font-bold text-xs">Save Corridor</button>
+                    </div>
+                    <div id="corridors-list-body" class="text-[11px] text-slate-300 space-y-1 font-mono">Loading corridors...</div>
+                </div>
+
+                <div class="glass-card p-5 rounded-2xl border border-border space-y-3">
+                    <h3 class="text-sm font-bold text-white">Service-Area Driver Supply &amp; Shortage Alerts</h3>
+                    <div id="coverage-monitor-body" class="text-[11px] text-slate-300 space-y-1.5 font-mono">Loading supply monitor...</div>
                 </div>
             </div>
         </section>
@@ -1999,6 +2361,44 @@
                     </div>
                 </div>
             </div>
+
+            <!-- Pan-India Cross-Area Corridors & Supply Monitor -->
+            <div class="grid grid-cols-1 lg:grid-cols-2 gap-6">
+                <div class="glass-card p-5 rounded-2xl border border-border space-y-3">
+                    <div class="flex items-center justify-between">
+                        <h3 class="text-sm font-bold text-white">Permitted Cross-Area Corridors</h3>
+                        <button onclick="loadCorridorsAndCoverageMonitor()" class="px-2.5 py-1 rounded-lg bg-surface text-slate-300 text-[11px]">Refresh</button>
+                    </div>
+                    <div class="grid grid-cols-2 gap-2">
+                        <input type="text" id="corridor-name" placeholder="Corridor name (e.g. Hajipur - Patna)"
+                            class="bg-card border border-border rounded-xl px-3 py-1.5 text-xs text-white">
+                        <select id="corridor-type" class="bg-card border border-border rounded-xl px-3 py-1.5 text-xs text-white font-mono">
+                            <option value="INTER_CITY">INTER_CITY</option>
+                            <option value="CROSS_AREA">CROSS_AREA</option>
+                            <option value="INTER_STATE">INTER_STATE</option>
+                            <option value="EXPANSION_DROP">EXPANSION_DROP</option>
+                        </select>
+                        <input type="text" id="corridor-origin-city" placeholder="Origin city code"
+                            class="bg-card border border-border rounded-xl px-3 py-1.5 text-xs text-white font-mono">
+                        <input type="text" id="corridor-dest-city" placeholder="Dest city code (optional)"
+                            class="bg-card border border-border rounded-xl px-3 py-1.5 text-xs text-white font-mono">
+                        <input type="number" id="corridor-max-km" min="1" max="1000" value="60" placeholder="Max distance km"
+                            class="bg-card border border-border rounded-xl px-3 py-1.5 text-xs text-white font-mono">
+                        <input type="number" id="corridor-surcharge" min="0" step="1" value="0" placeholder="Corridor fee (₹)"
+                            class="bg-card border border-border rounded-xl px-3 py-1.5 text-xs text-white font-mono">
+                    </div>
+                    <div class="flex items-center justify-between text-[11px] text-slate-300">
+                        <label class="flex items-center gap-1.5"><input type="checkbox" id="corridor-allow-inactive"> Allow inactive destination</label>
+                        <button onclick="submitCreateCorridor()" class="px-3.5 py-1.5 rounded-xl bg-cyan-glow text-black font-bold text-xs">Save Corridor</button>
+                    </div>
+                    <div id="corridors-list-body" class="text-[11px] text-slate-300 space-y-1 font-mono">Loading corridors...</div>
+                </div>
+
+                <div class="glass-card p-5 rounded-2xl border border-border space-y-3">
+                    <h3 class="text-sm font-bold text-white">Service-Area Driver Supply &amp; Shortage Alerts</h3>
+                    <div id="coverage-monitor-body" class="text-[11px] text-slate-300 space-y-1.5 font-mono">Loading supply monitor...</div>
+                </div>
+            </div>
         </section>
 
         <!-- ============================================================== -->
@@ -2077,6 +2477,44 @@
                             </tr>
                         </tbody>
                     </table>
+                </div>
+            </div>
+
+            <!-- Pan-India Cross-Area Corridors & Supply Monitor -->
+            <div class="grid grid-cols-1 lg:grid-cols-2 gap-6">
+                <div class="glass-card p-5 rounded-2xl border border-border space-y-3">
+                    <div class="flex items-center justify-between">
+                        <h3 class="text-sm font-bold text-white">Permitted Cross-Area Corridors</h3>
+                        <button onclick="loadCorridorsAndCoverageMonitor()" class="px-2.5 py-1 rounded-lg bg-surface text-slate-300 text-[11px]">Refresh</button>
+                    </div>
+                    <div class="grid grid-cols-2 gap-2">
+                        <input type="text" id="corridor-name" placeholder="Corridor name (e.g. Hajipur - Patna)"
+                            class="bg-card border border-border rounded-xl px-3 py-1.5 text-xs text-white">
+                        <select id="corridor-type" class="bg-card border border-border rounded-xl px-3 py-1.5 text-xs text-white font-mono">
+                            <option value="INTER_CITY">INTER_CITY</option>
+                            <option value="CROSS_AREA">CROSS_AREA</option>
+                            <option value="INTER_STATE">INTER_STATE</option>
+                            <option value="EXPANSION_DROP">EXPANSION_DROP</option>
+                        </select>
+                        <input type="text" id="corridor-origin-city" placeholder="Origin city code"
+                            class="bg-card border border-border rounded-xl px-3 py-1.5 text-xs text-white font-mono">
+                        <input type="text" id="corridor-dest-city" placeholder="Dest city code (optional)"
+                            class="bg-card border border-border rounded-xl px-3 py-1.5 text-xs text-white font-mono">
+                        <input type="number" id="corridor-max-km" min="1" max="1000" value="60" placeholder="Max distance km"
+                            class="bg-card border border-border rounded-xl px-3 py-1.5 text-xs text-white font-mono">
+                        <input type="number" id="corridor-surcharge" min="0" step="1" value="0" placeholder="Corridor fee (₹)"
+                            class="bg-card border border-border rounded-xl px-3 py-1.5 text-xs text-white font-mono">
+                    </div>
+                    <div class="flex items-center justify-between text-[11px] text-slate-300">
+                        <label class="flex items-center gap-1.5"><input type="checkbox" id="corridor-allow-inactive"> Allow inactive destination</label>
+                        <button onclick="submitCreateCorridor()" class="px-3.5 py-1.5 rounded-xl bg-cyan-glow text-black font-bold text-xs">Save Corridor</button>
+                    </div>
+                    <div id="corridors-list-body" class="text-[11px] text-slate-300 space-y-1 font-mono">Loading corridors...</div>
+                </div>
+
+                <div class="glass-card p-5 rounded-2xl border border-border space-y-3">
+                    <h3 class="text-sm font-bold text-white">Service-Area Driver Supply &amp; Shortage Alerts</h3>
+                    <div id="coverage-monitor-body" class="text-[11px] text-slate-300 space-y-1.5 font-mono">Loading supply monitor...</div>
                 </div>
             </div>
         </section>
@@ -2162,6 +2600,44 @@
                             </tr>
                         </tbody>
                     </table>
+                </div>
+            </div>
+
+            <!-- Pan-India Cross-Area Corridors & Supply Monitor -->
+            <div class="grid grid-cols-1 lg:grid-cols-2 gap-6">
+                <div class="glass-card p-5 rounded-2xl border border-border space-y-3">
+                    <div class="flex items-center justify-between">
+                        <h3 class="text-sm font-bold text-white">Permitted Cross-Area Corridors</h3>
+                        <button onclick="loadCorridorsAndCoverageMonitor()" class="px-2.5 py-1 rounded-lg bg-surface text-slate-300 text-[11px]">Refresh</button>
+                    </div>
+                    <div class="grid grid-cols-2 gap-2">
+                        <input type="text" id="corridor-name" placeholder="Corridor name (e.g. Hajipur - Patna)"
+                            class="bg-card border border-border rounded-xl px-3 py-1.5 text-xs text-white">
+                        <select id="corridor-type" class="bg-card border border-border rounded-xl px-3 py-1.5 text-xs text-white font-mono">
+                            <option value="INTER_CITY">INTER_CITY</option>
+                            <option value="CROSS_AREA">CROSS_AREA</option>
+                            <option value="INTER_STATE">INTER_STATE</option>
+                            <option value="EXPANSION_DROP">EXPANSION_DROP</option>
+                        </select>
+                        <input type="text" id="corridor-origin-city" placeholder="Origin city code"
+                            class="bg-card border border-border rounded-xl px-3 py-1.5 text-xs text-white font-mono">
+                        <input type="text" id="corridor-dest-city" placeholder="Dest city code (optional)"
+                            class="bg-card border border-border rounded-xl px-3 py-1.5 text-xs text-white font-mono">
+                        <input type="number" id="corridor-max-km" min="1" max="1000" value="60" placeholder="Max distance km"
+                            class="bg-card border border-border rounded-xl px-3 py-1.5 text-xs text-white font-mono">
+                        <input type="number" id="corridor-surcharge" min="0" step="1" value="0" placeholder="Corridor fee (₹)"
+                            class="bg-card border border-border rounded-xl px-3 py-1.5 text-xs text-white font-mono">
+                    </div>
+                    <div class="flex items-center justify-between text-[11px] text-slate-300">
+                        <label class="flex items-center gap-1.5"><input type="checkbox" id="corridor-allow-inactive"> Allow inactive destination</label>
+                        <button onclick="submitCreateCorridor()" class="px-3.5 py-1.5 rounded-xl bg-cyan-glow text-black font-bold text-xs">Save Corridor</button>
+                    </div>
+                    <div id="corridors-list-body" class="text-[11px] text-slate-300 space-y-1 font-mono">Loading corridors...</div>
+                </div>
+
+                <div class="glass-card p-5 rounded-2xl border border-border space-y-3">
+                    <h3 class="text-sm font-bold text-white">Service-Area Driver Supply &amp; Shortage Alerts</h3>
+                    <div id="coverage-monitor-body" class="text-[11px] text-slate-300 space-y-1.5 font-mono">Loading supply monitor...</div>
                 </div>
             </div>
         </section>
@@ -7778,6 +8254,11 @@
             document.getElementById('geo-name').value = '';
             document.getElementById('geo-coords').value = '';
             document.getElementById('geo-surge').value = '1.0';
+            if (document.getElementById('geo-max-distance')) document.getElementById('geo-max-distance').value = '50';
+            if (document.getElementById('geo-outside-policy')) document.getElementById('geo-outside-policy').value = 'DENY';
+            if (document.getElementById('geo-allow-cross')) document.getElementById('geo-allow-cross').checked = true;
+            if (document.getElementById('geo-allow-city')) document.getElementById('geo-allow-city').checked = true;
+            if (document.getElementById('geo-allow-state')) document.getElementById('geo-allow-state').checked = false;
             if (!GEO_CITY_FILTER) {
                 document.getElementById('geo-city-code').value = '';
             }
@@ -7803,6 +8284,11 @@
             const citySelect = document.getElementById('geo-city-code');
             if (citySelect) citySelect.value = zone.city_code || '';
             document.getElementById('geo-surge').value = String(zone.surge_multiplier ?? 1.0);
+            if (document.getElementById('geo-max-distance')) document.getElementById('geo-max-distance').value = String(zone.max_trip_distance_km ?? 50);
+            if (document.getElementById('geo-outside-policy')) document.getElementById('geo-outside-policy').value = zone.outside_destination_policy || 'DENY';
+            if (document.getElementById('geo-allow-cross')) document.getElementById('geo-allow-cross').checked = zone.allow_cross_area_trips !== false;
+            if (document.getElementById('geo-allow-city')) document.getElementById('geo-allow-city').checked = zone.allow_inter_city_trips !== false;
+            if (document.getElementById('geo-allow-state')) document.getElementById('geo-allow-state').checked = Boolean(zone.allow_inter_state_trips);
             const coordsObj = typeof zone.coordinates === 'string' ? JSON.parse(zone.coordinates) : (zone.coordinates || []);
             document.getElementById('geo-coords').value = JSON.stringify(coordsObj, null, 2);
             hideGeofenceOverlapPreview();
@@ -7823,6 +8309,7 @@
                 renderGeofencesTable();
                 renderGeofencePolygons();
                 updateSurgeZoneDropdown();
+                loadCorridorsAndCoverageMonitor();
             } catch (err) {
                 console.error('Error loading geofences:', err);
                 showToast('Network error loading geofences', 'error');
@@ -8197,6 +8684,11 @@
                         zone_type: zoneType,
                         city_code: cityCode,
                         surge_multiplier: surge,
+                        max_trip_distance_km: parseFloat(document.getElementById('geo-max-distance')?.value) || 50,
+                        allow_cross_area_trips: document.getElementById('geo-allow-cross')?.checked ?? true,
+                        allow_inter_city_trips: document.getElementById('geo-allow-city')?.checked ?? true,
+                        allow_inter_state_trips: document.getElementById('geo-allow-state')?.checked ?? false,
+                        outside_destination_policy: document.getElementById('geo-outside-policy')?.value || 'DENY',
                         coordinates: coords,
                         is_active: isEdit ? ACTIVE_EDIT_GEOFENCE_IS_ACTIVE : true
                     })
@@ -8212,6 +8704,68 @@
                 }
             } catch (err) {
                 showToast('Network error while saving geofence', 'error');
+            }
+        }
+
+        async function loadCorridorsAndCoverageMonitor() {
+            const headers = {};
+            if (STATE.adminToken) headers['Authorization'] = `Bearer ${STATE.adminToken}`;
+            try {
+                const [corRes, monRes] = await Promise.all([
+                    fetch('/api/v1/admin/service-area-corridors', { headers }),
+                    fetch('/api/v1/admin/service-areas/coverage-monitor', { headers }),
+                ]);
+                const corBox = document.getElementById('corridors-list-body');
+                if (corRes.ok && corBox) {
+                    const corridors = await corRes.json();
+                    corBox.innerHTML = corridors.length ? corridors.map(c =>
+                        `<div class="p-2 rounded bg-surface border border-border flex justify-between">` +
+                        `<span>${escHtml(c.name)} (${escHtml(c.corridor_type)}) · ${escHtml(c.origin_city_code || '-')} → ${escHtml(c.destination_city_code || 'OUTSIDE')}</span>` +
+                        `<span class="${c.is_active ? 'text-emerald-glow' : 'text-slate-500'}">${c.is_active ? 'ACTIVE' : 'INACTIVE'}</span></div>`
+                    ).join('') : 'No cross-area corridors configured yet.';
+                }
+                const monBox = document.getElementById('coverage-monitor-body');
+                if (monRes.ok && monBox) {
+                    const mon = await monRes.json();
+                    const lines = (mon.service_areas || []).map(a =>
+                        `<div class="p-2 rounded bg-surface border border-border flex justify-between">` +
+                        `<span>${escHtml(a.name)} (${escHtml(a.city_code || '')})</span>` +
+                        `<span class="${a.insufficient_supply ? 'text-rose-400' : 'text-emerald-glow'}">Online: ${a.online_driver_count} / Approved: ${a.approved_driver_count}</span></div>`
+                    );
+                    monBox.innerHTML = lines.length ? lines.join('') : 'No SERVICE_AREA polygons configured yet.';
+                }
+            } catch (err) {
+                console.warn('Coverage monitor load skipped:', err);
+            }
+        }
+
+        async function submitCreateCorridor() {
+            const name = document.getElementById('corridor-name')?.value.trim();
+            if (!name) {
+                showToast('Enter a corridor name', 'error');
+                return;
+            }
+            const headers = { 'Content-Type': 'application/json' };
+            if (STATE.adminToken) headers['Authorization'] = `Bearer ${STATE.adminToken}`;
+            const res = await fetch('/api/v1/admin/service-area-corridors', {
+                method: 'POST',
+                headers,
+                body: JSON.stringify({
+                    name,
+                    corridor_type: document.getElementById('corridor-type')?.value || 'INTER_CITY',
+                    origin_city_code: (document.getElementById('corridor-origin-city')?.value || '').trim().toUpperCase() || null,
+                    destination_city_code: (document.getElementById('corridor-dest-city')?.value || '').trim().toUpperCase() || null,
+                    max_distance_km: parseFloat(document.getElementById('corridor-max-km')?.value) || 60,
+                    inter_area_surcharge_rupees: parseFloat(document.getElementById('corridor-surcharge')?.value) || 0,
+                    allow_inactive_destination: Boolean(document.getElementById('corridor-allow-inactive')?.checked),
+                }),
+            });
+            if (res.ok) {
+                showToast('Cross-area corridor saved');
+                await loadCorridorsAndCoverageMonitor();
+            } else {
+                const err = await res.json().catch(() => ({}));
+                showToast(err.detail || 'Corridor save failed', 'error');
             }
         }
 
