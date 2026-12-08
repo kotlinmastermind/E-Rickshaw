@@ -165,12 +165,6 @@ class ServiceAreaService:
         except (TypeError, ValueError):
             raise HTTPException(status_code=400, detail="Valid pickup and destination coordinates are required.")
 
-        if not self.is_within_india(p_lat, p_lng) or not self.is_within_india(d_lat, d_lng):
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Pickup and destination must be inside India operational boundaries.",
-            )
-
         all_service_zones = (await self.db.execute(
             select(GeofenceZone).where(
                 GeofenceZone.zone_type == "SERVICE_AREA",
@@ -218,6 +212,19 @@ class ServiceAreaService:
                 origin_matches.append(zone)
             if AdminAdvancedService.is_point_in_polygon(d_lat, d_lng, polygon):
                 dest_active_matches.append(zone)
+
+        same_configured_active_area = (
+            len(origin_matches) == 1
+            and len(dest_active_matches) == 1
+            and origin_matches[0].id == dest_active_matches[0].id
+        )
+        if not same_configured_active_area and (
+            not self.is_within_india(p_lat, p_lng) or not self.is_within_india(d_lat, d_lng)
+        ):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Pickup and destination must be inside India operational boundaries.",
+            )
 
         if not origin_matches:
             raise HTTPException(

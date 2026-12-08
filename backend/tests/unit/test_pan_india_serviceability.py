@@ -557,3 +557,33 @@ async def test_15_correct_decimal_fare_calculation_for_valid_inter_area_journey(
     assert est["tax_cents"] == 1050
     assert est["estimated_fare_cents"] == 24150
     assert est["estimated_fare_rupees"] == 241.5
+
+
+@pytest.mark.asyncio
+async def test_16_isolated_synthetic_same_polygon_area_allowed_while_outside_india_rejected(db_session: AsyncSession):
+    """Explicitly seeded isolated same-polygon active areas (used by concurrency tests) remain valid,
+    while unconfigured outside-India or cross-ocean routes remain rejected with 400."""
+    db_session.add(MultiCityOperatingConfig(
+        city_code="ISOLATED_SYNTH", city_name="Isolated Test Area", state_code="TS", country="IND", timezone="Asia/Kolkata", is_active=True
+    ))
+    iso_zone = GeofenceZone(
+        name="Isolated Synthetic Zone",
+        city_code="ISOLATED_SYNTH",
+        state_code="TS",
+        zone_type="SERVICE_AREA",
+        coordinates_json=_rect_poly(-70.05, -170.05, -69.95, -169.95),
+        is_active=True,
+    )
+    db_session.add(iso_zone)
+    await db_session.commit()
+
+    sas = ServiceAreaService(db_session)
+    res = await sas.evaluate_route_serviceability(-70.01, -170.01, -69.99, -169.99)
+    assert res.trip_scope == "SAME_AREA"
+    assert res.origin_zone.city_code == "ISOLATED_SYNTH"
+
+    # Unconfigured point outside India bounds (ocean / abroad) must still fail boundary check.
+    with pytest.raises(HTTPException) as exc:
+        await sas.evaluate_route_serviceability(10.0, 65.0, 10.02, 65.02)
+    assert exc.value.status_code == 400
+    assert "india operational boundaries" in exc.value.detail.lower()
