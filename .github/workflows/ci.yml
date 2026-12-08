@@ -4,7 +4,7 @@ on:
   push:
     branches: [ main, fix/full-stack-orchestration-wave1 ]
   pull_request:
-    branches: [ main, fix/full-stack-orchestration-wave1 ]
+    branches: [ main, fix/full-stack-orchestration-wave1, feat/pan-india-serviceability-fare-engine ]
 
 permissions:
   contents: read
