@@ -157,7 +157,8 @@ async def get_current_driver(
             detail="No chauffeur profile found for this account."
         )
 
-    if driver_prof.approval_status == "SUSPENDED":
+    approval_status = (driver_prof.approval_status or "").strip().upper()
+    if approval_status == "SUSPENDED":
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Chauffeur account is suspended.",
@@ -175,15 +176,21 @@ async def get_current_driver(
     is_pending_availability_read = (
         method == "GET" and normalized_path.endswith("/drivers/availability")
     )
+    # Read-only assigned-vehicle lookup is part of onboarding; activating or
+    # switching a vehicle remains an operational action and stays blocked.
+    is_pending_driver_vehicle_list_read = (
+        method == "GET" and normalized_path.endswith("/driver-onboarding/vehicles")
+    )
     is_pending_inspection_route = _is_pending_vehicle_inspection_route(method, normalized_path)
     allow_pending = (
         is_pending_profile_read
         or is_vehicle_onboarding_route
         or is_pending_availability_read
+        or is_pending_driver_vehicle_list_read
         or is_pending_inspection_route
         or any(p in normalized_path for p in ["/documents", "/onboarding", "/preferences", "/device-token"])
     )
-    if not allow_pending and driver_prof.approval_status != "APPROVED":
+    if not allow_pending and approval_status != "APPROVED":
         # Preserve the established availability API error contract. Other denied
         # Pending-driver actions keep the general non-operational explanation.
         is_online_toggle = (
@@ -191,9 +198,9 @@ async def get_current_driver(
         )
         denial_detail = (
             f"Driver must be approved before going online. "
-            f"Current approval status: {driver_prof.approval_status}."
+            f"Current approval status: {approval_status or 'UNKNOWN'}."
             if is_online_toggle
-            else f"Chauffeur account is not operational (Status: {driver_prof.approval_status})."
+            else f"Chauffeur account is not operational (Status: {approval_status or 'UNKNOWN'})."
         )
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,

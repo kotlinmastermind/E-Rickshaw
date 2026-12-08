@@ -62,6 +62,7 @@ class DriverUiAndOtpFlowTest {
     private var serverThread: Thread? = null
     private val running = AtomicBoolean(false)
     private val otpSendCalls = AtomicInteger(0)
+    @Volatile private var mockDriverApprovalStatus = "APPROVED"
     private var originalBaseUrl: String = ""
 
     @Before
@@ -72,6 +73,7 @@ class DriverUiAndOtpFlowTest {
         DriverRepository.clearOtpCooldownsForTests()
         DriverRepository.setShiftActive(false)
         otpSendCalls.set(0)
+        mockDriverApprovalStatus = "APPROVED"
 
         val ss = ServerSocket(0)
         serverSocket = ss
@@ -105,6 +107,8 @@ class DriverUiAndOtpFlowTest {
                             otpSendCalls.incrementAndGet()
                             """{"status":"OTP_SENT","message":"OTP sent","resend_cooldown_seconds":60}"""
                         }
+                        path.contains("/api/v1/drivers/profile") ->
+                            """{"approval_status":"$mockDriverApprovalStatus"}"""
                         else -> """{}"""
                     }
                     val bytes = jsonBody.toByteArray(StandardCharsets.UTF_8)
@@ -195,6 +199,18 @@ class DriverUiAndOtpFlowTest {
         assertTrue(composeRule.onAllNodesWithText("←").fetchSemanticsNodes().isEmpty())
         assertEquals(null, navigatedTo)
         assertFalse("Back button must not activate shift!", DriverRepository.isShiftActive.value)
+    }
+
+    @Test
+    fun shiftStart_pendingKycNavigatesToDashboardWithoutMutatingShift() {
+        mockDriverApprovalStatus = "PENDING"
+        var navigatedTo: String? = null
+        composeRule.setContent {
+            DriverGoTheme { ShiftStartScreen(onNavigate = { navigatedTo = it }) }
+        }
+        composeRule.waitUntil(45000) { navigatedTo == "duty_dashboard" }
+        assertEquals("duty_dashboard", navigatedTo)
+        assertFalse("Pending KYC must never activate a shift!", DriverRepository.isShiftActive.value)
     }
 
     @Test
