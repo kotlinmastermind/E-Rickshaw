@@ -36,8 +36,8 @@ def _ensure_city_directory(bind, city_code: str, city_name: str, district_code: 
     ).scalar_one_or_none()
 
     if existing:
-        # These four city-to-district mappings are explicit launch configuration.
-        # Keep an Admin-edited minimum-fare value; only fill its missing value.
+        # These four mappings and the directory minimum fare are owner-approved
+        # launch configuration; keep the legacy directory value aligned at ₹30.
         bind.execute(
             sa.text(
                 """
@@ -48,7 +48,7 @@ def _ensure_city_directory(bind, city_code: str, city_name: str, district_code: 
                        state_code = 'BR',
                        country = 'IND',
                        timezone = 'Asia/Kolkata',
-                       min_fare_cents = COALESCE(min_fare_cents, 3000)
+                       min_fare_cents = 3000
                  WHERE id = :city_id
                 """
             ),
