@@ -81,28 +81,44 @@ class AdminAdvancedService:
 
     @staticmethod
     async def check_location_geofence(session: AsyncSession, lat: float, lng: float) -> Dict[str, Any]:
-        stmt = select(GeofenceZone).where(GeofenceZone.is_active == True)
+        stmt = select(GeofenceZone).where(GeofenceZone.is_active.is_(True))
         res = await session.execute(stmt)
         zones = res.scalars().all()
 
         matched_zones = []
+        is_inside_service_area = False
         is_restricted = False
         highest_surge = 1.0
 
-        for z in zones:
-            coords = json.loads(z.coordinates_json)
-            poly = [(pt["lat"], pt["lng"]) for pt in coords]
-            if AdminAdvancedService.is_point_in_polygon(lat, lng, poly):
-                matched_zones.append(z.name)
-                if str(z.zone_type or "").upper() in ("RESTRICTED", "RESTRICTED_ZONE"):
+        for zone in zones:
+            try:
+                coords = json.loads(zone.coordinates_json)
+                if not isinstance(coords, list) or len(coords) < 3:
+                    raise ValueError("Polygon must contain at least three vertices.")
+                polygon = [(point["lat"], point["lng"]) for point in coords]
+            except (TypeError, KeyError, ValueError, json.JSONDecodeError) as exc:
+                # An invalid active boundary must never silently widen service coverage.
+                raise HTTPException(
+                    status_code=503,
+                    detail=f"Active geofence '{zone.name}' has invalid polygon data; operation blocked.",
+                ) from exc
+
+            if AdminAdvancedService.is_point_in_polygon(lat, lng, polygon):
+                matched_zones.append(zone.name)
+                zone_type = str(zone.zone_type or "").strip().upper()
+                if zone_type == "SERVICE_AREA":
+                    is_inside_service_area = True
+                if zone_type in ("RESTRICTED", "RESTRICTED_ZONE"):
                     is_restricted = True
-                if z.surge_multiplier > highest_surge:
-                    highest_surge = z.surge_multiplier
+                if zone.surge_multiplier > highest_surge:
+                    highest_surge = zone.surge_multiplier
 
         return {
             "latitude": lat,
             "longitude": lng,
-            "is_serviceable": not is_restricted,
+            # Coverage is opt-in: a point must be inside an active SERVICE_AREA,
+            # and must not be inside any active restricted zone.
+            "is_serviceable": is_inside_service_area and not is_restricted,
             "matched_zones": matched_zones,
             "surge_multiplier": highest_surge
         }
