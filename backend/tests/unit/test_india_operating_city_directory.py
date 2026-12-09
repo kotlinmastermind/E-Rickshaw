@@ -1,3 +1,4 @@
+import json
 import uuid
 
 import pytest
@@ -11,6 +12,20 @@ from backend.api.routes.admin import (
     update_operating_city,
 )
 from backend.domain.models import GeofenceZone, MultiCityOperatingConfig, User
+
+
+async def _seed_active_service_area(db_session, name, city_code, coordinates):
+    zone = GeofenceZone(
+        name=name,
+        zone_type="SERVICE_AREA",
+        city_code=city_code,
+        coordinates_json=json.dumps(coordinates),
+        is_active=True,
+        workflow_status="ACTIVE",
+    )
+    db_session.add(zone)
+    await db_session.flush()
+    return zone
 
 
 def _admin_user():
@@ -209,20 +224,16 @@ async def test_operating_city_readiness_explicit_reasons_and_lifecycle(db_sessio
 
     # Reactivate city and configure SERVICE_AREA polygon
     await update_operating_city(created["id"], OperatingCityUpdate(is_active=True), admin, db_session)
-    saved_zone = await gov.save_geofence(
-        admin.id,
-        None,
-        {
-            "name": "Surat Core Service Area",
-            "zone_type": "SERVICE_AREA",
-            "city_code": "SURAT",
-            "coordinates": surat_poly,
-            "surge_multiplier": 1.0,
-            "is_active": True,
-        },
+    saved_zone = await _seed_active_service_area(
+        db_session,
+        "Surat Core Service Area",
+        "SURAT",
+        surat_poly,
     )
-    assert saved_zone["city_code"] == "SURAT"
-    assert saved_zone["is_active"] is True
+    assert saved_zone.city_code == "SURAT"
+    assert saved_zone.is_active is True
+    gov.audit(admin.id, "SERVICE_ZONE_SAVED", "geofence_zones", saved_zone.id, {"city_code": "SURAT"})
+    await db_session.flush()
 
     listing = await list_operating_cities(admin, db_session)
     surat = next(city for city in listing["cities"] if city["city_code"] == "SURAT")
@@ -518,6 +529,19 @@ async def test_operating_city_geofence_and_fare_http_routes_end_to_end(db_sessio
             assert preview_res.status_code == 200
             assert preview_res.json()["overlap_warnings"] == []
 
+            direct_active_geo = await ac.post(
+                "/api/v1/admin/geofences",
+                json={
+                    "name": "Direct Active Bypass",
+                    "zone_type": "SERVICE_AREA",
+                    "city_code": "VADODARA",
+                    "coordinates": vadodara_poly,
+                    "surge_multiplier": 1.0,
+                    "is_active": True,
+                },
+            )
+            assert direct_active_geo.status_code == 409
+
             geo_res = await ac.post(
                 "/api/v1/admin/geofences",
                 json={
@@ -529,6 +553,38 @@ async def test_operating_city_geofence_and_fare_http_routes_end_to_end(db_sessio
                 },
             )
             assert geo_res.status_code == 200
+            service_area_id = geo_res.json()["id"]
+            assert geo_res.json()["is_active"] is False
+            assert geo_res.json()["workflow_status"] == "DRAFT"
+
+            submit_geo = await ac.post(f"/api/v1/admin/geofences/{service_area_id}/submit")
+            assert submit_geo.status_code == 200
+            assert submit_geo.json()["workflow_status"] == "IN_REVIEW"
+            premature_activation = await ac.post(f"/api/v1/admin/geofences/{service_area_id}/activate")
+            assert premature_activation.status_code == 409
+            self_approve = await ac.post(
+                f"/api/v1/admin/geofences/{service_area_id}/approve",
+                json={"reason": "Self approval must be rejected"},
+            )
+            assert self_approve.status_code == 403
+
+            reviewer = _admin_user()
+            db_session.add(reviewer)
+            await db_session.commit()
+            app.dependency_overrides[get_current_admin] = lambda: reviewer
+            approve_geo = await ac.post(
+                f"/api/v1/admin/geofences/{service_area_id}/approve",
+                json={"reason": "Independent review of the submitted district boundary"},
+            )
+            assert approve_geo.status_code == 200
+            assert approve_geo.json()["workflow_status"] == "APPROVED"
+            assert approve_geo.json()["is_active"] is False
+            activate_geo = await ac.post(f"/api/v1/admin/geofences/{service_area_id}/activate")
+            assert activate_geo.status_code == 200
+            assert activate_geo.json()["workflow_status"] == "ACTIVE"
+            assert activate_geo.json()["is_active"] is True
+            app.dependency_overrides[get_current_admin] = lambda: admin
+
 
             for idx, category in enumerate(category_list):
                 draft_res = await ac.post(
@@ -615,22 +671,16 @@ async def test_booking_readiness_requires_all_4_active_categories_covered_1_vs_4
         db_session,
     )
     gov = AdminGovernanceService(db_session)
-    await gov.save_geofence(
-        admin.id,
-        None,
-        {
-            "name": "Gandhinagar Sector Grid",
-            "zone_type": "SERVICE_AREA",
-            "city_code": "GANDHINAGAR",
-            "coordinates": [
-                {"lat": 23.18, "lng": 72.60},
-                {"lat": 23.26, "lng": 72.60},
-                {"lat": 23.26, "lng": 72.70},
-                {"lat": 23.18, "lng": 72.70},
-            ],
-            "surge_multiplier": 1.0,
-            "is_active": True,
-        },
+    await _seed_active_service_area(
+        db_session,
+        "Gandhinagar Sector Grid",
+        "GANDHINAGAR",
+        [
+            {"lat": 23.18, "lng": 72.60},
+            {"lat": 23.26, "lng": 72.60},
+            {"lat": 23.26, "lng": 72.70},
+            {"lat": 23.18, "lng": 72.70},
+        ],
     )
 
     # 1. Fares for only 1 of 4 active categories -> NOT READY
@@ -704,22 +754,16 @@ async def test_booking_readiness_is_not_ready_when_no_active_categories_exist(db
         db_session,
     )
     gov = AdminGovernanceService(db_session)
-    await gov.save_geofence(
-        admin.id,
-        None,
-        {
-            "name": "Jamnagar Core Zone",
-            "zone_type": "SERVICE_AREA",
-            "city_code": "JAMNAGAR",
-            "coordinates": [
-                {"lat": 22.42, "lng": 70.02},
-                {"lat": 22.50, "lng": 70.02},
-                {"lat": 22.50, "lng": 70.12},
-                {"lat": 22.42, "lng": 70.12},
-            ],
-            "surge_multiplier": 1.0,
-            "is_active": True,
-        },
+    await _seed_active_service_area(
+        db_session,
+        "Jamnagar Core Zone",
+        "JAMNAGAR",
+        [
+            {"lat": 22.42, "lng": 70.02},
+            {"lat": 22.50, "lng": 70.02},
+            {"lat": 22.50, "lng": 70.12},
+            {"lat": 22.42, "lng": 70.12},
+        ],
     )
 
     listing = await list_operating_cities(admin, db_session)
@@ -810,7 +854,7 @@ async def test_geofence_update_and_activation_enforce_registered_active_city_and
                         {"lat": 23.04, "lng": 72.54},
                     ],
                     "surge_multiplier": 1.0,
-                    "is_active": True,
+                    "is_active": False,
                 },
             )
             assert bad_poly_put.status_code == 422
@@ -840,7 +884,7 @@ async def test_geofence_update_and_activation_enforce_registered_active_city_and
             )
             assert reactivate_blocked.status_code == 409
 
-            # Reactivate city -> geofence activation via PUT now succeeds
+            # Reactivate city -> direct PUT activation remains blocked; use the approval workflow.
             react_city = await ac.patch(
                 f"/api/v1/admin/operating-cities/{city_id}",
                 json={"is_active": True},
@@ -858,8 +902,7 @@ async def test_geofence_update_and_activation_enforce_registered_active_city_and
                     "is_active": True,
                 },
             )
-            assert reactivate_ok.status_code == 200
-            assert reactivate_ok.json()["is_active"] is True
+            assert reactivate_ok.status_code == 409
     finally:
         app.dependency_overrides.pop(get_current_admin, None)
 

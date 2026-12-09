@@ -7887,7 +7887,7 @@
         let ACTIVE_EDIT_OPERATING_CITY_ID = null;
         let GEO_CITY_FILTER = '';
         let ACTIVE_EDIT_GEOFENCE_ID = null;
-        let ACTIVE_EDIT_GEOFENCE_IS_ACTIVE = true;
+        let ACTIVE_EDIT_GEOFENCE_IS_ACTIVE = false;
         let GEO_SAMPLE_PRESET_ACTIVE = false;
 
         const KNOWN_GEOFENCE_PRESETS = {
@@ -8278,8 +8278,8 @@
             } catch (e) {
                 throw new Error('Invalid JSON coordinate format. Use [{"lat": ..., "lng": ...}, ...]');
             }
-            if (!Array.isArray(coords) || coords.length < 3 || coords.length > 200) {
-                throw new Error('A boundary requires 3 to 200 valid coordinate vertices.');
+            if (!Array.isArray(coords) || coords.length < 3 || coords.length > 10000) {
+                throw new Error('A boundary requires 3 to 10000 valid coordinate vertices.');
             }
             const normalized = [];
             const distinct = new Set();
@@ -8399,7 +8399,7 @@
 
         function resetGeofenceEditor() {
             ACTIVE_EDIT_GEOFENCE_ID = null;
-            ACTIVE_EDIT_GEOFENCE_IS_ACTIVE = true;
+            ACTIVE_EDIT_GEOFENCE_IS_ACTIVE = false;
             GEO_SAMPLE_PRESET_ACTIVE = false;
             const titleEl = document.getElementById('geo-editor-title');
             if (titleEl) {
@@ -8708,8 +8708,17 @@
                 const safeZoneId = escHtml(String(z.id || '').slice(0, 8));
                 const safeZoneType = escHtml(z.zone_type || '');
                 const safeCityCode = escHtml(z.city_code || '—');
+                const workflowStatus = String(z.workflow_status || (z.is_active ? 'ACTIVE' : 'DRAFT')).toUpperCase();
                 const toggleBtn = z.zone_type === 'SERVICE_AREA'
-                    ? `<button type="button" data-toggle-zone-id="${escHtml(z.id || '')}" class="px-2.5 py-1 rounded-lg ${z.is_active ? 'bg-crimson-dim text-crimson-glow border border-crimson-glow/30 hover:opacity-90' : 'bg-emerald-dim text-emerald-glow border border-emerald-glow/30 hover:opacity-90'} text-[11px] font-semibold mr-1.5">${z.is_active ? 'Deactivate' : 'Activate'}</button>`
+                    ? (workflowStatus === 'DRAFT'
+                        ? '<button type="button" data-submit-zone-id="' + escHtml(z.id || '') + '" class="px-2.5 py-1 rounded-lg bg-cyan-dim text-cyan-glow text-[11px] font-semibold mr-1.5">Submit for Review</button>'
+                        : workflowStatus === 'IN_REVIEW'
+                            ? '<button type="button" data-approve-zone-id="' + escHtml(z.id || '') + '" class="px-2.5 py-1 rounded-lg bg-amber-dim text-amber-glow text-[11px] font-semibold mr-1.5">Approve</button>'
+                            : workflowStatus === 'APPROVED'
+                                ? '<button type="button" data-activate-zone-id="' + escHtml(z.id || '') + '" class="px-2.5 py-1 rounded-lg bg-emerald-dim text-emerald-glow text-[11px] font-semibold mr-1.5">Activate</button>'
+                                : workflowStatus === 'ACTIVE'
+                                    ? '<button type="button" data-toggle-zone-id="' + escHtml(z.id || '') + '" class="px-2.5 py-1 rounded-lg bg-crimson-dim text-crimson-glow text-[11px] font-semibold mr-1.5">Deactivate</button>'
+                                    : '')
                     : '';
 
                 tr.innerHTML = `
@@ -8726,7 +8735,7 @@
                     <td class="py-3 px-4 font-mono text-slate-300">${coordsCount} Vertices</td>
                     <td class="py-3 px-4">
                         <span class="px-2 py-0.5 rounded-md ${z.is_active ? 'bg-emerald-dim text-emerald-glow' : 'bg-crimson-dim text-crimson-glow'} font-mono text-[10px] font-bold">
-                            ${z.is_active ? 'ACTIVE' : 'INACTIVE'}
+                            ${escHtml(workflowStatus)}
                         </span>
                     </td>
                     <td class="py-3 px-4 text-right whitespace-nowrap">
@@ -8739,11 +8748,18 @@
                         </button>
                     </td>
                 `;
-                tr.querySelector('[data-edit-zone-id]')?.addEventListener('click', () => editGeofenceZone(z));
-                const toggleControl = tr.querySelector('[data-toggle-zone-id]');
-                if (toggleControl) {
-                    toggleControl.addEventListener('click', () => toggleServiceAreaStatus(z.id));
+                const editControl = tr.querySelector('[data-edit-zone-id]');
+                if (editControl && z.zone_type === 'SERVICE_AREA' && workflowStatus !== 'DRAFT') {
+                    editControl.disabled = true;
+                    editControl.title = 'Only DRAFT service areas can be edited.';
+                    editControl.classList.add('opacity-40', 'cursor-not-allowed');
                 }
+                if (editControl && !editControl.disabled) editControl.addEventListener('click', () => editGeofenceZone(z));
+                const toggleControl = tr.querySelector('[data-toggle-zone-id]');
+                if (toggleControl) toggleControl.addEventListener('click', () => toggleServiceAreaStatus(z.id));
+                tr.querySelector('[data-submit-zone-id]')?.addEventListener('click', () => submitServiceAreaForReview(z.id));
+                tr.querySelector('[data-approve-zone-id]')?.addEventListener('click', () => approveServiceArea(z.id));
+                tr.querySelector('[data-activate-zone-id]')?.addEventListener('click', () => activateServiceArea(z.id));
                 const previewControl = tr.querySelector('[data-preview-zone-name]');
                 if (previewControl) {
                     previewControl.addEventListener('click', () => {
@@ -8758,6 +8774,10 @@
         async function toggleServiceAreaStatus(zoneId) {
             const zone = (STATE.geofences || []).find(item => item.id === zoneId);
             if (!zone || zone.zone_type !== 'SERVICE_AREA') return;
+            if (!zone.is_active) {
+                showToast('Service areas must pass Draft -> Review -> Approval before activation.', 'error');
+                return;
+            }
             try {
                 const headers = { 'Content-Type': 'application/json' };
                 if (STATE.adminToken) headers['Authorization'] = 'Bearer ' + STATE.adminToken;
@@ -8792,6 +8812,53 @@
                 showToast('Network error while updating service area', 'error');
             }
         }
+        async function refreshGeofenceWorkflowList() {
+            const headers = {};
+            if (STATE.adminToken) headers['Authorization'] = 'Bearer ' + STATE.adminToken;
+            const response = await fetch('/api/v1/admin/geofences', { headers });
+            if (!response.ok) throw new Error('Could not refresh service-area list');
+            STATE.geofences = await response.json();
+            renderGeofencesTable();
+            renderGeofencePolygons();
+            updateSurgeZoneDropdown();
+        }
+
+        async function runGeofenceWorkflowAction(zoneId, action, body) {
+            const headers = { 'Content-Type': 'application/json' };
+            if (STATE.adminToken) headers['Authorization'] = 'Bearer ' + STATE.adminToken;
+            const response = await fetch('/api/v1/admin/geofences/' + encodeURIComponent(zoneId) + '/' + action, {
+                method: 'POST', headers: headers, body: body ? JSON.stringify(body) : undefined
+            });
+            const payload = await response.json().catch(() => ({}));
+            if (!response.ok) throw new Error(payload.detail || 'Service-area workflow action failed');
+            await refreshGeofenceWorkflowList();
+            return payload;
+        }
+
+        async function submitServiceAreaForReview(zoneId) {
+            try {
+                await runGeofenceWorkflowAction(zoneId, 'submit');
+                showToast('Service-area draft submitted for independent review.');
+            } catch (error) { showToast(error.message, 'error'); }
+        }
+
+        async function approveServiceArea(zoneId) {
+            const reason = prompt('Enter the approval reason (minimum 10 characters):');
+            if (!reason || reason.trim().length < 10) return;
+            try {
+                await runGeofenceWorkflowAction(zoneId, 'approve', { reason: reason.trim() });
+                showToast('Service-area boundary approved. Activation is still a separate step.');
+            } catch (error) { showToast(error.message, 'error'); }
+        }
+
+        async function activateServiceArea(zoneId) {
+            if (!confirm('Activate this approved service-area boundary for live bookings and dispatch?')) return;
+            try {
+                await runGeofenceWorkflowAction(zoneId, 'activate');
+                showToast('Approved service area activated.');
+            } catch (error) { showToast(error.message, 'error'); }
+        }
+
         async function submitCreateGeofence() {
             const name = document.getElementById('geo-name').value.trim();
             const zoneType = document.getElementById('geo-type').value;
@@ -8847,11 +8914,11 @@
                         allow_inter_state_trips: document.getElementById('geo-allow-state')?.checked ?? false,
                         outside_destination_policy: document.getElementById('geo-outside-policy')?.value || 'DENY',
                         coordinates: coords,
-                        is_active: isEdit ? ACTIVE_EDIT_GEOFENCE_IS_ACTIVE : true
+                        is_active: zoneType === 'SERVICE_AREA' ? false : (isEdit ? ACTIVE_EDIT_GEOFENCE_IS_ACTIVE : true)
                     })
                 });
                 if (res.ok) {
-                    showToast(`Geofence "${name}" ${isEdit ? 'updated' : 'successfully deployed and active'}!`);
+                    showToast(`Geofence "${name}" ${isEdit ? 'updated' : 'saved as draft'}!`);
                     resetGeofenceEditor();
                     await loadGeofencesData();
                     await loadOperatingCities();

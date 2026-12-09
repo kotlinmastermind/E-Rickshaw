@@ -406,7 +406,7 @@ async def test_admin_geofence_lifecycle_active_ride_protection_malformed_fail_cl
             assert del_ok.json()["is_active"] is False
             assert del_ok.json()["status"] == "DEACTIVATED"
 
-            # 3. Reactivate via PUT and confirm consistent UPDATED state + audit entries
+            # 3. Direct PUT reactivation is forbidden for SERVICE_AREA; independent approval is required.
             put_reactivate = await ac.put(
                 f"/api/v1/admin/geofences/{delhi_area.id}",
                 json={
@@ -418,16 +418,20 @@ async def test_admin_geofence_lifecycle_active_ride_protection_malformed_fail_cl
                     "is_active": True,
                 },
             )
-            assert put_reactivate.status_code == 200
-            assert put_reactivate.json()["is_active"] is True
-            assert put_reactivate.json()["status"] == "UPDATED"
+            assert put_reactivate.status_code == 409
+            assert put_reactivate.json()["detail"] == "Only inactive DRAFT service areas can be edited."
+            # The API request uses its own DB session; refresh this test session before
+            # asserting the committed state changed by the DELETE request.
+            await db_session.refresh(delhi_area)
+            assert delhi_area.is_active is False
+            assert delhi_area.workflow_status == "DEACTIVATED"
 
             audits = (await db_session.execute(
                 select(GeofenceZoneAudit).where(GeofenceZoneAudit.zone_id == delhi_area.id)
             )).scalars().all()
             actions = [a.action for a in audits]
             assert "DEACTIVATED" in actions
-            assert "ACTIVATED" in actions
+            assert "ACTIVATED" not in actions
 
             # 4. Malformed active polygon must fail closed (503) in listing and preview
             corrupt = GeofenceZone(

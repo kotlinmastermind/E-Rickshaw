@@ -975,6 +975,12 @@ class GeofenceZone(Base):
     zone_type: Mapped[str] = mapped_column(String(30), default="SERVICE_AREA")  # SERVICE_AREA, SURGE_ZONE, RESTRICTED
     coordinates_json: Mapped[str] = mapped_column(Text, nullable=False)  # JSON array [[lat, lng], ...]
     is_active: Mapped[bool] = mapped_column(Boolean, default=True)
+    workflow_status: Mapped[str] = mapped_column(String(20), default="ACTIVE", server_default="ACTIVE", nullable=False, index=True)
+    submitted_by: Mapped[Optional[str]] = mapped_column(String(36), nullable=True)
+    submitted_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    reviewed_by: Mapped[Optional[str]] = mapped_column(String(36), nullable=True)
+    reviewed_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    approval_reason: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     surge_multiplier: Mapped[float] = mapped_column(Float, default=1.0)
     max_trip_distance_km: Mapped[float] = mapped_column(Float, default=50.0, server_default="50.0", nullable=False)
     allow_cross_area_trips: Mapped[bool] = mapped_column(Boolean, default=True, server_default=text("true"), nullable=False)

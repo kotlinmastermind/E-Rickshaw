@@ -151,15 +151,17 @@ async def test_phase2_customer_and_admin_workflows(db_session):
                 "surge_multiplier": 1.25
             }, headers=admin_headers)
             assert geo_resp.status_code == 200
-            assert geo_resp.json()["status"] == "CREATED"
+            assert geo_resp.json()["status"] == "DRAFT"
+            assert geo_resp.json()["workflow_status"] == "DRAFT"
+            assert geo_resp.json()["is_active"] is False
 
+            # An unapproved SERVICE_AREA draft must never make a pickup point serviceable.
             verify_pt = await client.post("/api/v1/admin/geofences/verify-point", json={
                 "latitude": 26.95,
                 "longitude": 75.75
             }, headers=admin_headers)
             assert verify_pt.status_code == 200
-            assert verify_pt.json()["is_serviceable"] is True
-            assert verify_pt.json()["surge_multiplier"] >= 1.25
+            assert verify_pt.json()["is_serviceable"] is False
 
             # 7. Admin Surge Rules & Commission Rules
             surge_resp = await client.post("/api/v1/admin/surge/rules", json={
