@@ -1,4 +1,4 @@
-"""Add district-scoped tariff fallback and the initial Bihar district directory.
+""""Add district-scoped tariff fallback and the initial Bihar district directory.
 
 Revision ID: 20261208_02
 Revises: 20261208_01
@@ -92,6 +92,11 @@ def upgrade() -> None:
                 {**values, "id": existing},
             )
         else:
+            # Legacy production schemas may enforce NOT NULL on these columns,
+            # even though newer model definitions allow NULL. Use the Bihar
+            # fare configuration's neutral tax rate and owner-approved ₹30
+            # minimum; the later fare-seed revision remains authoritative for
+            # the tariff rules themselves.
             bind.execute(
                 sa.text("""
                     INSERT INTO multi_city_operating_configs
@@ -100,7 +105,7 @@ def upgrade() -> None:
                          min_fare_cents, is_active)
                     VALUES
                         (:id, :city_code, :city_name, :district_code, :district_name,
-                         :state_code, :country, :timezone, NULL, NULL, TRUE)
+                         :state_code, :country, :timezone, 0.0, 3000, TRUE)
                 """),
                 {
                     **values,
