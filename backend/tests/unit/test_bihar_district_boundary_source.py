@@ -84,3 +84,32 @@ def test_nic_bihar_source_overlap_slivers_are_detected_and_not_silently_ignored(
         if AdminGovernanceService.polygons_overlap(polygons[left], polygons[right])
     }
     assert detected_overlaps == expected_overlaps
+
+
+def test_reproducible_geodesic_boundary_report_matches_committed_artifact():
+    import subprocess
+    import sys
+
+    validator = Path(__file__).parents[3] / "scripts" / "validate_bihar_district_boundaries.py"
+    result = subprocess.run(
+        [sys.executable, str(validator), "--check"],
+        cwd=Path(__file__).parents[3],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "positive-area overlaps: 5" in result.stdout
+
+
+def test_validation_report_records_exact_source_checksum_and_geodesic_blockers():
+    import hashlib
+
+    report_path = SOURCE.with_name("validation_report.json")
+    report = json.loads(report_path.read_text(encoding="utf-8"))
+    assert report["source_sha256"] == hashlib.sha256(SOURCE.read_bytes()).hexdigest()
+    assert report["spatial_reference"] == "EPSG:4326"
+    assert "WGS84 ellipsoidal geodesic" in report["measurement"]
+    assert report["status"] == "BLOCKED_PENDING_TOPOLOGY_REVIEW"
+    assert len(report["positive_area_overlap_pairs"]) == 5
+    assert all(item["overlap_area_m2"] > 0 for item in report["positive_area_overlap_pairs"])
