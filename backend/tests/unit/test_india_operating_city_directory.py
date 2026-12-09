@@ -72,6 +72,12 @@ async def test_city_directory_create_and_list_is_not_booking_activation(db_sessi
     assert created["catalog_active"] is True
     assert created["booking_ready"] is False
 
+    # Legacy deployments may still enforce NOT NULL on these compatibility
+    # columns, so a directory-only city must never attempt to insert NULL.
+    stored_city = await db_session.get(MultiCityOperatingConfig, created["id"])
+    assert stored_city.tax_rate_percentage == 0.0
+    assert stored_city.min_fare_cents == 3000
+
     listing = await list_operating_cities(admin, db_session)
     assert listing["country"] == "IND"
     assert len(listing["supported_regions"]) == 36
