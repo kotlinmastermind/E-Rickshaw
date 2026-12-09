@@ -420,7 +420,11 @@ async def test_admin_geofence_lifecycle_active_ride_protection_malformed_fail_cl
             )
             assert put_reactivate.status_code == 409
             assert put_reactivate.json()["detail"] == "Only inactive DRAFT service areas can be edited."
+            # The API request uses its own DB session; refresh this test session before
+            # asserting the committed state changed by the DELETE request.
+            await db_session.refresh(delhi_area)
             assert delhi_area.is_active is False
+            assert delhi_area.workflow_status == "DEACTIVATED"
 
             audits = (await db_session.execute(
                 select(GeofenceZoneAudit).where(GeofenceZoneAudit.zone_id == delhi_area.id)
