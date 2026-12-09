@@ -20,3 +20,14 @@ The intended MultiCityOperatingConfig.city_code mapping for the requested servic
 - Saran district -> CHAPRA
 
 These are proposed application identifiers, not GIS attributes. Each operating-city record must be registered and active in India Operations before its service-area draft can be submitted. This source asset does not create city records or activate service areas.
+
+## Reproducible validation
+
+The committed `validation_report.json` is generated from the exact source file by:
+
+```bash
+python scripts/validate_bihar_district_boundaries.py --write-report
+python scripts/validate_bihar_district_boundaries.py --check
+```
+
+The validator records the source SHA-256, validates district identity and polygon topology, and measures pairwise intersection areas on the WGS84 ellipsoid using Shapely and `pyproj.Geod`. CI runs `--check` so a source/report drift or newly introduced overlap fails the backend job. The report is deterministic for the fixed source retrieval date; it does not modify the GeoJSON, resolve overlaps, seed the database, or authorize activation.
