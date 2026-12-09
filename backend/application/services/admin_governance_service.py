@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from fastapi import HTTPException
-from sqlalchemy import and_, delete, desc, func, or_, select, case
+from sqlalchemy import and_, delete, desc, func, or_, select, case, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.core.config import settings
@@ -1216,8 +1216,8 @@ class AdminGovernanceService:
 
     @staticmethod
     def _validate_coordinate_list(raw: Any) -> List[Dict[str, float]]:
-        if not isinstance(raw, list) or len(raw) < 3 or len(raw) > 200:
-            raise ValueError("A service boundary requires 3 to 200 vertices.")
+        if not isinstance(raw, list) or len(raw) < 3 or len(raw) > 10000:
+            raise ValueError("A service boundary requires 3 to 10000 vertices.")
         points: List[Dict[str, float]] = []
         for point in raw:
             if not isinstance(point, dict):
@@ -1238,6 +1238,10 @@ class AdminGovernanceService:
         )
         if abs(area2) <= 1e-12:
             raise ValueError("Boundary polygon vertices cannot be collinear.")
+        from shapely.geometry import Polygon
+        polygon = Polygon([(point["lng"], point["lat"]) for point in points])
+        if not polygon.is_valid or polygon.area <= 1e-12:
+            raise ValueError("Boundary polygon must be a valid, non-self-intersecting polygon.")
         return points
 
     @classmethod
@@ -1310,6 +1314,16 @@ class AdminGovernanceService:
                 "state_code": getattr(z, "state_code", None),
                 "coordinates": coordinates,
                 "is_active": z.is_active,
+                "workflow_status": (
+                    getattr(z, "workflow_status", "ACTIVE" if z.is_active else "DRAFT")
+                    if z.zone_type == "SERVICE_AREA"
+                    else ("ACTIVE" if z.is_active else "INACTIVE")
+                ),
+                "submitted_by": getattr(z, "submitted_by", None),
+                "submitted_at": z.submitted_at.isoformat() if getattr(z, "submitted_at", None) else None,
+                "reviewed_by": getattr(z, "reviewed_by", None),
+                "reviewed_at": z.reviewed_at.isoformat() if getattr(z, "reviewed_at", None) else None,
+                "approval_reason": getattr(z, "approval_reason", None),
                 "surge_multiplier": z.surge_multiplier,
                 "max_trip_distance_km": float(getattr(z, "max_trip_distance_km", 50.0) or 50.0),
                 "allow_cross_area_trips": bool(getattr(z, "allow_cross_area_trips", True)),
@@ -1326,37 +1340,21 @@ class AdminGovernanceService:
 
     @classmethod
     def polygons_overlap(cls, a: List[Dict[str, float]], b: List[Dict[str, float]]) -> bool:
-        def inside(point: Dict[str, float], polygon: List[Dict[str, float]]) -> bool:
-            x, y, hit = point["lng"], point["lat"], False
-            for i, p1 in enumerate(polygon):
-                p2 = polygon[(i + 1) % len(polygon)]
-                if (p1["lat"] > y) != (p2["lat"] > y) and x < (p2["lng"] - p1["lng"]) * (y - p1["lat"]) / (p2["lat"] - p1["lat"] or 1e-12) + p1["lng"]:
-                    hit = not hit
-            return hit
-        if not a or not b: return False
-        if any(inside(p, b) for p in a) or any(inside(p, a) for p in b): return True
-        for i, a1 in enumerate(a):
-            a2 = a[(i + 1) % len(a)]
-            for j, b1 in enumerate(b):
-                b2 = b[(j + 1) % len(b)]
-                o1, o2 = cls._orientation(a1, a2, b1), cls._orientation(a1, a2, b2)
-                o3, o4 = cls._orientation(b1, b2, a1), cls._orientation(b1, b2, a2)
-                def on_segment(p: Dict[str, float], q: Dict[str, float], r: Dict[str, float]) -> bool:
-                    return (min(p["lng"], r["lng"]) - 1e-10 <= q["lng"] <= max(p["lng"], r["lng"]) + 1e-10 and
-                            min(p["lat"], r["lat"]) - 1e-10 <= q["lat"] <= max(p["lat"], r["lat"]) + 1e-10)
-                intersects = (o1 * o2 < 0 and o3 * o4 < 0) or (
-                    abs(o1) <= 1e-10 and on_segment(a1, b1, a2)) or (
-                    abs(o2) <= 1e-10 and on_segment(a1, b2, a2)) or (
-                    abs(o3) <= 1e-10 and on_segment(b1, a1, b2)) or (
-                    abs(o4) <= 1e-10 and on_segment(b1, a2, b2))
-                if intersects: return True
-        return False
+        from shapely.geometry import Polygon
+
+        polygon_a = Polygon([(point["lng"], point["lat"]) for point in a])
+        polygon_b = Polygon([(point["lng"], point["lat"]) for point in b])
+        if not polygon_a.is_valid or not polygon_b.is_valid:
+            raise ValueError("Cannot compare invalid service-area polygons.")
+        # Shared borders have zero intersection area and are valid; only a
+        # positive-area overlap blocks operational service-area activation.
+        return polygon_a.intersection(polygon_b).area > 1e-12
 
     async def geofence_preview(self, coordinates: List[Dict[str, float]], zone_id: Optional[str] = None) -> List[Dict[str, str]]:
         try:
             points = self._validate_coordinate_list(coordinates)
         except (KeyError, TypeError, ValueError) as exc:
-            raise HTTPException(422, str(exc) if "collinear" in str(exc) else "Boundary vertices must be valid geographic coordinates with 3 to 200 distinct points.") from exc
+            raise HTTPException(422, str(exc) if "collinear" in str(exc) or "self-intersecting" in str(exc) else "Boundary vertices must be valid geographic coordinates with 3 to 10000 distinct points.") from exc
         zones = (await self.db.execute(select(GeofenceZone).where(GeofenceZone.is_active.is_(True)))).scalars().all()
         overlaps: List[Dict[str, str]] = []
         for z in zones:
@@ -1366,6 +1364,19 @@ class AdminGovernanceService:
             if self.polygons_overlap(points, existing_points):
                 overlaps.append({"id": z.id, "name": z.name, "zone_type": z.zone_type})
         return overlaps
+
+    async def _active_service_area_overlaps(self, coordinates: List[Dict[str, float]], zone_id: Optional[str] = None) -> List[str]:
+        stmt = select(GeofenceZone).where(
+            GeofenceZone.zone_type == "SERVICE_AREA",
+            GeofenceZone.is_active.is_(True),
+        )
+        if zone_id:
+            stmt = stmt.where(GeofenceZone.id != zone_id)
+        zones = (await self.db.execute(stmt)).scalars().all()
+        return [
+            zone.name for zone in zones
+            if self.polygons_overlap(coordinates, self._require_valid_zone_coordinates(zone))
+        ]
 
     async def _require_registered_active_city(self, city_code: str) -> MultiCityOperatingConfig:
         city_entry = (await self.db.execute(
@@ -1400,6 +1411,8 @@ class AdminGovernanceService:
                 city_entry = await self._require_registered_active_city(clean_city)
                 if not resolved_state and city_entry.state_code:
                     resolved_state = city_entry.state_code.strip().upper()
+            if is_active:
+                raise HTTPException(409, "SERVICE_AREA activation must use the approved Draft -> Review -> Approval workflow.")
         if zone is not None and (not is_active or zone_type != "SERVICE_AREA"):
             await self._ensure_can_deactivate_service_area(zone)
         overlaps = await self.geofence_preview(points, zone_id)
@@ -1454,6 +1467,7 @@ class AdminGovernanceService:
                 coordinates_json=json.dumps(points),
                 surge_multiplier=values["surge_multiplier"],
                 is_active=is_active,
+                workflow_status=("DRAFT" if not is_active else "ACTIVE") if zone_type == "SERVICE_AREA" else ("ACTIVE" if is_active else "INACTIVE"),
                 max_trip_distance_km=max_trip_dist,
                 allow_cross_area_trips=allow_cross,
                 allow_inter_city_trips=allow_inter_city,
@@ -1484,9 +1498,92 @@ class AdminGovernanceService:
             await self.db.commit()
         return {
             "id": zone.id, "name": zone.name, "zone_type": zone.zone_type, "city_code": zone.city_code,
-            "state_code": zone.state_code, "is_active": zone.is_active, "overlap_warnings": overlaps,
+            "state_code": zone.state_code, "is_active": zone.is_active,
+            "workflow_status": (
+                getattr(zone, "workflow_status", "ACTIVE" if zone.is_active else "DRAFT")
+                if zone.zone_type == "SERVICE_AREA"
+                else ("ACTIVE" if zone.is_active else "INACTIVE")
+            ),
+            "overlap_warnings": overlaps,
             "max_trip_distance_km": zone.max_trip_distance_km, "outside_destination_policy": zone.outside_destination_policy,
         }
+
+    async def submit_geofence_review(self, admin_id: str, zone_id: str) -> Dict[str, Any]:
+        zone = await self._get_geofence_for_update(zone_id)
+        if not zone or zone.zone_type != "SERVICE_AREA":
+            raise HTTPException(404, "Draft service area not found.")
+        if zone.workflow_status != "DRAFT" or zone.is_active:
+            raise HTTPException(409, "Only an inactive DRAFT service area can be submitted for review.")
+        coordinates = self._require_valid_zone_coordinates(zone)
+        await self._require_registered_active_city((zone.city_code or "").strip().upper())
+        overlaps = await self._active_service_area_overlaps(coordinates, zone.id)
+        if overlaps:
+            raise HTTPException(409, "Service-area draft overlaps active SERVICE_AREA polygons: " + ", ".join(overlaps[:5]))
+        now = datetime.now(timezone.utc)
+        zone.workflow_status = "IN_REVIEW"
+        zone.submitted_by = admin_id
+        zone.submitted_at = now
+        zone.reviewed_by = None
+        zone.reviewed_at = None
+        zone.approval_reason = None
+        self.db.add(GeofenceZoneAudit(zone_id=zone.id, admin_user_id=admin_id, action="SUBMITTED",
+            previous_state_json=json.dumps({"workflow_status": "DRAFT", "is_active": False}),
+            new_state_json=json.dumps({"workflow_status": "IN_REVIEW", "is_active": False, "submitted_at": now.isoformat()})))
+        self.audit(admin_id, "SERVICE_AREA_SUBMITTED_FOR_REVIEW", "geofence_zones", zone.id, {"city_code": zone.city_code})
+        await self.db.commit()
+        return {"id": zone.id, "workflow_status": zone.workflow_status, "is_active": zone.is_active, "submitted_at": now.isoformat()}
+
+    async def approve_geofence_review(self, admin_id: str, zone_id: str, reason: str) -> Dict[str, Any]:
+        zone = await self._get_geofence_for_update(zone_id)
+        if not zone or zone.zone_type != "SERVICE_AREA":
+            raise HTTPException(404, "Service-area review not found.")
+        if zone.workflow_status != "IN_REVIEW" or zone.is_active:
+            raise HTTPException(409, "Only an inactive service area in IN_REVIEW can be approved.")
+        if not zone.submitted_by:
+            raise HTTPException(409, "Service-area submission metadata is missing; submit the draft again.")
+        if zone.submitted_by == admin_id:
+            raise HTTPException(403, "The submitting administrator cannot approve the same service-area boundary.")
+        if len((reason or "").strip()) < 10:
+            raise HTTPException(422, "Provide an approval reason of at least 10 characters.")
+        self._require_valid_zone_coordinates(zone)
+        await self._require_registered_active_city((zone.city_code or "").strip().upper())
+        zone.workflow_status = "APPROVED"
+        zone.reviewed_by = admin_id
+        zone.reviewed_at = datetime.now(timezone.utc)
+        zone.approval_reason = reason.strip()
+        self.db.add(GeofenceZoneAudit(zone_id=zone.id, admin_user_id=admin_id, action="APPROVED",
+            previous_state_json=json.dumps({"workflow_status": "IN_REVIEW", "is_active": False}),
+            new_state_json=json.dumps({"workflow_status": "APPROVED", "is_active": False, "reason": reason.strip()})))
+        self.audit(admin_id, "SERVICE_AREA_APPROVED", "geofence_zones", zone.id, {"city_code": zone.city_code, "submitted_by": zone.submitted_by, "reason": reason.strip()})
+        await self.db.commit()
+        return {"id": zone.id, "workflow_status": zone.workflow_status, "is_active": zone.is_active, "reviewed_at": zone.reviewed_at.isoformat()}
+
+    async def activate_approved_geofence(self, admin_id: str, zone_id: str) -> Dict[str, Any]:
+        bind = self.db.get_bind()
+        if bind.dialect.name == "postgresql":
+            # Serialize activations so concurrent admins cannot activate
+            # overlapping SERVICE_AREA polygons in separate transactions.
+            await self.db.execute(text("SELECT pg_advisory_xact_lock(20261209, 1)"))
+        zone = await self._get_geofence_for_update(zone_id)
+        if not zone or zone.zone_type != "SERVICE_AREA":
+            raise HTTPException(404, "Approved service area not found.")
+        if zone.workflow_status != "APPROVED" or zone.is_active:
+            raise HTTPException(409, "Only an inactive APPROVED service area can be activated.")
+        if not zone.submitted_by or not zone.reviewed_by or zone.submitted_by == zone.reviewed_by:
+            raise HTTPException(409, "A valid independent review record is required before activation.")
+        coordinates = self._require_valid_zone_coordinates(zone)
+        await self._require_registered_active_city((zone.city_code or "").strip().upper())
+        overlaps = await self._active_service_area_overlaps(coordinates, zone.id)
+        if overlaps:
+            raise HTTPException(409, "Service-area polygon overlaps active SERVICE_AREA polygons: " + ", ".join(overlaps[:5]))
+        zone.is_active = True
+        zone.workflow_status = "ACTIVE"
+        self.db.add(GeofenceZoneAudit(zone_id=zone.id, admin_user_id=admin_id, action="ACTIVATED",
+            previous_state_json=json.dumps({"workflow_status": "APPROVED", "is_active": False}),
+            new_state_json=json.dumps({"workflow_status": "ACTIVE", "is_active": True})))
+        self.audit(admin_id, "SERVICE_AREA_ACTIVATED", "geofence_zones", zone.id, {"city_code": zone.city_code, "approved_by": zone.reviewed_by})
+        await self.db.commit()
+        return {"id": zone.id, "workflow_status": zone.workflow_status, "is_active": zone.is_active}
 
     async def delete_geofence(self, admin_id: str, zone_id: str) -> Dict[str, Any]:
         zone = await self._get_geofence_for_update(zone_id)
@@ -1505,6 +1602,8 @@ class AdminGovernanceService:
             "is_active": zone.is_active,
         }
         zone.is_active = False
+        if zone.zone_type == "SERVICE_AREA":
+            zone.workflow_status = "DEACTIVATED"
         self.db.add(GeofenceZoneAudit(zone_id=zone.id, admin_user_id=admin_id, action="DEACTIVATED",
             previous_state_json=json.dumps(previous), new_state_json=json.dumps({**previous, "is_active": False})))
         self.audit(admin_id, "SERVICE_ZONE_DEACTIVATED", "geofence_zones", zone.id, {"name": zone.name, "zone_type": zone.zone_type, "city_code": zone.city_code})

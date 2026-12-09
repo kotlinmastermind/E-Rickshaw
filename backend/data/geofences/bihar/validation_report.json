@@ -1,0 +1,99 @@
+{
+  "retrieved_on": "2026-12-09",
+  "source": "https://gisserver.bihar.gov.in/arcgis/rest/services/AdministrativrBoundaries/District/MapServer/0",
+  "portal": "https://gis.bihar.gov.in/DEPTS/HomeDepartment.aspx",
+  "spatial_reference": "EPSG:4326",
+  "status": "BLOCKED_PENDING_TOPOLOGY_REVIEW",
+  "districts": {
+    "VAISHALI": {
+      "district_code": "220",
+      "vertices": 1812,
+      "source_area_km2": 1989.4,
+      "geometry_valid": true
+    },
+    "PATNA": {
+      "district_code": "230",
+      "vertices": 3595,
+      "source_area_km2": 3215.45,
+      "geometry_valid": true
+    },
+    "SAMASTIPUR": {
+      "district_code": "221",
+      "vertices": 3109,
+      "source_area_km2": 2682.4099,
+      "geometry_valid": true
+    },
+    "SARAN": {
+      "district_code": "219",
+      "vertices": 1895,
+      "source_area_km2": 2659.6001,
+      "geometry_valid": true
+    }
+  },
+  "positive_area_overlap_pairs": [
+    {
+      "districts": [
+        "SAMASTIPUR",
+        "VAISHALI"
+      ],
+      "approx_overlap_km2": 0.038921,
+      "centroid_lng_lat": [
+        85.5633487,
+        25.6677787
+      ]
+    },
+    {
+      "districts": [
+        "SAMASTIPUR",
+        "PATNA"
+      ],
+      "approx_overlap_km2": 0.008064,
+      "centroid_lng_lat": [
+        85.6318299,
+        25.4808093
+      ]
+    },
+    {
+      "districts": [
+        "SARAN",
+        "VAISHALI"
+      ],
+      "approx_overlap_km2": 1e-06,
+      "centroid_lng_lat": [
+        85.165506,
+        25.7774876
+      ]
+    },
+    {
+      "districts": [
+        "SARAN",
+        "PATNA"
+      ],
+      "approx_overlap_km2": 1.6e-05,
+      "centroid_lng_lat": [
+        85.0427739,
+        25.6880524
+      ]
+    },
+    {
+      "districts": [
+        "VAISHALI",
+        "PATNA"
+      ],
+      "approx_overlap_km2": 0.001103,
+      "centroid_lng_lat": [
+        85.3195281,
+        25.533848
+      ]
+    }
+  ],
+  "activation_decision": "Do not seed or activate these four service areas until the source overlap slivers are reviewed and an explicit, auditable district-boundary resolution is approved.",
+  "overlap_measurement": "Approximate area and centroid measured from the returned GeoJSON intersection geometries using Turf.js; overlaps are treated as review blockers, not automatically clipped.",
+  "proposed_operating_city_mapping": {
+    "VAISHALI": "HAJIPUR",
+    "PATNA": "PATNA",
+    "SAMASTIPUR": "SAMASTIPUR",
+    "SARAN": "CHAPRA"
+  },
+  "mapping_note": "Proposed city_code mapping for the requested district-wide fare/service areas. Each code must exist as an active MultiCityOperatingConfig before the draft can be submitted; no city records are seeded by this data asset."
+}

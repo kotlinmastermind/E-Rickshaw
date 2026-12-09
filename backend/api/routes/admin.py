@@ -1447,6 +1447,10 @@ class GeofencePayload(BaseModel):
     max_outside_drop_distance_km: Optional[float] = Field(default=None, gt=0.0, le=1000.0)
 
 
+class ApproveGeofenceReviewPayload(BaseModel):
+    reason: str = Field(..., min_length=10, max_length=1000)
+
+
 class ServiceAreaCorridorPayload(BaseModel):
     name: str = Field(..., min_length=2, max_length=128)
     corridor_type: str = Field(default="CROSS_AREA")
@@ -1807,6 +1811,9 @@ async def create_geofence(
     admin: User = Depends(get_current_admin),
     db: AsyncSession = Depends(get_db)
 ):
+    is_service_area = payload.zone_type.strip().upper() == "SERVICE_AREA"
+    if is_service_area and "is_active" in payload.model_fields_set and payload.is_active:
+        raise HTTPException(409, "SERVICE_AREA polygons must be created as DRAFT and activated through review and approval.")
     result = await AdminGovernanceService(db).save_geofence(admin.id, None, {
         "name": payload.name,
         "zone_type": payload.zone_type,
@@ -1814,7 +1821,7 @@ async def create_geofence(
         "state_code": payload.state_code,
         "coordinates": payload.coordinates,
         "surge_multiplier": payload.surge_multiplier,
-        "is_active": payload.is_active,
+        "is_active": False if is_service_area else payload.is_active,
         "max_trip_distance_km": payload.max_trip_distance_km,
         "allow_cross_area_trips": payload.allow_cross_area_trips,
         "allow_inter_city_trips": payload.allow_inter_city_trips,
@@ -1822,7 +1829,7 @@ async def create_geofence(
         "outside_destination_policy": payload.outside_destination_policy,
         "max_outside_drop_distance_km": payload.max_outside_drop_distance_km,
     })
-    return {**result, "status": "CREATED", "zone_id": result["id"]}
+    return {**result, "status": "DRAFT" if is_service_area else "CREATED", "zone_id": result["id"]}
 
 @router.post("/geofences/preview")
 async def preview_geofence(
@@ -1843,6 +1850,13 @@ async def update_geofence(
     existing = await db.get(GeofenceZone, zone_id)
     if not existing:
         raise HTTPException(status_code=404, detail="Geofence zone not found.")
+    if existing.zone_type == "SERVICE_AREA":
+        if existing.workflow_status != "DRAFT" or existing.is_active:
+            raise HTTPException(409, "Only inactive DRAFT service areas can be edited.")
+        if "is_active" in payload.model_fields_set and payload.is_active:
+            raise HTTPException(409, "SERVICE_AREA activation must use the approved activation workflow.")
+        if payload.zone_type.strip().upper() != "SERVICE_AREA":
+            raise HTTPException(409, "A SERVICE_AREA cannot be converted through the draft editor.")
     result = await AdminGovernanceService(db).save_geofence(admin.id, zone_id, {
         "name": payload.name,
         "zone_type": payload.zone_type,
@@ -1850,7 +1864,7 @@ async def update_geofence(
         "state_code": payload.state_code,
         "coordinates": payload.coordinates,
         "surge_multiplier": payload.surge_multiplier,
-        "is_active": payload.is_active,
+        "is_active": False if existing.zone_type == "SERVICE_AREA" else payload.is_active,
         "max_trip_distance_km": payload.max_trip_distance_km,
         "allow_cross_area_trips": payload.allow_cross_area_trips,
         "allow_inter_city_trips": payload.allow_inter_city_trips,
@@ -1858,7 +1872,36 @@ async def update_geofence(
         "outside_destination_policy": payload.outside_destination_policy,
         "max_outside_drop_distance_km": payload.max_outside_drop_distance_km,
     })
-    return {**result, "status": "UPDATED" if result["is_active"] else "DEACTIVATED", "zone_id": result["id"]}
+    status = result.get("workflow_status") if existing.zone_type == "SERVICE_AREA" else ("UPDATED" if result["is_active"] else "DEACTIVATED")
+    return {**result, "status": status, "zone_id": result["id"]}
+
+
+@router.post("/geofences/{zone_id}/submit")
+async def submit_geofence_for_review(
+    zone_id: str,
+    admin: User = Depends(get_current_admin),
+    db: AsyncSession = Depends(get_db),
+):
+    return await AdminGovernanceService(db).submit_geofence_review(admin.id, zone_id)
+
+
+@router.post("/geofences/{zone_id}/approve")
+async def approve_geofence_review(
+    zone_id: str,
+    payload: ApproveGeofenceReviewPayload,
+    admin: User = Depends(get_current_admin),
+    db: AsyncSession = Depends(get_db),
+):
+    return await AdminGovernanceService(db).approve_geofence_review(admin.id, zone_id, payload.reason)
+
+
+@router.post("/geofences/{zone_id}/activate")
+async def activate_approved_geofence(
+    zone_id: str,
+    admin: User = Depends(get_current_admin),
+    db: AsyncSession = Depends(get_db),
+):
+    return await AdminGovernanceService(db).activate_approved_geofence(admin.id, zone_id)
 
 
 @router.delete("/geofences/{zone_id}")
