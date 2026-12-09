@@ -92,6 +92,9 @@ def upgrade() -> None:
                 {**values, "id": existing},
             )
         else:
+            # Legacy production schemas may still enforce NOT NULL on these
+            # compatibility columns. Match the approved Bihar defaults while
+            # keeping actual fare/tax calculation in FareRule.
             bind.execute(
                 sa.text("""
                     INSERT INTO multi_city_operating_configs
@@ -100,7 +103,7 @@ def upgrade() -> None:
                          min_fare_cents, is_active)
                     VALUES
                         (:id, :city_code, :city_name, :district_code, :district_name,
-                         :state_code, :country, :timezone, NULL, NULL, TRUE)
+                         :state_code, :country, :timezone, 0.0, 3000, TRUE)
                 """),
                 {
                     **values,
