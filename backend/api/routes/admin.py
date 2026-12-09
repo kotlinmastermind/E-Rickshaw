@@ -783,8 +783,11 @@ async def create_operating_city(
         state_code=payload.state_code,
         country="IND",
         timezone=payload.timezone,
-        tax_rate_percentage=None,
-        min_fare_cents=None,
+        # Keep legacy NOT NULL schemas compatible without enabling booking.
+        # Runtime tariff tax/minimum values are governed by FareRule, not these
+        # compatibility columns on MultiCityOperatingConfig.
+        tax_rate_percentage=0.0,
+        min_fare_cents=3000,
         is_active=True,
     )
     db.add(city)
