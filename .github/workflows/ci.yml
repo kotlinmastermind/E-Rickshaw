@@ -57,6 +57,10 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r backend/requirements.txt
 
+      - name: Validate authoritative Bihar district boundary source
+        run: |
+          python scripts/validate_bihar_district_boundaries.py --check
+
       - name: Verify PostgreSQL 18 and Redis services
         env:
           DATABASE_URL: "postgresql+asyncpg://erickshaw_test:erickshaw_test_password@127.0.0.1:5432/erickshaw_test_db"
