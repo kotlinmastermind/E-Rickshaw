@@ -4291,12 +4291,12 @@
                         }
                     });
                 }
-                if (!STATE.biharDistrictClickHandlerAttached) {
+                if (STATE.biharDistrictClickMap !== STATE.map) {
                     STATE.map.on('click', 'soi-bihar-districts-fill', event => {
                         const district = event?.features?.[0]?.properties?.district || 'District';
                         showToast(district + ' · Survey of India display reference only.');
                     });
-                    STATE.biharDistrictClickHandlerAttached = true;
+                    STATE.biharDistrictClickMap = STATE.map;
                 }
             } catch (error) {
                 console.error('Bihar district reference overlay unavailable:', error);
