@@ -63,7 +63,7 @@
         "PATNA",
         "SARAN"
       ],
-      "overlap_area_km2": 0.000004704,
+      "overlap_area_km2": 4.704e-06,
       "overlap_area_m2": 4.703545,
       "centroid_lng_lat": [
         85.15230305,
@@ -99,7 +99,7 @@
         "SARAN",
         "VAISHALI"
       ],
-      "overlap_area_km2": 8.5e-8,
+      "overlap_area_km2": 8.5e-08,
       "overlap_area_m2": 0.085221,
       "centroid_lng_lat": [
         85.1858253,
