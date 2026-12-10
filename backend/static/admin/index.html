@@ -5942,9 +5942,14 @@
                     showToast(body.detail || 'Failed to activate fare rule', 'error');
                     return;
                 }
-                showToast(body.scheduled
+                const supersededCount = Array.isArray(body.superseded_schedule_ids)
+                    ? body.superseded_schedule_ids.length : 0;
+                const scheduleNotice = supersededCount
+                    ? ' Replaced ' + supersededCount + ' previously scheduled version(s).'
+                    : '';
+                showToast((body.scheduled
                     ? 'Fare rule scheduled from ' + String(body.effective_from || effectiveFrom).slice(0, 16).replace('T', ' ') + '.'
-                    : `Fare rule activated for ${body.city_code || (body.service_area_id ? 'service area' : 'tariff scope')}!`);
+                    : `Fare rule activated for ${body.city_code || (body.service_area_id ? 'service area' : 'tariff scope')}!`) + scheduleNotice);
                 await loadInitialData();
                 await loadFareWorkflowRules();
                 await loadOperatingCities();
