@@ -20,7 +20,7 @@ from shapely.geometry import LineString, MultiLineString, mapping, shape
 from shapely.ops import transform as transform_geometry
 from shapely.validation import explain_validity
 
-DISTRICTS = {"219": "Saran", "220": "Vaishali", "221": "Samastipur", "230": "Patna"}
+DISTRICTS = {"219": "SARAN", "220": "VAISHALI", "221": "SAMASTIPUR", "230": "PATNA"}
 ARCHIVE_SHA256 = "99503bdcc394bf19a123ab5d6d423a1d6411c8a7b6fc47496aa954eb4703c5d9"
 
 
@@ -63,6 +63,7 @@ def generate(archive_path: Path, output_path: Path, tolerance_m: float) -> dict:
         source_crs = CRS.from_wkt(shp_path.with_suffix(".prj").read_text(encoding="utf-8-sig"))
         transformer = Transformer.from_crs(source_crs, CRS.from_epsg(4326), always_xy=True)
         features, found = [], set()
+        invalid_sources = []
         reader = shapefile.Reader(str(shp_path), encoding="utf-8")
         for item in reader.iterShapeRecords():
             attrs = item.record.as_dict()
@@ -73,10 +74,17 @@ def generate(archive_path: Path, output_path: Path, tolerance_m: float) -> dict:
                 raise ValueError(f"Duplicate district or non-Bihar LGD identity: {code}")
             found.add(code)
             source_geom = shape(item.shape.__geo_interface__)
-            valid = source_geom.is_valid
-            reason = None if valid else explain_validity(source_geom)
-            if not valid and code != "221":
-                raise ValueError(f"Unexpected invalid source polygon {code}: {reason}")
+            valid = bool(source_geom.is_valid)
+            reason = None
+            if not valid:
+                reason = explain_validity(source_geom)
+                invalid_sources.append({
+                    "district": DISTRICTS[code].title(),
+                    "district_lgd": code,
+                    "source_validity_reason": reason,
+                })
+                if code != "221":
+                    raise ValueError(f"Unexpected invalid source polygon {code}: {reason}")
             display_geom = source_geom if valid else source_rings_as_lines(source_geom)
             display_geom = display_geom.simplify(tolerance_m, preserve_topology=True)
             if display_geom.is_empty or not display_geom.is_valid:
@@ -110,6 +118,7 @@ def generate(archive_path: Path, output_path: Path, tolerance_m: float) -> dict:
             "authority": "Survey of India",
             "source_archive_sha256": ARCHIVE_SHA256,
             "source_crs_name": source_crs.name,
+            "source_crs_authority": source_crs.to_authority(),
             "target_crs": "EPSG:4326",
             "coordinate_order": "longitude, latitude",
             "source_layer": "BIHAR_DISTRICT_BDY",
@@ -118,29 +127,39 @@ def generate(archive_path: Path, output_path: Path, tolerance_m: float) -> dict:
             "source_metadata_created": "2025-12-12",
             "cartographic_simplification_tolerance_m": tolerance_m,
             "operational_use_allowed": False,
-            "note": "Display reference only. Never use for serviceability, fare selection, dispatch, geofence activation, or legal jurisdiction. Invalid Samastipur polygon is outline-only linework; no repair was applied.",
+            "note": "Display reference only. Never use this dataset for serviceability, fare selection, dispatch, geofence activation or legal jurisdiction decisions. Invalid Samastipur source polygon is provided as outline-only linework; no geometry repair was applied.",
         },
         "features": features,
     }
     raw = (json.dumps(document, ensure_ascii=False, separators=(",", ":"), allow_nan=False) + "\n").encode()
     output_path.parent.mkdir(parents=True, exist_ok=True)
-    output_path.write_bytes(gzip.compress(raw, mtime=0))
+    compressed = gzip.compress(raw, mtime=0)
+    output_path.write_bytes(compressed)
+    runtime_asset_path = output_path.with_name(output_path.name + ".b64")
+    import base64
+    runtime_asset_path.write_text(base64.b64encode(compressed).decode("ascii"), encoding="ascii")
     return {
         "report_version": 1,
+        "status": "DISPLAY_ONLY_WITH_SAMASTIPUR_OUTLINE_WARNING",
+        "source_archive": archive_path.name,
         "source_archive_sha256": ARCHIVE_SHA256,
         "source_crs": source_crs.name,
         "target_crs": "EPSG:4326",
-        "feature_count": len(features),
         "district_codes": sorted(found),
-        "render_modes": {"polygons": 3, "outline_only": 1},
-        "invalid_source_geometry": next(
-            feature["properties"]["source_validity_reason"]
-            for feature in features if feature["properties"]["district_lgd"] == "221"
-        ),
-        "simplification_tolerance_m": tolerance_m,
+        "feature_count": len(features),
+        "invalid_source_geometries": invalid_sources,
+        "render_modes": {
+            "polygons": sum(1 for feature in features if feature["properties"]["render_mode"] == "POLYGON"),
+            "outline_only": sum(1 for feature in features if feature["properties"]["render_mode"] == "OUTLINE_ONLY"),
+        },
+        "cartographic_simplification_tolerance_m": tolerance_m,
         "operational_use_allowed": False,
+        "output_file": output_path.name,
+        "output_bytes": len(compressed),
         "output_sha256": file_sha256(output_path),
-        "output_bytes": output_path.stat().st_size,
+        "runtime_asset_file": runtime_asset_path.name,
+        "runtime_asset_bytes": runtime_asset_path.stat().st_size,
+        "runtime_asset_sha256": file_sha256(runtime_asset_path),
     }
 
 
