@@ -371,7 +371,8 @@ class FareRule(Base):
     city_code: Mapped[Optional[str]] = mapped_column(String(32), nullable=True, index=True)
     # Area tariffs override city and district defaults for one operational boundary.
     service_area_id: Mapped[Optional[str]] = mapped_column(
-        String(36), ForeignKey("geofence_zones.id", ondelete="RESTRICT"), nullable=True, index=True
+        String(36), ForeignKey("geofence_zones.id", name="fk_fare_rules_service_area_id_geofence_zones", ondelete="RESTRICT"),
+        nullable=True, index=True
     )
     # A district tariff is inherited by its cities unless a city-specific rule exists.
     district_code: Mapped[Optional[str]] = mapped_column(String(32), nullable=True, index=True)
