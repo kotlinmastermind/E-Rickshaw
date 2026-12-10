@@ -238,12 +238,16 @@ class DispatchAdvancedService:
         total_seconds = (now - started_tz).total_seconds()
         total_minutes = total_seconds / 60.0
 
-        fare_rule_stmt = select(FareRule).where(FareRule.category_id == ride.vehicle_category_id, FareRule.is_active == True)
-        fr_res = await session.execute(fare_rule_stmt)
-        fare_rule = fr_res.scalars().first()
-
-        grace_mins = fare_rule.grace_waiting_minutes if fare_rule else 3
-        rate_per_min = fare_rule.per_minute_waiting_cents if fare_rule else 7500  # Default ₹75/min
+        # Waiting charges must use the exact fare version accepted at booking time.
+        # Never pick an arbitrary currently active rule or fabricate a fallback rate.
+        fare_rule = await session.get(FareRule, ride.fare_rule_id)
+        if not fare_rule or fare_rule.category_id != ride.vehicle_category_id:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="The booked fare-rule snapshot is unavailable; waiting charges cannot be calculated safely.",
+            )
+        grace_mins = fare_rule.grace_waiting_minutes
+        rate_per_min = fare_rule.per_minute_waiting_cents
 
         billable_mins = max(0.0, total_minutes - grace_mins)
         waiting_charge = int(math.ceil(billable_mins) * rate_per_min)
