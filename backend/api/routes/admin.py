@@ -610,7 +610,7 @@ def _operating_city_payload(
         not_ready_reasons.append("City directory entry is inactive")
     if service_area_count <= 0:
         if invalid_service_area_count > 0:
-            not_ready_reasons.append("Active service-area polygon has invalid coordinates")
+            not_ready_reasons.append("Active service-area polygon has invalid coordinates or inconsistent approval lifecycle")
         else:
             not_ready_reasons.append("No active SERVICE_AREA polygon configured")
     if total_active_category_count <= 0:
@@ -673,6 +673,8 @@ async def _build_operating_city_metrics(db: AsyncSession, city_codes: List[str])
         for zone in service_zones:
             code = (zone.city_code or "").strip().upper()
             try:
+                if str(getattr(zone, "workflow_status", "") or "").strip().upper() != "ACTIVE":
+                    raise ValueError("Active service-area polygon has an inconsistent approval lifecycle")
                 AdminGovernanceService._parse_zone_coordinates(zone.coordinates_json)
                 valid_service_counts[code] = valid_service_counts.get(code, 0) + 1
             except (KeyError, TypeError, ValueError, json.JSONDecodeError):
