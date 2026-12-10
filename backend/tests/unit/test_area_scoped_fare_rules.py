@@ -23,31 +23,32 @@ def _id() -> str:
 
 def _rule(category_id: str, **scope) -> FareRule:
     now = datetime.now(timezone.utc)
-    return FareRule(
-        id=_id(),
-        category_id=category_id,
-        version=1,
-        base_fare_cents=1000,
-        per_km_cents=500,
-        per_minute_cents=50,
-        minimum_fare_cents=1000,
-        cancellation_fee_cents=0,
-        surge_multiplier=1.0,
-        grace_waiting_minutes=5,
-        per_minute_waiting_cents=0,
-        shared_discount_percentage=0.0,
-        fare_cap_cents=None,
-        tax_percentage=0.0,
-        amenities_fee_cents=0,
-        inter_area_surcharge_cents=0,
-        inter_city_surcharge_cents=0,
-        inter_state_surcharge_cents=0,
-        outside_area_surcharge_cents=0,
-        is_active=True,
-        workflow_status="ACTIVE",
-        effective_from=now - timedelta(days=1),
-        **scope,
-    )
+    values = {
+        "id": _id(),
+        "category_id": category_id,
+        "version": 1,
+        "base_fare_cents": 1000,
+        "per_km_cents": 500,
+        "per_minute_cents": 50,
+        "minimum_fare_cents": 1000,
+        "cancellation_fee_cents": 0,
+        "surge_multiplier": 1.0,
+        "grace_waiting_minutes": 5,
+        "per_minute_waiting_cents": 0,
+        "shared_discount_percentage": 0.0,
+        "fare_cap_cents": None,
+        "tax_percentage": 0.0,
+        "amenities_fee_cents": 0,
+        "inter_area_surcharge_cents": 0,
+        "inter_city_surcharge_cents": 0,
+        "inter_state_surcharge_cents": 0,
+        "outside_area_surcharge_cents": 0,
+        "is_active": True,
+        "workflow_status": "ACTIVE",
+        "effective_from": now - timedelta(days=1),
+    }
+    values.update(scope)
+    return FareRule(**values)
 
 
 async def _setup_scope(db_session):
