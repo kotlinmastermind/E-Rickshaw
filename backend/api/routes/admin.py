@@ -1436,7 +1436,7 @@ class SurgeRulePayload(BaseModel):
 class GeofencePayload(BaseModel):
     name: str
     zone_type: str = "RESTRICTED"  # RESTRICTED, SERVICE_AREA, HIGH_DEMAND
-    coordinates: List[dict]  # [{"lat": 19.0, "lng": 72.8}, ...]
+    coordinates: Any  # legacy [{lat,lng}] or GeoJSON Polygon / MultiPolygon
     city_code: Optional[str] = Field(None, min_length=2, max_length=32)
     state_code: Optional[str] = Field(None, min_length=2, max_length=8)
     surge_multiplier: float = 1.0
@@ -1487,7 +1487,7 @@ class ServiceAreaCorridorUpdatePayload(BaseModel):
     is_active: Optional[bool] = None
 
 class GeofencePreviewPayload(BaseModel):
-    coordinates: List[dict]
+    coordinates: Any  # legacy [{lat,lng}] or GeoJSON Polygon / MultiPolygon
     zone_id: Optional[str] = None
 
 class DriverServiceAreaRequestApprovalPayload(BaseModel):
