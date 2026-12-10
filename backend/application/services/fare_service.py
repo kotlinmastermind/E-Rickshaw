@@ -8,6 +8,9 @@ from fastapi import HTTPException, status
 from backend.domain.models import FareRule, FareEstimate, VehicleCategory, SurgeRule, GeofenceZone, MultiCityOperatingConfig
 from backend.integrations.maps.provider import get_maps_provider
 
+from backend.application.services.geofence_geometry import parse_stored_geometry
+
+
 
 def _round_cents(val: Decimal) -> int:
     return int(val.quantize(Decimal("1"), rounding=ROUND_HALF_UP))
@@ -164,12 +167,11 @@ class FareService:
                 if not zone or not zone.is_active:
                     continue
                 try:
-                    coordinates = json.loads(zone.coordinates_json)
-                    polygon = [(float(p['lat']), float(p['lng'])) for p in coordinates]
+                    geometry = parse_stored_geometry(zone.coordinates_json)
                 except (ValueError, TypeError, KeyError, json.JSONDecodeError):
                     continue
                 from backend.application.services.admin_advanced_service import AdminAdvancedService
-                if not AdminAdvancedService.is_point_in_polygon(latitude, longitude, polygon):
+                if not AdminAdvancedService.is_point_in_polygon(latitude, longitude, geometry):
                     continue
             multiplier = max(multiplier, min(float(rule.multiplier), float(rule.max_multiplier)))
         return multiplier
