@@ -11,38 +11,38 @@
     "SAMASTIPUR": {
       "district_code": "221",
       "vertices": 3109,
-      "source_area_km2": 2683.671443,
-      "geometry_valid": true,
       "exterior_vertices": 3109,
       "interior_rings": 0,
-      "interior_vertices": 0
+      "interior_vertices": 0,
+      "source_area_km2": 2683.671443,
+      "geometry_valid": true
     },
     "SARAN": {
       "district_code": "219",
       "vertices": 1895,
-      "source_area_km2": 2658.596395,
-      "geometry_valid": true,
       "exterior_vertices": 1895,
       "interior_rings": 0,
-      "interior_vertices": 0
+      "interior_vertices": 0,
+      "source_area_km2": 2658.596395,
+      "geometry_valid": true
     },
     "VAISHALI": {
       "district_code": "220",
       "vertices": 1812,
-      "source_area_km2": 1989.66575,
-      "geometry_valid": true,
       "exterior_vertices": 1812,
       "interior_rings": 0,
-      "interior_vertices": 0
+      "interior_vertices": 0,
+      "source_area_km2": 1989.66575,
+      "geometry_valid": true
     },
     "PATNA": {
       "district_code": "230",
       "vertices": 3595,
-      "source_area_km2": 3215.390882,
-      "geometry_valid": true,
       "exterior_vertices": 3595,
       "interior_rings": 0,
-      "interior_vertices": 0
+      "interior_vertices": 0,
+      "source_area_km2": 3215.390882,
+      "geometry_valid": true
     }
   },
   "positive_area_overlap_pairs": [
