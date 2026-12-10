@@ -881,11 +881,17 @@ class AdminGovernanceService:
                 pending.append(old)
             elif (start is None or start <= now) and (end is None or end > now):
                 current_window.append(old)
-        if pending:
-            raise HTTPException(
-                409,
-                "A future activation is already scheduled for this category and tariff scope. Resolve that schedule before creating another.",
-            )
+        superseded_schedule_ids: List[str] = []
+        for queued in pending:
+            # Activating another separately approved draft explicitly replaces
+            # the existing pending schedule for this exact tariff scope.
+            queued.is_active = False
+            queued.workflow_status = "APPROVED"
+            superseded_schedule_ids.append(queued.id)
+            self.audit(admin_id, "FARE_RULE_SCHEDULE_SUPERSEDED", "fare_rules", queued.id, {
+                "superseded_by_rule_id": rule.id,
+                "reason": "Replaced by a separately approved fare activation",
+            })
 
         for old in current_window:
             old.effective_until = effective_from
@@ -917,6 +923,7 @@ class AdminGovernanceService:
             "is_active": True,
             "effective_from": effective_from.isoformat(),
             "scheduled": effective_from > now,
+            "superseded_schedule_ids": superseded_schedule_ids,
         }
 
     async def update_runtime_fare_rule(self, admin_id: str, category_identifier: str, values: Dict[str, Any]) -> Dict[str, Any]:
