@@ -195,4 +195,5 @@ def test_admin_map_requires_all_38_bihar_districts_and_keeps_live_camera_priorit
     assert "Array.from({ length: 38 }" in html
     assert "receivedCodes.size !== expectedCodes.size" in html
     assert "STATE.mapHasFitLiveEntities" in html
+    assert "/api/v1/location/bihar/district-boundaries?v=2" in html
     assert "Samastipur must be a valid display-only polygon" in html
