@@ -3274,15 +3274,23 @@ async def approve_driver_service_area_request(
             MultiCityOperatingConfig.is_active.is_(True),
         ).limit(1)
     )).scalar_one_or_none()
-    tariff_scope = FareRule.city_code == zone.city_code
-    if district_code:
-        tariff_scope = or_(
-            tariff_scope,
-            and_(
-                FareRule.city_code.is_(None),
-                func.upper(FareRule.district_code) == str(district_code).strip().upper(),
-            ),
-        )
+    tariff_scope = or_(
+        FareRule.service_area_id == zone.id,
+        and_(
+            FareRule.service_area_id.is_(None),
+            FareRule.city_code == zone.city_code,
+        ),
+        and_(
+            FareRule.service_area_id.is_(None),
+            FareRule.city_code.is_(None),
+            func.upper(FareRule.district_code) == str(district_code).strip().upper(),
+        ) if district_code else False,
+        and_(
+            FareRule.service_area_id.is_(None),
+            FareRule.city_code.is_(None),
+            FareRule.district_code.is_(None),
+        ),
+    )
     active_tariff_id = (await db.execute(
         select(FareRule.id)
         .join(VehicleCategory, VehicleCategory.id == FareRule.category_id)
@@ -3306,8 +3314,8 @@ async def approve_driver_service_area_request(
             status_code=409,
             detail=(
                 "No active fare tariff matches this driver's assigned vehicle category "
-                f"for city '{zone.city_code}' or district '{district_code or 'unmapped'}'. "
-                "Configure a city override or district default before enabling service."
+                f"for service area '{zone.name}', city '{zone.city_code}', or district '{district_code or 'unmapped'}'. "
+                "Configure an area override, city override, district default, or explicit universal tariff before enabling service."
             ),
         )
 
