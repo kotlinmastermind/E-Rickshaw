@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build a read-only, display-only GeoJSON reference for 79 Bihar subdistricts.
+"""Build a read-only, display-only GeoJSON reference for all 534 Bihar subdistricts.
 
 Input shapefiles are extracted from the pinned Survey of India ABDB archive.
 No geometry repair, clipping, snapping, or simplification is performed.
@@ -22,11 +22,51 @@ from shapely.ops import unary_union
 
 SOURCE_ARCHIVE_SHA256 = "1712d555e8dfcc6fc976deaecf3754a41b46171d14a2fba1368e197110ee9bf3"
 SOURCE_ARCHIVE_NAME = "State_District_Subdistrict_PAN INDIA.rar"
+# Exact Bihar district LGD identities and contiguous SUBDIS_LGD ranges in
+# the checksum-pinned Survey of India ABDB source.
+_TARGET_DISTRICT_RANGES = {
+    "203": ("Pashchim Champaran", 1013, 1030),
+    "204": ("Purba Champaran", 1031, 1057),
+    "205": ("Sheohar", 1058, 1062),
+    "206": ("Sitamarhi", 1063, 1079),
+    "207": ("Madhubani", 1080, 1100),
+    "208": ("Supaul", 1101, 1111),
+    "209": ("Araria", 1112, 1120),
+    "210": ("Kishanganj", 1121, 1127),
+    "211": ("Purnia", 1128, 1141),
+    "212": ("Katihar", 1142, 1157),
+    "213": ("Madhepura", 1158, 1170),
+    "214": ("Saharsa", 1171, 1180),
+    "215": ("Darbhanga", 1181, 1198),
+    "216": ("Muzaffarpur", 1199, 1214),
+    "217": ("Gopalganj", 1215, 1228),
+    "218": ("Siwan", 1229, 1247),
+    "219": ("Saran", 1248, 1267),
+    "220": ("Vaishali", 1268, 1283),
+    "221": ("Samastipur", 1284, 1303),
+    "222": ("Begusarai", 1304, 1321),
+    "223": ("Khagaria", 1322, 1328),
+    "224": ("Bhagalpur", 1329, 1344),
+    "225": ("Banka", 1345, 1355),
+    "226": ("Munger", 1356, 1364),
+    "227": ("Lakhisarai", 1365, 1371),
+    "228": ("Sheikhpura", 1372, 1377),
+    "229": ("Nalanda", 1378, 1397),
+    "230": ("Patna", 1398, 1420),
+    "231": ("Bhojpur", 1421, 1434),
+    "232": ("Buxar", 1435, 1445),
+    "233": ("Kaimur (Bhabua)", 1446, 1456),
+    "234": ("Rohtas", 1457, 1475),
+    "235": ("Aurangabad", 1476, 1486),
+    "236": ("Gaya", 1487, 1510),
+    "237": ("Nawada", 1511, 1524),
+    "238": ("Jamui", 1525, 1534),
+    "239": ("Jehanabad", 1535, 1541),
+    "240": ("Arwal", 1542, 1546),
+}
 TARGET_DISTRICTS = {
-    "219": {"name": "Saran", "codes": {f"{n:05d}" for n in range(1248, 1268)}},
-    "220": {"name": "Vaishali", "codes": {f"{n:05d}" for n in range(1268, 1284)}},
-    "221": {"name": "Samastipur", "codes": {f"{n:05d}" for n in range(1284, 1304)}},
-    "230": {"name": "Patna", "codes": {f"{n:05d}" for n in range(1398, 1421)}},
+    code: {"name": name, "codes": {f"{n:05d}" for n in range(first, last + 1)}}
+    for code, (name, first, last) in _TARGET_DISTRICT_RANGES.items()
 }
 EXPECTED_CODES = set().union(*(item["codes"] for item in TARGET_DISTRICTS.values()))
 EXPECTED_COUNTS = {code: len(item["codes"]) for code, item in TARGET_DISTRICTS.items()}
@@ -65,11 +105,19 @@ def generate(input_dir: Path, archive_path: Path, output_path: Path, report_path
         raise ValueError("District and subdistrict source layers have different CRSs.")
 
     target_parent_rows: dict[str, list[Any]] = {code: [] for code in TARGET_DISTRICTS}
+    bihar_parent_codes: set[str] = set()
     for attrs, geometry in district_rows:
         if str(attrs.get("STATE_LGD", "")).strip() == "10":
             code = str(attrs.get("DIST_LGD", "")).strip()
-            if code in target_parent_rows:
-                target_parent_rows[code].append(geometry)
+            bihar_parent_codes.add(code)
+            if code not in target_parent_rows:
+                raise ValueError(f"Unexpected Bihar parent district LGD code: {code!r}")
+            target_parent_rows[code].append(geometry)
+    if bihar_parent_codes != set(TARGET_DISTRICTS):
+        raise ValueError(
+            f"Bihar parent district identity mismatch: missing={sorted(set(TARGET_DISTRICTS)-bihar_parent_codes)}, "
+            f"unexpected={sorted(bihar_parent_codes-set(TARGET_DISTRICTS))}"
+        )
     parents: dict[str, Any] = {}
     for code, geometries in target_parent_rows.items():
         if len(geometries) != 1:
@@ -86,9 +134,10 @@ def generate(input_dir: Path, archive_path: Path, output_path: Path, report_path
             continue
         district_code = str(attrs.get("DIST_LGD", "")).strip()
         if district_code not in TARGET_DISTRICTS:
-            continue
-        code = str(attrs.get("SUBDIS_LGD", "")).strip()
-        if not code or code in seen_codes:
+            raise ValueError(f"Unexpected Bihar subdistrict parent district LGD code: {district_code!r}")
+        raw_code = str(attrs.get("SUBDIS_LGD", "")).strip()
+        code = raw_code.zfill(5) if raw_code.isdigit() else raw_code
+        if len(code) != 5 or not code.isdigit() or code in seen_codes:
             raise ValueError(f"Missing or duplicate target subdistrict LGD code: {code!r}")
         seen_codes.add(code)
         district_name = str(attrs.get("DISTRICT", "")).strip()
@@ -138,6 +187,11 @@ def generate(input_dir: Path, archive_path: Path, output_path: Path, report_path
             for attrs, _, _ in rows
             if str(attrs.get("SUBDIS_TYP") or "").strip()
         })
+        if source_type_values:
+            raise ValueError(
+                f"Unexpected source SUBDIS_TYP values for {target['name']}: {source_type_values}. "
+                "Review source classification before publishing."
+            )
         for attrs, source_geometry, code in rows:
             target_geometry = transform_geometry(source_geometry, transformer.transform, interleaved=False)
             if target_geometry.is_empty or not target_geometry.is_valid:
@@ -186,7 +240,7 @@ def generate(input_dir: Path, archive_path: Path, output_path: Path, report_path
     features.sort(key=lambda f: (f["properties"]["district_lgd"], f["properties"]["subdistrict_lgd"]))
     document = {
         "type": "FeatureCollection",
-        "name": "Survey of India Bihar 79 subdistrict references - admin map display only",
+        "name": "Survey of India all-Bihar 534 subdistrict references - admin map display only",
         "bbox": overall_bounds,
         "source_metadata": {
             "authority": "Survey of India",
@@ -204,7 +258,7 @@ def generate(input_dir: Path, archive_path: Path, output_path: Path, report_path
             "target_crs": "EPSG:4326",
             "coordinate_order": "longitude, latitude",
             "state_lgd": "10",
-            "district_count": 4,
+            "district_count": len(TARGET_DISTRICTS),
             "subdistrict_count": len(features),
             "subdistrict_counts_by_district_lgd": {
                 code: EXPECTED_COUNTS[code] for code in TARGET_DISTRICTS
@@ -217,7 +271,7 @@ def generate(input_dir: Path, archive_path: Path, output_path: Path, report_path
             "source_scale": "1:1,000,000",
             "operational_use_allowed": False,
             "subdistrict_type_note": (
-                "SUBDIS_TYP is blank for the 79 selected Bihar records. The layer does not "
+                "SUBDIS_TYP is blank for all 534 Bihar records. The layer does not "
                 "infer or relabel these units as Blocks, Taluks, or another administrative type."
             ),
             "provenance_limitations": (
@@ -241,7 +295,26 @@ def generate(input_dir: Path, archive_path: Path, output_path: Path, report_path
     compressed = gzip.compress(raw, mtime=0)
     output_path.write_bytes(compressed)
     runtime_asset = output_path.with_name(output_path.name + ".b64")
-    runtime_asset.write_text(base64.b64encode(compressed).decode("ascii"), encoding="ascii")
+    encoded_asset = base64.b64encode(compressed).decode("ascii")
+    runtime_asset_parts = []
+    part_size = 1_000_000
+    for index, offset in enumerate(range(0, len(encoded_asset), part_size), start=1):
+        part_path = output_path.with_name(f"{output_path.name}.b64.part-{index:02d}")
+        part_content = encoded_asset[offset:offset + part_size]
+        part_path.write_text(part_content, encoding="ascii")
+        runtime_asset_parts.append({
+            "file": part_path.name,
+            "bytes": part_path.stat().st_size,
+            "sha256": sha256(part_path),
+        })
+    runtime_asset.unlink(missing_ok=True)
+    for stale_part in output_path.parent.glob(output_path.name + ".b64.part-*"):
+        try:
+            part_number = int(stale_part.name.rsplit("-", 1)[1])
+        except (ValueError, IndexError):
+            continue
+        if part_number > len(runtime_asset_parts):
+            stale_part.unlink(missing_ok=True)
 
     report = {
         "report_version": 1,
@@ -252,6 +325,7 @@ def generate(input_dir: Path, archive_path: Path, output_path: Path, report_path
         "parent_source_layer": "District_Boundary",
         "source_crs": source_crs.name,
         "target_crs": "EPSG:4326",
+        "district_count": len(TARGET_DISTRICTS),
         "subdistrict_count": len(features),
         "subdistrict_codes": sorted(seen_codes),
         "districts": district_stats,
@@ -262,9 +336,10 @@ def generate(input_dir: Path, archive_path: Path, output_path: Path, report_path
         "geojson_gzip_file": output_path.name,
         "geojson_gzip_bytes": len(compressed),
         "geojson_gzip_sha256": sha256(output_path),
-        "runtime_asset_file": runtime_asset.name,
-        "runtime_asset_bytes": runtime_asset.stat().st_size,
-        "runtime_asset_sha256": sha256(runtime_asset),
+        "runtime_asset_encoding": "base64 concatenated in numeric part order",
+        "runtime_asset_files": runtime_asset_parts,
+        "runtime_asset_bytes": len(encoded_asset),
+        "runtime_asset_sha256": hashlib.sha256(encoded_asset.encode("ascii")).hexdigest(),
         "uncompressed_geojson_bytes": len(raw),
     }
     report_path.parent.mkdir(parents=True, exist_ok=True)
