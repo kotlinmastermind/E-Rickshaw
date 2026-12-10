@@ -220,7 +220,7 @@ async def test_area_fare_draft_rejects_non_service_area_and_conflicting_scope(db
 
 
 @pytest.mark.asyncio
-async def test_future_fare_activation_preserves_current_rule_and_blocks_second_pending_schedule(db_session):
+async def test_future_fare_activation_preserves_current_rule_and_supersedes_pending_schedule(db_session):
     admin, category, city, area = await _setup_scope(db_session)
     current = _rule(category.id, city_code=city.city_code, district_code=city.district_code)
     db_session.add(current)
