@@ -71,7 +71,12 @@ class ServiceAreaService:
                 .execution_options(populate_existing=True)
             )
         ).scalar_one_or_none()
-        if not zone or not zone.is_active or str(zone.zone_type or "").strip().upper() != "SERVICE_AREA":
+        if (
+            not zone
+            or not zone.is_active
+            or str(zone.zone_type or "").strip().upper() != "SERVICE_AREA"
+            or str(getattr(zone, "workflow_status", "") or "").strip().upper() != "ACTIVE"
+        ):
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
                 detail="Selected service area is no longer active for booking.",
@@ -172,6 +177,15 @@ class ServiceAreaService:
         )).scalars().all()
         active_zones = [z for z in all_service_zones if z.is_active]
         inactive_zones = [z for z in all_service_zones if not z.is_active]
+        for zone in active_zones:
+            if str(getattr(zone, "workflow_status", "") or "").strip().upper() != "ACTIVE":
+                raise HTTPException(
+                    status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                    detail=(
+                        f"Active service area '{zone.name}' has inconsistent approval state; "
+                        "booking and dispatch are blocked until its lifecycle is reconciled."
+                    ),
+                )
 
         restricted_zones = (await self.db.execute(
             select(GeofenceZone).where(
