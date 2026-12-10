@@ -51,6 +51,10 @@ def upgrade() -> None:
         if name in indexes:
             op.drop_index(name, table_name="fare_rules")
 
+    if "ix_fare_rules_service_area_id" not in {
+        index.get("name") for index in sa.inspect(bind).get_indexes("fare_rules")
+    }:
+        op.create_index("ix_fare_rules_service_area_id", "fare_rules", ["service_area_id"])
     op.create_index(
         NEW_INDEXES[0], "fare_rules", ["category_id", "city_code"],
         unique=False,
@@ -111,6 +115,9 @@ def downgrade() -> None:
         postgresql_where=sa.text("is_active = TRUE AND city_code IS NULL AND district_code IS NOT NULL"),
         sqlite_where=sa.text("is_active = 1 AND city_code IS NULL AND district_code IS NOT NULL"),
     )
+    indexes = {index.get("name") for index in sa.inspect(bind).get_indexes("fare_rules")}
+    if "ix_fare_rules_service_area_id" in indexes:
+        op.drop_index("ix_fare_rules_service_area_id", table_name="fare_rules")
     with op.batch_alter_table("fare_rules") as batch_op:
         batch_op.drop_constraint("fk_fare_rules_service_area_id_geofence_zones", type_="foreignkey")
         batch_op.drop_column("service_area_id")
