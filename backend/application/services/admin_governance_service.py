@@ -627,19 +627,22 @@ class AdminGovernanceService:
         result: List[Dict[str, Any]] = []
         for rule, category, area_name in rows:
             effective_status = rule.workflow_status
-            if rule.workflow_status == "ACTIVE" and rule.is_active:
-                effective_from = rule.effective_from
-                effective_until = rule.effective_until
-                if effective_from and effective_from.tzinfo is None:
-                    effective_from = effective_from.replace(tzinfo=timezone.utc)
-                if effective_until and effective_until.tzinfo is None:
-                    effective_until = effective_until.replace(tzinfo=timezone.utc)
-                if effective_from and effective_from > now:
-                    effective_status = "SCHEDULED"
-                elif effective_until and effective_until <= now:
-                    effective_status = "EXPIRED"
+            if rule.workflow_status == "ACTIVE":
+                if not rule.is_active:
+                    effective_status = "INACTIVE"
                 else:
-                    effective_status = "ACTIVE"
+                    effective_from = rule.effective_from
+                    effective_until = rule.effective_until
+                    if effective_from and effective_from.tzinfo is None:
+                        effective_from = effective_from.replace(tzinfo=timezone.utc)
+                    if effective_until and effective_until.tzinfo is None:
+                        effective_until = effective_until.replace(tzinfo=timezone.utc)
+                    if effective_from and effective_from > now:
+                        effective_status = "SCHEDULED"
+                    elif effective_until and effective_until <= now:
+                        effective_status = "EXPIRED"
+                    else:
+                        effective_status = "ACTIVE"
             result.append({
                 "id": rule.id,
                 "category_id": rule.category_id,
