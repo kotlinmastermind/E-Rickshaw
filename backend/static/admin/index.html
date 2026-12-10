@@ -4189,7 +4189,7 @@
             if (!STATE.map || !STATE.mapReady || typeof mapboxgl === 'undefined') return;
             const sourceId = 'soi-bihar-districts-source';
             try {
-                const response = await fetch('/api/v1/location/bihar/district-boundaries', {
+                const response = await fetch('/api/v1/location/bihar/district-boundaries?v=2', {
                     credentials: 'same-origin',
                     headers: { 'Accept': 'application/geo+json, application/json' }
                 });
