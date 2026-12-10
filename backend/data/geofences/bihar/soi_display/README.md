@@ -18,7 +18,7 @@ This directory contains a **display-only cartographic derivative** of the Survey
 
 The three valid source district geometries are transformed to EPSG:4326 and simplified by 500 metres in the source projected CRS for 1:1M-scale admin-map rendering. The source Samastipur polygon has a ring self-intersection. It is **not repaired**: its ring is converted to linework and exposed as `LineString` with `render_mode=OUTLINE_ONLY`. The map must not fill this geometry. The original Shapefile archive is not modified.
 
-The runtime asset is stored as base64-encoded deterministic gzip text so it can be served through the UTF-8 repository asset path; the API decodes it and returns normal GeoJSON. The output is not survey-grade or a replacement for detailed cadastral/administrative boundary data. The metadata package does not establish a formal release number or positional-accuracy specification.
+The reproducible converter writes a deterministic gzip GeoJSON file plus a base64-text `.b64` sidecar. The API reads the sidecar, decodes and decompresses it, and returns normal GeoJSON. The committed validation report records SHA-256 hashes for both representations. The output is not survey-grade or a replacement for detailed cadastral/administrative boundary data. The metadata package does not establish a formal release number or positional-accuracy specification.
 
 ## API and use restrictions
 
