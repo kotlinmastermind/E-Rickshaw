@@ -93,7 +93,9 @@ class FareService:
         category_id: str,
         city_code: Optional[str] = None,
         district_code: Optional[str] = None,
+        service_area_id: Optional[str] = None,
     ) -> FareRule:
+        """Resolve the most specific effective tariff: area > city > district > explicit universal."""
         category = await self.resolve_active_category(category_id)
         now = datetime.now(timezone.utc)
         base_filters = [
@@ -106,50 +108,60 @@ class FareService:
         ordering = (FareRule.effective_from.desc(), FareRule.version.desc())
         clean_city = (city_code or "").strip().upper() or None
         clean_district = (district_code or "").strip().upper() or None
+        clean_area = (service_area_id or "").strip() or None
 
-        # Resolve metadata from the operating-city directory when callers only
-        # know the service-area's city_code (e.g. normal and pooled fare requests).
         if clean_city and not clean_district:
             clean_district = await self.resolve_district_code(clean_city)
 
         rule = None
-        if clean_city:
+        if clean_area:
+            area_stmt = select(FareRule).where(
+                *base_filters,
+                FareRule.service_area_id == clean_area,
+                FareRule.city_code.is_(None),
+                FareRule.district_code.is_(None),
+            ).order_by(*ordering)
+            rule = (await self.db.execute(area_stmt)).scalars().first()
+
+        # Area rules are intentionally excluded from broader city/district fallback.
+        if rule is None and clean_city:
             city_stmt = select(FareRule).where(
                 *base_filters,
+                FareRule.service_area_id.is_(None),
                 FareRule.city_code == clean_city,
             ).order_by(*ordering)
             rule = (await self.db.execute(city_stmt)).scalars().first()
 
-        # City overrides take precedence; then use a district-scoped tariff for
-        # other towns and villages inside that district.
         if rule is None and clean_district:
             district_stmt = select(FareRule).where(
                 *base_filters,
+                FareRule.service_area_id.is_(None),
                 FareRule.city_code.is_(None),
                 FareRule.district_code == clean_district,
             ).order_by(*ordering)
             rule = (await self.db.execute(district_stmt)).scalars().first()
 
-        # A universal tariff is a deliberate final fallback only when explicitly
-        # configured with both city_code and district_code NULL.
         if rule is None:
             universal_stmt = select(FareRule).where(
                 *base_filters,
+                FareRule.service_area_id.is_(None),
                 FareRule.city_code.is_(None),
                 FareRule.district_code.is_(None),
             ).order_by(*ordering)
             rule = (await self.db.execute(universal_stmt)).scalars().first()
 
         if rule is None:
-            scope = f" in city '{clean_city}'" if clean_city else ""
+            scope = f" in service area '{clean_area}'" if clean_area else ""
+            if clean_city:
+                scope += f" / city '{clean_city}'"
             if clean_district:
                 scope += f" / district '{clean_district}'"
             raise FareRuleNotFoundError(
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail=(
                     f"No active fare rule configured for vehicle category "
-                    f"'{category.code}'{scope}. Configure an applicable city, district, "
-                    "or explicitly universal tariff in Admin."
+                    f"'{category.code}'{scope}. Configure an applicable service-area, city, "
+                    "district, or explicitly universal tariff in Admin."
                 ),
             )
         return rule
@@ -198,7 +210,10 @@ class FareService:
         resolved_district = await self.resolve_district_code(resolved_city)
         category = await self.resolve_active_category(category_id)
         rule = await self.get_active_rule_for_category(
-            category.id, city_code=resolved_city, district_code=resolved_district
+            category.id,
+            city_code=resolved_city,
+            district_code=resolved_district,
+            service_area_id=preliminary.origin_zone.id,
         )
         route = await self.maps_provider.get_route(pickup_lat, pickup_lng, dest_lat, dest_lng)
 
