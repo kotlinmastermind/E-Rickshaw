@@ -66,10 +66,12 @@ async def test_bihar_soi_display_endpoint_returns_epsg4326_reference_only():
 @pytest.mark.asyncio
 async def test_bihar_soi_display_endpoint_serves_the_committed_gzip_asset():
     assert _BIHAR_DISTRICT_DISPLAY_GEOJSON_GZ_B64.is_file()
-    compressed = base64.b64decode(
-        _BIHAR_DISTRICT_DISPLAY_GEOJSON_GZ_B64.read_text(encoding="ascii").strip(),
-        validate=True,
+    asset_text = _BIHAR_DISTRICT_DISPLAY_GEOJSON_GZ_B64.read_text(encoding="ascii")
+    assert len(asset_text) == 14852
+    assert hashlib.sha256(asset_text.encode("ascii")).hexdigest() == (
+        "1287c1e8a8b6ef422f96fc80911a6ea2ea0297ec53321dbd0c30036f8cc9955b"
     )
+    compressed = base64.b64decode(asset_text.strip(), validate=True)
     assert len(compressed) == 11139
     assert hashlib.sha256(compressed).hexdigest() == (
         "a8b09568177123169289012f7b65826b014ba06357f549d50f0bbf25ee39d2da"
