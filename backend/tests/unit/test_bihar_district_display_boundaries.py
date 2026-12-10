@@ -1,8 +1,8 @@
 """Tests for display-only Survey of India Bihar boundary references."""
 import base64
 import gzip
+import hashlib
 import json
-from pathlib import Path
 
 import pytest
 from shapely.geometry import shape
@@ -69,6 +69,10 @@ async def test_bihar_soi_display_endpoint_serves_the_committed_gzip_asset():
     compressed = base64.b64decode(
         _BIHAR_DISTRICT_DISPLAY_GEOJSON_GZ_B64.read_text(encoding="ascii").strip(),
         validate=True,
+    )
+    assert len(compressed) == 11139
+    assert hashlib.sha256(compressed).hexdigest() == (
+        "a8b09568177123169289012f7b65826b014ba06357f549d50f0bbf25ee39d2da"
     )
     expected_body = gzip.decompress(compressed)
     response = await get_bihar_district_display_boundaries()
