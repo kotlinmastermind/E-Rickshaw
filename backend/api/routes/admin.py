@@ -687,12 +687,29 @@ async def _build_operating_city_metrics(db: AsyncSession, city_codes: List[str])
             .where(func.upper(MultiCityOperatingConfig.city_code).in_(normalized_codes))
             .subquery()
         )
+        service_area_city_match = (
+            select(GeofenceZone.id)
+            .where(
+                GeofenceZone.id == FareRule.service_area_id,
+                GeofenceZone.zone_type == "SERVICE_AREA",
+                func.upper(GeofenceZone.city_code) == directory.c.city_code,
+            )
+            .exists()
+        )
         tariff_scope = or_(
-            func.upper(FareRule.city_code) == directory.c.city_code,
             and_(
+                FareRule.service_area_id.is_(None),
+                func.upper(FareRule.city_code) == directory.c.city_code,
+            ),
+            and_(
+                FareRule.service_area_id.is_(None),
                 FareRule.city_code.is_(None),
                 directory.c.district_code.is_not(None),
                 func.upper(FareRule.district_code) == directory.c.district_code,
+            ),
+            and_(
+                FareRule.service_area_id.is_not(None),
+                service_area_city_match,
             ),
         )
         fare_rows = (await db.execute(
