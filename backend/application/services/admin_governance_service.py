@@ -595,9 +595,15 @@ class AdminGovernanceService:
             if clean_district and registered_district and clean_district != registered_district:
                 raise HTTPException(422, "district_code does not match the selected city's registered district.")
             clean_district = registered_district or clean_district
-            scope_filter = and_(
-                FareRule.service_area_id.is_(None),
-                FareRule.city_code == clean_city,
+            scope_filter = or_(
+                and_(
+                    FareRule.service_area_id.is_(None),
+                    FareRule.city_code == clean_city,
+                ),
+                and_(
+                    FareRule.service_area_id.is_not(None),
+                    func.upper(GeofenceZone.city_code) == clean_city,
+                ),
             )
             if clean_district:
                 scope_filter = or_(
@@ -606,10 +612,6 @@ class AdminGovernanceService:
                         FareRule.service_area_id.is_(None),
                         FareRule.city_code.is_(None),
                         func.upper(FareRule.district_code) == clean_district,
-                    ),
-                    and_(
-                        FareRule.service_area_id.is_not(None),
-                        func.upper(GeofenceZone.city_code) == clean_city,
                     ),
                 )
             stmt = stmt.where(scope_filter)
