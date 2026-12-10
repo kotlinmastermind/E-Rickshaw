@@ -4353,10 +4353,22 @@
             return '#38BDF8';
         }
 
-        function _extractZoneRing(zone) {
+        function _extractZoneGeometry(zone) {
+            let geometry = zone && zone.geometry;
             let coords = zone && zone.coordinates;
+            if (typeof geometry === 'string') {
+                try { geometry = JSON.parse(geometry); } catch (_) { geometry = null; }
+            }
             if (typeof coords === 'string') {
                 try { coords = JSON.parse(coords); } catch (_) { coords = []; }
+            }
+            const candidate = geometry || (
+                coords && !Array.isArray(coords) && ['Polygon', 'MultiPolygon'].includes(coords.type)
+                    ? coords
+                    : null
+            );
+            if (candidate && ['Polygon', 'MultiPolygon'].includes(candidate.type) && Array.isArray(candidate.coordinates)) {
+                return candidate;
             }
             if (!Array.isArray(coords) || coords.length < 3) return null;
             const ring = coords
@@ -4365,10 +4377,23 @@
             if (ring.length < 3) return null;
             const first = ring[0];
             const last = ring[ring.length - 1];
-            if (first[0] !== last[0] || first[1] !== last[1]) {
-                ring.push([first[0], first[1]]);
+            if (first[0] !== last[0] || first[1] !== last[1]) ring.push([first[0], first[1]]);
+            return ring.length >= 4 ? { type: 'Polygon', coordinates: [ring] } : null;
+        }
+
+        function _extendBoundsFromCoordinates(bounds, value) {
+            if (!Array.isArray(value)) return;
+            if (value.length === 2 && Number.isFinite(Number(value[0])) && Number.isFinite(Number(value[1]))) {
+                bounds.extend([Number(value[0]), Number(value[1])]);
+                return;
             }
-            return ring.length >= 4 ? ring : null;
+            value.forEach(child => _extendBoundsFromCoordinates(bounds, child));
+        }
+
+        function _countGeometryVertices(value) {
+            if (!Array.isArray(value)) return 0;
+            if (value.length === 2 && Number.isFinite(Number(value[0])) && Number.isFinite(Number(value[1]))) return 1;
+            return value.reduce((total, child) => total + _countGeometryVertices(child), 0);
         }
 
         function renderGeofencePolygons() {
@@ -4378,8 +4403,8 @@
             const outlineLayerId = 'admin-geofences-outline';
             const features = [];
             (STATE.geofences || []).forEach(zone => {
-                const ring = _extractZoneRing(zone);
-                if (!ring) return;
+                const geometry = _extractZoneGeometry(zone);
+                if (!geometry) return;
                 features.push({
                     type: 'Feature',
                     properties: {
@@ -4391,7 +4416,7 @@
                         is_active: Boolean(zone.is_active),
                         color: _zonePolygonColor(zone),
                     },
-                    geometry: { type: 'Polygon', coordinates: [ring] },
+                    geometry,
                 });
             });
             const geojson = { type: 'FeatureCollection', features };
@@ -4432,10 +4457,10 @@
             if (!zone) return;
             switchTab('map');
             renderGeofencePolygons();
-            const ring = _extractZoneRing(zone);
-            if (ring && STATE.map && STATE.mapReady && typeof mapboxgl !== 'undefined') {
+            const geometry = _extractZoneGeometry(zone);
+            if (geometry && STATE.map && STATE.mapReady && typeof mapboxgl !== 'undefined') {
                 const bounds = new mapboxgl.LngLatBounds();
-                ring.forEach(pt => bounds.extend(pt));
+                _extendBoundsFromCoordinates(bounds, geometry.coordinates);
                 if (!bounds.isEmpty()) {
                     STATE.map.fitBounds(bounds, { padding: 90, maxZoom: 14, duration: 900 });
                 }
@@ -8405,10 +8430,33 @@
         }
 
         function _coordsMatchKnownPreset(coords) {
-            if (!Array.isArray(coords)) return false;
-            const serialize = (arr) => JSON.stringify(arr.map((p) => ({ lat: Number(p.lat), lng: Number(p.lng) })));
-            const candidate = serialize(coords);
-            return Object.values(KNOWN_GEOFENCE_PRESETS).some((preset) => serialize(preset) === candidate);
+            const serialize = (arr) => {
+                if (!Array.isArray(arr)) return '';
+                const normalized = arr.map((point) => {
+                    if (Array.isArray(point) && point.length >= 2) {
+                        return { lat: Number(point[1]), lng: Number(point[0]) };
+                    }
+                    return { lat: Number(point?.lat), lng: Number(point?.lng) };
+                });
+                if (normalized.length > 1 &&
+                    normalized[0].lat === normalized[normalized.length - 1].lat &&
+                    normalized[0].lng === normalized[normalized.length - 1].lng) {
+                    normalized.pop();
+                }
+                return JSON.stringify(normalized);
+            };
+            let candidates = [];
+            if (Array.isArray(coords)) {
+                candidates = [coords];
+            } else if (coords?.type === 'Polygon' && Array.isArray(coords.coordinates)) {
+                candidates = [coords.coordinates[0]];
+            } else if (coords?.type === 'MultiPolygon' && Array.isArray(coords.coordinates)) {
+                candidates = coords.coordinates.map((polygon) => polygon?.[0]);
+            } else {
+                return false;
+            }
+            const candidateKeys = new Set(candidates.map(serialize).filter(Boolean));
+            return Object.values(KNOWN_GEOFENCE_PRESETS).some((preset) => candidateKeys.has(serialize(preset)));
         }
 
         function onGeoTypeChange() {
@@ -8453,6 +8501,17 @@
                 coords = JSON.parse(coordsText);
             } catch (e) {
                 throw new Error('Invalid JSON coordinate format. Use [{"lat": ..., "lng": ...}, ...]');
+            }
+            if (coords && typeof coords === 'object' && !Array.isArray(coords)) {
+                if (!['Polygon', 'MultiPolygon'].includes(coords.type) || !Array.isArray(coords.coordinates)) {
+                    throw new Error('GeoJSON boundary must be a Polygon or MultiPolygon geometry.');
+                }
+                if (zoneType === 'SERVICE_AREA' && (GEO_SAMPLE_PRESET_ACTIVE || _coordsMatchKnownPreset(coords))) {
+                    throw new Error('Sample or preset coordinates cannot be used as an operational SERVICE_AREA boundary.');
+                }
+                // The backend performs authoritative ring, vertex-limit, and
+                // topology checks. Keep the complete GeoJSON geometry intact.
+                return coords;
             }
             if (!Array.isArray(coords) || coords.length < 3 || coords.length > 10000) {
                 throw new Error('A boundary requires 3 to 10000 valid coordinate vertices.');
@@ -8876,8 +8935,8 @@
                 tr.className = 'hover:bg-surface/50 transition-colors';
                 let coordsCount = 0;
                 try {
-                    const coords = typeof z.coordinates === 'string' ? JSON.parse(z.coordinates) : z.coordinates;
-                    coordsCount = Array.isArray(coords) ? coords.length : 0;
+                    const geometry = _extractZoneGeometry(z);
+                    coordsCount = geometry ? _countGeometryVertices(geometry.coordinates) : 0;
                 } catch (e) { }
 
                 const safeZoneName = escHtml(z.name || '');
