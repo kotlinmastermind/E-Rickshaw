@@ -7,6 +7,7 @@ polygons. Invalid Samastipur is exported as outline-only linework.
 from __future__ import annotations
 
 import argparse
+import base64
 import gzip
 import hashlib
 import json
@@ -79,7 +80,7 @@ def generate(archive_path: Path, output_path: Path, tolerance_m: float) -> dict:
             if not valid:
                 reason = explain_validity(source_geom)
                 invalid_sources.append({
-                    "district": DISTRICTS[code].title(),
+                    "district": DISTRICTS[code],
                     "district_lgd": code,
                     "source_validity_reason": reason,
                 })
@@ -97,7 +98,7 @@ def generate(archive_path: Path, output_path: Path, tolerance_m: float) -> dict:
                 "type": "Feature",
                 "id": int(code),
                 "properties": {
-                    "district": DISTRICTS[code],
+                    "district": DISTRICTS[code].title(),
                     "district_lgd": code,
                     "state_lgd": "10",
                     "geometry_status": "VALID" if valid else "INVALID_SELF_INTERSECTION_OUTLINE_ONLY",
@@ -136,7 +137,6 @@ def generate(archive_path: Path, output_path: Path, tolerance_m: float) -> dict:
     compressed = gzip.compress(raw, mtime=0)
     output_path.write_bytes(compressed)
     runtime_asset_path = output_path.with_name(output_path.name + ".b64")
-    import base64
     runtime_asset_path.write_text(base64.b64encode(compressed).decode("ascii"), encoding="ascii")
     return {
         "report_version": 1,
