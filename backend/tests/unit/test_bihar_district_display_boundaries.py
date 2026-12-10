@@ -1,4 +1,5 @@
 """Tests for display-only Survey of India Bihar boundary references."""
+import base64
 import gzip
 import json
 from pathlib import Path
@@ -65,7 +66,10 @@ async def test_bihar_soi_display_endpoint_returns_epsg4326_reference_only():
 @pytest.mark.asyncio
 async def test_bihar_soi_display_endpoint_serves_the_committed_gzip_asset():
     assert _BIHAR_DISTRICT_DISPLAY_GEOJSON_GZ.is_file()
-    compressed = _BIHAR_DISTRICT_DISPLAY_GEOJSON_GZ.read_bytes()
+    compressed = base64.b64decode(
+        _BIHAR_DISTRICT_DISPLAY_GEOJSON_GZ.read_text(encoding="ascii").strip(),
+        validate=True,
+    )
     expected_body = gzip.decompress(compressed)
     response = await get_bihar_district_display_boundaries()
     assert response.body == expected_body
