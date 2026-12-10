@@ -3865,9 +3865,10 @@
                     cooperativeGestures: true
                 });
                 STATE.map.addControl(new mapboxgl.NavigationControl({ showCompass: true }), 'bottom-right');
-                STATE.map.on('load', async () => {
+                STATE.map.on('load', () => {
                     STATE.mapReady = true;
-                    await renderBiharDistrictBoundaries();
+                    // Draw district reference asynchronously; never block the live fleet map.
+                    renderBiharDistrictBoundaries();
                     renderGeofencePolygons();
                     renderMapMarkers();
                     fitMapToLiveEntities();
