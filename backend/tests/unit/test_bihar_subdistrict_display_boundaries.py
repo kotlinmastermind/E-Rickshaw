@@ -141,7 +141,8 @@ def test_admin_map_validates_and_draws_all_bihar_subdistricts_only_at_local_zoom
     assert "renderBiharSubdistrictBoundaries();" in html
     assert "STATE.map.on('zoomend', loadSubdistrictReferenceAtLocalZoom)" in html
     assert "STATE.map.getZoom() < 7" in html
-    assert "/api/v1/location/bihar/subdistrict-boundaries?v=1" in html
+    assert "/api/v1/location/bihar/subdistrict-boundaries?v=2" in html
+    assert "cache: 'no-store'" in html
     assert "metadata?.district_count !== 38" in html
     assert "metadata?.subdistrict_count !== 534" in html
     assert "document.features.length !== 534" in html
