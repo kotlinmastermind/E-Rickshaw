@@ -2,7 +2,7 @@ import json
 from datetime import datetime, timezone, timedelta
 from typing import Dict, Any, List, Optional
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select, update, func, desc, or_
+from sqlalchemy import select, update, func, desc, or_, and_
 from fastapi import HTTPException, status
 from backend.domain.models import (
     User, CustomerProfile, DriverProfile, DriverDocument,
