@@ -132,3 +132,48 @@ async def test_admin_live_feed_does_not_count_stale_online_driver_or_fabricate_l
     assert unprofiled["profile_id"] is None
     assert unprofiled["rides"] == 0
     assert unprofiled["rating"] is None
+
+@pytest.mark.asyncio
+async def test_admin_live_feed_includes_active_bike_category_tariff(db_session):
+    bike = VehicleCategory(
+        code="BIKE",
+        name="Royal Enfield",
+        description="Single passenger motorcycle",
+        capacity=1,
+        is_active=True,
+        is_electric=False,
+    )
+    db_session.add(bike)
+    await db_session.flush()
+
+    now = datetime.now(timezone.utc)
+    bike_rule = FareRule(
+        category_id=bike.id,
+        city_code="HAJIPUR",
+        version=4,
+        base_fare_cents=200,
+        per_km_cents=1000,
+        per_minute_cents=100,
+        minimum_fare_cents=2000,
+        cancellation_fee_cents=500,
+        surge_multiplier=1.0,
+        is_active=True,
+        workflow_status="ACTIVE",
+        effective_from=now - timedelta(minutes=1),
+    )
+    db_session.add(bike_rule)
+    await db_session.commit()
+
+    feed = await get_live_mobility_feed(admin=None, db=db_session)
+    bike_tariff = next(
+        item for item in feed["tariffs"] if item["ruleId"] == bike_rule.id
+    )
+
+    assert bike_tariff["code"] == "BIKE"
+    assert bike_tariff["name"] == "Royal Enfield"
+    assert bike_tariff["cityCode"] == "HAJIPUR"
+    assert bike_tariff["baseFareRupees"] == 2.0
+    assert bike_tariff["perKmRupees"] == 10.0
+    assert bike_tariff["perMinuteRupees"] == 1.0
+    assert bike_tariff["minimumFareRupees"] == 20.0
+    assert bike_tariff["capacity"] == 1
