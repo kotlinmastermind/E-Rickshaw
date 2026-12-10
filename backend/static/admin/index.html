@@ -4406,8 +4406,9 @@
                 '240': { name: 'Arwal', first: 1542, last: 1546 }
             };
             try {
-                const response = await fetch('/api/v1/location/bihar/subdistrict-boundaries?v=1', {
+                const response = await fetch('/api/v1/location/bihar/subdistrict-boundaries?v=2', {
                     credentials: 'same-origin',
+                    cache: 'no-store',
                     headers: { 'Accept': 'application/geo+json, application/json' }
                 });
                 if (!response.ok) {
