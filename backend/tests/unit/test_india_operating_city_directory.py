@@ -482,7 +482,7 @@ def test_admin_spa_connects_india_operating_city_workflows():
         "active_vehicle_category_count",
         "/api/v1/admin/geofences/preview",
         "previewGeofenceBoundary",
-        "_coordsMatchKnownPreset",
+        "No sample polygons are preloaded.",
         "onGeoTypeChange",
         "submitCreateFareDraft",
         "approveFareDraft",
@@ -497,6 +497,10 @@ def test_admin_spa_connects_india_operating_city_workflows():
         "/api/v1/admin/fares",
     ):
         assert required_token in admin_html, f"Missing expected Admin SPA wiring: {required_token}"
+
+    assert "KNOWN_GEOFENCE_PRESETS" not in admin_html
+    assert "_coordsMatchKnownPreset" not in admin_html
+    assert "setGeofencePreset(" not in admin_html
 
 
 @pytest.mark.asyncio

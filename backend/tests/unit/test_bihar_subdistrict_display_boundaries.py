@@ -134,6 +134,42 @@ def test_bihar_subdistrict_runtime_asset_checksum_and_feature_identity_are_pinne
     assert {f["properties"]["subdistrict_lgd"] for f in document["features"]} == EXPECTED_CODES
 
 
+
+
+def test_admin_spa_contains_no_seeded_demo_records_or_delhi_corridor_shortcuts():
+    html_path = Path(__file__).resolve().parents[2] / "static" / "admin" / "index.html"
+    html = html_path.read_text(encoding="utf-8")
+
+    forbidden_demo_values = (
+        "Delhi NCR Corridor",
+        "Anand Vihar",
+        "Preet Vihar",
+        "Connaught Place",
+        "Mayur Vihar",
+        "Noida Sec 62",
+        "Pilot Ramesh Kumar",
+        "TRP-9812",
+        "+91 98112 34567",
+        "DL-0420190082910",
+        "Monsoon Surge Bonus",
+        "42 Delivered",
+        "88 Delivered",
+        "IGI Airport Terminal 3 Hub",
+        "DLF Cyber City Tech Park",
+        "KNOWN_GEOFENCE_PRESETS",
+        "setGeofencePreset(",
+    )
+    for value in forbidden_demo_values:
+        assert value not in html, f"Hard-coded demo value remains in Admin SPA: {value}"
+
+    assert 'id="drawer-trip-card" class="glass-card p-3 rounded-xl space-y-2.5 hidden"' in html
+    assert 'id="stat-online-drivers" class="text-xl font-extrabold text-white font-mono">—</h3>' in html
+    assert 'id="stat-active-rides" class="text-xl font-extrabold text-white font-mono">—</h3>' in html
+    assert '<option value="ALL" selected>All Statuses</option>' in html
+    assert 'id="notif-title"' in html and 'value="⚡ Monsoon Surge Bonus' not in html
+    assert "No title entered yet" in html
+    assert "No message entered yet" in html
+
 def test_admin_map_validates_and_draws_all_bihar_subdistricts_only_at_local_zoom():
     html_path = Path(__file__).resolve().parents[2] / "static" / "admin" / "index.html"
     html = html_path.read_text(encoding="utf-8")
@@ -141,7 +177,8 @@ def test_admin_map_validates_and_draws_all_bihar_subdistricts_only_at_local_zoom
     assert "renderBiharSubdistrictBoundaries();" in html
     assert "STATE.map.on('zoomend', loadSubdistrictReferenceAtLocalZoom)" in html
     assert "STATE.map.getZoom() < 7" in html
-    assert "/api/v1/location/bihar/subdistrict-boundaries?v=1" in html
+    assert "/api/v1/location/bihar/subdistrict-boundaries?v=2" in html
+    assert "cache: 'no-store'" in html
     assert "metadata?.district_count !== 38" in html
     assert "metadata?.subdistrict_count !== 534" in html
     assert "document.features.length !== 534" in html
