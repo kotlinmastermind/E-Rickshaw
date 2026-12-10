@@ -138,7 +138,7 @@
                             CENTER</span>
                     </h1>
                 </div>
-                <p class="text-xs text-slate-400">Enterprise Mobility Operating Command • Delhi NCR Corridor</p>
+                <p class="text-xs text-slate-400">Enterprise Mobility Operating Command</p>
             </div>
         </div>
 
@@ -272,7 +272,7 @@
                         <div>
                             <p class="text-[11px] font-medium text-slate-400 uppercase tracking-wider">Online Drivers
                             </p>
-                            <h3 id="stat-online-drivers" class="text-xl font-extrabold text-white font-mono">0</h3>
+                            <h3 id="stat-online-drivers" class="text-xl font-extrabold text-white font-mono">—</h3>
                             <p class="text-[10px] text-emerald-glow font-medium">Approved drivers currently online</p>
                         </div>
                     </div>
@@ -285,7 +285,7 @@
                         </div>
                         <div>
                             <p class="text-[11px] font-medium text-slate-400 uppercase tracking-wider">Active Rides</p>
-                            <h3 id="stat-active-rides" class="text-xl font-extrabold text-white font-mono">0</h3>
+                            <h3 id="stat-active-rides" class="text-xl font-extrabold text-white font-mono">—</h3>
                             <p class="text-[10px] text-cyan-glow font-medium">Persisted active ride records</p>
                         </div>
                     </div>
@@ -299,7 +299,7 @@
                         <div>
                             <p class="text-[11px] font-medium text-slate-400 uppercase tracking-wider">Waiting Riders
                             </p>
-                            <h3 id="stat-waiting-riders" class="text-xl font-extrabold text-white font-mono">0</h3>
+                            <h3 id="stat-waiting-riders" class="text-xl font-extrabold text-white font-mono">—</h3>
                             <p class="text-[10px] text-amber-glow font-medium">Open ride requests</p>
                         </div>
                     </div>
@@ -314,7 +314,7 @@
                         <div>
                             <p class="text-[11px] font-medium text-slate-400 uppercase tracking-wider">Completed Ride Fares
                             </p>
-                            <h3 id="stat-revenue" class="text-xl font-extrabold text-white font-mono">₹0</h3>
+                            <h3 id="stat-revenue" class="text-xl font-extrabold text-white font-mono">—</h3>
                             <p class="text-[10px] text-emerald-glow font-medium">Finalized fares from completed rides</p>
                         </div>
                     </div>
@@ -342,7 +342,7 @@
                         </div>
                         <div>
                             <p class="text-[11px] font-medium text-slate-400 uppercase tracking-wider">Pending KYC</p>
-                            <h3 id="stat-pending-kyc" class="text-xl font-extrabold text-white font-mono">0</h3>
+                            <h3 id="stat-pending-kyc" class="text-xl font-extrabold text-white font-mono">—</h3>
                             <p class="text-[10px] text-amber-glow font-medium">Action Required</p>
                         </div>
                     </div>
@@ -426,29 +426,10 @@
                 </button>
                 <button onclick="filterMap('riders')" id="filter-riders"
                     class="map-filter-btn px-3 py-1 rounded-xl text-xs font-semibold bg-surface hover:bg-card text-amber-glow border border-amber-glow/30 font-mono">
-                    🟡 Waiting Riders (<span id="filter-riders-count">0</span>)
+                    🟡 Waiting Riders (<span id="filter-riders-count">—</span>)
                 </button>
 
                 <div class="h-4 w-px bg-border mx-1"></div>
-
-                <!-- Quick Corridor Jump Buttons -->
-                <span class="text-xs text-slate-400 px-1 font-medium">Corridors:</span>
-                <button onclick="flyToCorridor(28.6469, 77.3160, 15, 'Anand Vihar ISBT & Metro')"
-                    class="px-2.5 py-1 rounded-lg text-xs bg-surface hover:bg-card text-slate-300 hover:text-white border border-border">
-                    Anand Vihar
-                </button>
-                <button onclick="flyToCorridor(28.6304, 77.2177, 15, 'Connaught Place')"
-                    class="px-2.5 py-1 rounded-lg text-xs bg-surface hover:bg-card text-slate-300 hover:text-white border border-border">
-                    Connaught Place
-                </button>
-                <button onclick="flyToCorridor(28.6080, 77.2990, 15, 'Mayur Vihar Phase 1')"
-                    class="px-2.5 py-1 rounded-lg text-xs bg-surface hover:bg-card text-slate-300 hover:text-white border border-border">
-                    Mayur Vihar
-                </button>
-                <button onclick="flyToCorridor(28.6280, 77.3670, 15, 'Noida Sector 62')"
-                    class="px-2.5 py-1 rounded-lg text-xs bg-surface hover:bg-card text-slate-300 hover:text-white border border-border">
-                    Noida Sec 62
-                </button>
             </div>
 
             <!-- Slide-out Entity Inspector Drawer (Opens when marker clicked) -->
@@ -462,8 +443,8 @@
                             👨‍✈️
                         </div>
                         <div>
-                            <h3 id="drawer-title" class="text-sm font-bold text-white">Pilot Ramesh Kumar</h3>
-                            <p id="drawer-subtitle" class="text-xs text-slate-400 font-mono">DL-1ER-4921 • Mahindra Treo
+                            <h3 id="drawer-title" class="text-sm font-bold text-white">No entity selected</h3>
+                            <p id="drawer-subtitle" class="text-xs text-slate-400 font-mono">Select a persisted driver, rider, or ride from the live map
                             </p>
                         </div>
                     </div>
@@ -482,14 +463,13 @@
                                 Status</span>
                             <div class="flex items-center space-x-2 mt-0.5">
                                 <span id="drawer-status-dot"
-                                    class="w-2.5 h-2.5 rounded-full bg-emerald-glow animate-pulse"></span>
-                                <span id="drawer-status-text" class="text-xs font-bold text-emerald-glow">AVAILABLE FOR
-                                    DISPATCH</span>
+                                    class="w-2.5 h-2.5 rounded-full bg-slate-500"></span>
+                                <span id="drawer-status-text" class="text-xs font-bold text-slate-400">No live status</span>
                             </div>
                         </div>
                         <div id="drawer-battery-container" class="text-right">
                             <span class="text-[10px] text-slate-400 uppercase font-semibold">Battery SoC</span>
-                            <p id="drawer-battery" class="text-xs font-bold text-emerald-glow font-mono">82% (~44 km)
+                            <p id="drawer-battery" class="text-xs font-bold text-emerald-glow font-mono">—
                             </p>
                         </div>
                     </div>
@@ -498,46 +478,45 @@
                     <div class="grid grid-cols-3 gap-2">
                         <div class="glass-card p-2.5 rounded-xl text-center">
                             <p class="text-[10px] text-slate-400 font-medium">Speed</p>
-                            <p id="drawer-speed" class="text-sm font-bold text-cyan-glow font-mono">24 km/h</p>
+                            <p id="drawer-speed" class="text-sm font-bold text-cyan-glow font-mono">—</p>
                         </div>
                         <div class="glass-card p-2.5 rounded-xl text-center">
                             <p class="text-[10px] text-slate-400 font-medium">Rating</p>
-                            <p id="drawer-rating" class="text-sm font-bold text-amber-glow font-mono">4.95 ★</p>
+                            <p id="drawer-rating" class="text-sm font-bold text-amber-glow font-mono">—</p>
                         </div>
                         <div class="glass-card p-2.5 rounded-xl text-center">
                             <p class="text-[10px] text-slate-400 font-medium">Completed</p>
-                            <p id="drawer-trips" class="text-sm font-bold text-white font-mono">2,420</p>
+                            <p id="drawer-trips" class="text-sm font-bold text-white font-mono">—</p>
                         </div>
                     </div>
 
                     <!-- Current Route & Waypoints (If in trip) -->
-                    <div id="drawer-trip-card" class="glass-card p-3 rounded-xl space-y-2.5">
+                    <div id="drawer-trip-card" class="glass-card p-3 rounded-xl space-y-2.5 hidden">
                         <div class="flex items-center justify-between">
                             <span class="text-[10px] text-slate-400 uppercase font-bold tracking-wider">Active Trip
                                 Itinerary</span>
-                            <span id="drawer-trip-id" class="text-[10px] font-mono text-cyan-glow">#TRP-9812</span>
+                            <span id="drawer-trip-id" class="text-[10px] font-mono text-cyan-glow">—</span>
                         </div>
                         <div class="space-y-2 text-xs">
                             <div class="flex items-start gap-2">
                                 <span class="w-2 h-2 rounded-full bg-emerald-glow mt-1 flex-shrink-0"></span>
                                 <div>
                                     <p class="text-[10px] text-slate-400">Pickup</p>
-                                    <p id="drawer-pickup" class="text-slate-200 font-medium">Anand Vihar ISBT Gate 2</p>
+                                    <p id="drawer-pickup" class="text-slate-200 font-medium">—</p>
                                 </div>
                             </div>
                             <div class="flex items-start gap-2">
                                 <span class="w-2 h-2 rounded-full bg-cyan-glow mt-1 flex-shrink-0"></span>
                                 <div>
                                     <p class="text-[10px] text-slate-400">Destination</p>
-                                    <p id="drawer-drop" class="text-slate-200 font-medium">Preet Vihar Metro Gate 3</p>
+                                    <p id="drawer-drop" class="text-slate-200 font-medium">—</p>
                                 </div>
                             </div>
                         </div>
                         <div class="pt-2 border-t border-border/50 flex justify-between text-xs">
                             <span class="text-slate-400">Fare: <strong id="drawer-fare"
-                                    class="text-emerald-glow font-mono">₹74.25</strong></span>
-                            <span class="text-slate-400">Pass: <strong id="drawer-passenger" class="text-white">Ankit
-                                    Verma</strong></span>
+                                    class="text-emerald-glow font-mono">—</strong></span>
+                            <span class="text-slate-400">Pass: <strong id="drawer-passenger" class="text-white">—</strong></span>
                         </div>
                     </div>
 
@@ -555,15 +534,15 @@
                     <div class="glass-card p-3 rounded-xl space-y-2 text-xs">
                         <div class="flex justify-between">
                             <span class="text-slate-400">Phone (Masked):</span>
-                            <span id="drawer-phone" class="font-mono text-slate-200">+91 98112 34567</span>
+                            <span id="drawer-phone" class="font-mono text-slate-200">Not available</span>
                         </div>
                         <div class="flex justify-between">
                             <span class="text-slate-400">DL Number:</span>
-                            <span id="drawer-dl" class="font-mono text-slate-200">DL-0420190082910</span>
+                            <span id="drawer-dl" class="font-mono text-slate-200">Not available</span>
                         </div>
                         <div class="flex justify-between">
                             <span class="text-slate-400">Category:</span>
-                            <span id="drawer-category" class="font-semibold text-cyan-glow">Standard E-Rickshaw</span>
+                            <span id="drawer-category" class="font-semibold text-cyan-glow">Not available</span>
                         </div>
                     </div>
                 </div>
@@ -611,8 +590,8 @@
                     </div>
                     <select id="driver-status-select" onchange="filterDriverTable()"
                         class="bg-card border border-border rounded-xl px-3 py-2 text-xs text-white focus:outline-none focus:border-cyan-glow/50 font-mono">
-                        <option value="ALL">All Statuses</option>
-                        <option value="PENDING" selected>Pending Verification (2)</option>
+                        <option value="ALL" selected>All Statuses</option>
+                        <option value="PENDING">Pending Verification</option>
                         <option value="APPROVED">Approved & Active</option>
                         <option value="REJECTED">Rejected</option>
                         <option value="SUSPENDED">Suspended</option>
@@ -893,8 +872,7 @@
                         <label class="block text-xs font-semibold text-slate-300 mb-1.5">Notification Title
                             (Headline)</label>
                         <input type="text" id="notif-title" onkeyup="updateNotifPreview()"
-                            placeholder="e.g. ⚡ 1.8x Peak Surge Active at Anand Vihar ISBT"
-                            value="⚡ Monsoon Surge Bonus: +₹65 per trip"
+                            placeholder="Enter notification title"
                             class="w-full bg-card border border-border rounded-xl px-3.5 py-2.5 text-xs text-white focus:outline-none focus:border-cyan-glow/50">
                     </div>
 
@@ -903,7 +881,7 @@
                             Message</label>
                         <textarea id="notif-body" rows="3" onkeyup="updateNotifPreview()"
                             placeholder="Enter message payload..."
-                            class="w-full bg-card border border-border rounded-xl px-3.5 py-2.5 text-xs text-white focus:outline-none focus:border-cyan-glow/50">High commuter demand at Anand Vihar ISBT and Preet Vihar underpass. Extra incentive bonus unlocked for next 60 minutes.</textarea>
+                            class="w-full bg-card border border-border rounded-xl px-3.5 py-2.5 text-xs text-white focus:outline-none focus:border-cyan-glow/50"></textarea>
                     </div>
 
                     <div class="grid grid-cols-2 gap-3">
@@ -919,7 +897,7 @@
                         <div>
                             <label class="block text-xs font-semibold text-slate-300 mb-1.5">Action Deep-link
                                 Route</label>
-                            <input type="text" id="notif-action" value="/rides/heatmap"
+                            <input type="text" id="notif-action" placeholder="Optional action route"
                                 class="w-full bg-card border border-border rounded-xl px-3.5 py-2 text-xs text-white focus:outline-none font-mono">
                         </div>
                     </div>
@@ -930,56 +908,14 @@
                     </button>
                 </div>
 
-                <!-- Live Phone Notification Preview -->
-                <div
-                    class="lg:col-span-5 glass-card p-6 rounded-2xl border border-border flex flex-col justify-between">
-                    <div>
-                        <h3 class="text-sm font-bold text-white mb-1 flex items-center gap-2">
-                            <i data-lucide="smartphone" class="w-4 h-4 text-emerald-glow"></i> Commuter & Pilot Screen
-                            Preview
-                        </h3>
-                        <p class="text-xs text-slate-400 mb-6">Real-time simulation of Android notification tray alert
-                        </p>
-
-                        <!-- Simulated Mobile Notification Card -->
-                        <div class="bg-black/90 rounded-2xl p-4 border border-slate-700/60 shadow-2xl space-y-2">
-                            <div class="flex items-center justify-between text-[11px] text-slate-400">
-                                <div class="flex items-center space-x-1.5">
-                                    <span
-                                        class="w-4 h-4 rounded bg-emerald-glow flex items-center justify-center text-[9px] text-black font-bold">D</span>
-                                    <span class="font-bold text-slate-200">DriverGo • now</span>
-                                </div>
-                                <span class="font-mono text-[10px]">10:24 AM</span>
-                            </div>
-                            <h4 id="preview-title" class="text-xs font-bold text-white">⚡ Monsoon Surge Bonus: +₹65 per
-                                trip</h4>
-                            <p id="preview-body" class="text-xs text-slate-300 leading-relaxed">High commuter demand at
-                                Anand Vihar ISBT and Preet Vihar underpass. Extra incentive bonus unlocked for next 60
-                                minutes.</p>
-                            <div class="pt-2 flex gap-2">
-                                <span
-                                    class="text-[10px] px-2.5 py-1 rounded-lg bg-surface text-cyan-glow font-bold border border-cyan-glow/30">VIEW
-                                    HEATMAP</span>
-                                <span
-                                    class="text-[10px] px-2.5 py-1 rounded-lg bg-surface text-slate-400 font-medium">DISMISS</span>
-                            </div>
-                        </div>
-                    </div>
-
-                    <!-- Broadcast History summary -->
-                    <div class="pt-6 border-t border-border mt-6">
-                        <span class="text-[11px] uppercase font-bold tracking-wider text-slate-400">Recent FCM
-                            Broadcasts</span>
-                        <div class="mt-2 space-y-2 text-xs">
-                            <div class="flex justify-between items-center text-slate-300">
-                                <span>Monsoon Fleet Ops Advisory</span>
-                                <span class="text-emerald-glow font-mono text-[11px]">42 Delivered</span>
-                            </div>
-                            <div class="flex justify-between items-center text-slate-300">
-                                <span>Morning Metro Rush Quest</span>
-                                <span class="text-emerald-glow font-mono text-[11px]">88 Delivered</span>
-                            </div>
-                        </div>
+                <!-- Notification Preview: reflects only the administrator-entered payload. -->
+                <div class="lg:col-span-5 glass-card p-6 rounded-2xl border border-border">
+                    <h3 class="text-sm font-bold text-white mb-4 flex items-center gap-2">
+                        <i data-lucide="smartphone" class="w-4 h-4 text-emerald-glow"></i> Notification Preview
+                    </h3>
+                    <div class="bg-black/90 rounded-2xl p-4 border border-slate-700/60 shadow-2xl space-y-2">
+                        <h4 id="preview-title" class="text-xs font-bold text-white">No title entered yet</h4>
+                        <p id="preview-body" class="text-xs text-slate-300 leading-relaxed">No message entered yet</p>
                     </div>
                 </div>
             </div>
@@ -1825,21 +1761,9 @@
                         <div>
                             <div class="flex justify-between items-center mb-1 gap-2">
                                 <label class="text-[11px] text-slate-400">Administrator-Supplied Coordinate Polygon Vertices (Lat/Lng JSON)</label>
-                                <div id="geo-preset-controls" class="space-x-1 hidden">
-                                    <button type="button" onclick="setGeofencePreset('airport')"
-                                        class="px-2 py-0.5 rounded bg-surface border border-border text-[10px] text-cyan-glow hover:bg-card">IGI
-                                        T3</button>
-                                    <button type="button" onclick="setGeofencePreset('cybercity')"
-                                        class="px-2 py-0.5 rounded bg-surface border border-border text-[10px] text-cyan-glow hover:bg-card">Cyber
-                                        City</button>
-                                    <button type="button" onclick="setGeofencePreset('cp')"
-                                        class="px-2 py-0.5 rounded bg-surface border border-border text-[10px] text-cyan-glow hover:bg-card">CP
-                                        Delhi</button>
-                                </div>
+
                             </div>
-                            <p id="geo-preset-disabled-notice" class="text-[10px] text-amber-300/90 mb-1.5">
-                                Operational SERVICE_AREA boundaries require administrator-supplied polygon coordinates; sample presets cannot be used.
-                            </p>
+                            <p class="text-[10px] text-amber-300/90 mb-1.5">No sample polygons are preloaded. Enter administrator-verified coordinates; backend topology validation remains mandatory.</p>
                             <textarea id="geo-coords" rows="3" oninput="onGeoCoordsInput()"
                                 placeholder='Enter JSON array of >= 3 distinct vertices, e.g. [{"lat": ..., "lng": ...}, ...]'
                                 class="w-full bg-card border border-border rounded-xl px-3 py-2 text-xs text-slate-200 font-mono focus:outline-none focus:border-cyan-glow/50"></textarea>
@@ -5037,11 +4961,6 @@
             renderMapMarkers();
         }
 
-        // Fly to Specific Corridor
-        function flyToCorridor(lat, lng, zoom, name) {
-            STATE.map?.flyTo({ center: [Number(lng), Number(lat)], zoom, duration: 1200 });
-            showToast(`Navigated to ${name}`);
-        }
 
         function setAdminConnectionStatus(state) {
             const pill = document.getElementById('connection-status-pill');
@@ -5175,8 +5094,21 @@
                 STATE.customers = [];
                 STATE.categories = [];
                 STATE.vehicleCategories = [];
-                const elFilterRidersReset = document.getElementById('filter-riders-count');
-                if (elFilterRidersReset) elFilterRidersReset.innerText = '0';
+                const unavailableMetricIds = [
+                    'stat-online-drivers',
+                    'stat-active-rides',
+                    'stat-waiting-riders',
+                    'stat-revenue',
+                    'stat-surge',
+                    'stat-pending-kyc',
+                    'badge-pending-kyc',
+                    'badge-active-rides-tab',
+                    'filter-riders-count'
+                ];
+                unavailableMetricIds.forEach((id) => {
+                    const element = document.getElementById(id);
+                    if (element) element.innerText = '—';
+                });
                 setAdminConnectionStatus('unavailable');
             }
 
@@ -7017,8 +6949,8 @@
         function updateNotifPreview() {
             const title = document.getElementById('notif-title').value;
             const body = document.getElementById('notif-body').value;
-            document.getElementById('preview-title').innerText = title || 'Notification Title';
-            document.getElementById('preview-body').innerText = body || 'Notification body content...';
+            document.getElementById('preview-title').innerText = title.trim() || 'No title entered yet';
+            document.getElementById('preview-body').innerText = body.trim() || 'No message entered yet';
         }
 
         function openTargetedBroadcastModal() {
@@ -8281,28 +8213,6 @@
         let GEO_CITY_FILTER = '';
         let ACTIVE_EDIT_GEOFENCE_ID = null;
         let ACTIVE_EDIT_GEOFENCE_IS_ACTIVE = false;
-        let GEO_SAMPLE_PRESET_ACTIVE = false;
-
-        const KNOWN_GEOFENCE_PRESETS = {
-            airport: [
-                { lat: 28.5562, lng: 77.0850 },
-                { lat: 28.5650, lng: 77.1020 },
-                { lat: 28.5480, lng: 77.1080 },
-                { lat: 28.5420, lng: 77.0880 }
-            ],
-            cybercity: [
-                { lat: 28.4900, lng: 77.0800 },
-                { lat: 28.4980, lng: 77.0950 },
-                { lat: 28.4870, lng: 77.1000 },
-                { lat: 28.4800, lng: 77.0850 }
-            ],
-            cp: [
-                { lat: 28.6360, lng: 77.2150 },
-                { lat: 28.6360, lng: 77.2250 },
-                { lat: 28.6270, lng: 77.2250 },
-                { lat: 28.6270, lng: 77.2150 }
-            ]
-        };
 
         async function ensureOperatingCitiesLoaded(force = false) {
             if (!OPERATING_CITIES_LOADED || force) {
@@ -8621,58 +8531,12 @@
             }
         }
 
-        function _coordsMatchKnownPreset(coords) {
-            const serialize = (arr) => {
-                if (!Array.isArray(arr)) return '';
-                const normalized = arr.map((point) => {
-                    if (Array.isArray(point) && point.length >= 2) {
-                        return { lat: Number(point[1]), lng: Number(point[0]) };
-                    }
-                    return { lat: Number(point?.lat), lng: Number(point?.lng) };
-                });
-                if (normalized.length > 1 &&
-                    normalized[0].lat === normalized[normalized.length - 1].lat &&
-                    normalized[0].lng === normalized[normalized.length - 1].lng) {
-                    normalized.pop();
-                }
-                return JSON.stringify(normalized);
-            };
-            let candidates = [];
-            if (Array.isArray(coords)) {
-                candidates = [coords];
-            } else if (coords?.type === 'Polygon' && Array.isArray(coords.coordinates)) {
-                candidates = [coords.coordinates[0]];
-            } else if (coords?.type === 'MultiPolygon' && Array.isArray(coords.coordinates)) {
-                candidates = coords.coordinates.map((polygon) => polygon?.[0]);
-            } else {
-                return false;
-            }
-            const candidateKeys = new Set(candidates.map(serialize).filter(Boolean));
-            return Object.values(KNOWN_GEOFENCE_PRESETS).some((preset) => candidateKeys.has(serialize(preset)));
-        }
 
         function onGeoTypeChange() {
-            const zoneType = document.getElementById('geo-type')?.value || 'SERVICE_AREA';
-            const presetControls = document.getElementById('geo-preset-controls');
-            const presetNotice = document.getElementById('geo-preset-disabled-notice');
-            if (zoneType === 'SERVICE_AREA') {
-                presetControls?.classList.add('hidden');
-                presetNotice?.classList.remove('hidden');
-                if (GEO_SAMPLE_PRESET_ACTIVE) {
-                    document.getElementById('geo-coords').value = '';
-                    GEO_SAMPLE_PRESET_ACTIVE = false;
-                    hideGeofenceOverlapPreview();
-                    showToast('Cleared sample preset coordinates. Enter administrator-supplied polygon coordinates for SERVICE_AREA.');
-                }
-            } else {
-                presetControls?.classList.remove('hidden');
-                presetNotice?.classList.add('hidden');
-            }
             populateOperatingCitySelectors();
         }
 
         function onGeoCoordsInput() {
-            GEO_SAMPLE_PRESET_ACTIVE = false;
             hideGeofenceOverlapPreview();
         }
 
@@ -8697,9 +8561,6 @@
             if (coords && typeof coords === 'object' && !Array.isArray(coords)) {
                 if (!['Polygon', 'MultiPolygon'].includes(coords.type) || !Array.isArray(coords.coordinates)) {
                     throw new Error('GeoJSON boundary must be a Polygon or MultiPolygon geometry.');
-                }
-                if (zoneType === 'SERVICE_AREA' && (GEO_SAMPLE_PRESET_ACTIVE || _coordsMatchKnownPreset(coords))) {
-                    throw new Error('Sample or preset coordinates cannot be used as an operational SERVICE_AREA boundary.');
                 }
                 // The backend performs authoritative ring, vertex-limit, and
                 // topology checks. Keep the complete GeoJSON geometry intact.
@@ -8734,38 +8595,9 @@
             if (Math.abs(area2) <= 1e-12) {
                 throw new Error('Boundary polygon vertices cannot be collinear.');
             }
-            if (zoneType === 'SERVICE_AREA' && (GEO_SAMPLE_PRESET_ACTIVE || _coordsMatchKnownPreset(normalized))) {
-                throw new Error('Sample or preset coordinates cannot be used as an operational SERVICE_AREA boundary.');
-            }
             return normalized;
         }
 
-        function setGeofencePreset(type) {
-            const currentType = document.getElementById('geo-type')?.value || 'SERVICE_AREA';
-            if (currentType === 'SERVICE_AREA') {
-                showToast('Sample presets cannot be used for operational SERVICE_AREA boundaries.', 'error');
-                return;
-            }
-            if (type === 'airport') {
-                document.getElementById('geo-name').value = 'IGI Airport Terminal 3 Hub';
-                document.getElementById('geo-type').value = 'AIRPORT_ZONE';
-                document.getElementById('geo-surge').value = '1.3';
-                document.getElementById('geo-coords').value = JSON.stringify(KNOWN_GEOFENCE_PRESETS.airport, null, 2);
-            } else if (type === 'cybercity') {
-                document.getElementById('geo-name').value = 'DLF Cyber City Tech Park';
-                document.getElementById('geo-type').value = 'HIGH_DENSITY_CORRIDOR';
-                document.getElementById('geo-surge').value = '1.5';
-                document.getElementById('geo-coords').value = JSON.stringify(KNOWN_GEOFENCE_PRESETS.cybercity, null, 2);
-            } else if (type === 'cp') {
-                document.getElementById('geo-name').value = 'Connaught Place Central Hub';
-                document.getElementById('geo-type').value = 'HIGH_DENSITY_CORRIDOR';
-                document.getElementById('geo-surge').value = '1.4';
-                document.getElementById('geo-coords').value = JSON.stringify(KNOWN_GEOFENCE_PRESETS.cp, null, 2);
-            }
-            GEO_SAMPLE_PRESET_ACTIVE = true;
-            onGeoTypeChange();
-            showToast(`Loaded ${type.toUpperCase()} geofence boundary coordinates`);
-        }
 
         async function previewGeofenceBoundary() {
             const zoneType = document.getElementById('geo-type').value;
@@ -8827,7 +8659,6 @@
         function resetGeofenceEditor() {
             ACTIVE_EDIT_GEOFENCE_ID = null;
             ACTIVE_EDIT_GEOFENCE_IS_ACTIVE = false;
-            GEO_SAMPLE_PRESET_ACTIVE = false;
             const titleEl = document.getElementById('geo-editor-title');
             if (titleEl) {
                 titleEl.innerHTML = '<i data-lucide="shield-check" class="w-4 h-4 text-cyan-glow"></i> Create High-Precision Geofence Zone';
@@ -8854,7 +8685,6 @@
             if (!zone) return;
             ACTIVE_EDIT_GEOFENCE_ID = zone.id;
             ACTIVE_EDIT_GEOFENCE_IS_ACTIVE = zone.is_active !== false;
-            GEO_SAMPLE_PRESET_ACTIVE = false;
             const titleEl = document.getElementById('geo-editor-title');
             if (titleEl) {
                 titleEl.innerHTML = `<i data-lucide="shield-check" class="w-4 h-4 text-cyan-glow"></i> Edit Geofence: ${escHtml(zone.name || '')}`;
@@ -10259,17 +10089,4 @@
                     body: JSON.stringify({ reason: reason.trim() })
                 });
                 if (res.ok) {
-                    showToast('Gift card cancelled and logged to audit ledger.');
-                    loadGiftCards();
-                } else {
-                    const err = await res.json().catch(() => ({}));
-                    showToast(err.detail || 'Cancellation failed', 'error');
-                }
-            } catch (err) {
-                showToast('Network error during cancellation', 'error');
-            }
-        }
-    </script>
-</body>
-
-</html>
+           
