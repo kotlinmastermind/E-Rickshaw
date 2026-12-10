@@ -10090,3 +10090,22 @@
                 });
                 if (res.ok) {
            
+                    showToast('Gift card cancellation completed.');
+                    loadGiftCards();
+                } else {
+                    const body = await res.json().catch(() => ({}));
+                    showToast(body.detail || 'Unable to cancel gift card.', 'error');
+                }
+            } catch (err) {
+                console.error('adminCancelGiftCard failed:', err);
+                showToast('Unable to cancel gift card. Please retry.', 'error');
+            }
+        }
+
+        // Explicitly expose inline HTML tab handlers on the browser global.
+        // This also keeps onclick handlers working if this script is later
+        // changed to module scope.
+        window.switchTab = switchTab;
+    </script>
+</body>
+</html>
