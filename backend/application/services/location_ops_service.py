@@ -12,6 +12,8 @@ from fastapi import HTTPException
 from sqlalchemy import func, select, desc
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from backend.application.services.geofence_geometry import parse_stored_geometry, point_is_inside
+
 from backend.domain.models import (
     AddressQualityFeedback, DriverAvailability, DriverLocation, DriverProfile,
     DriverVehicleAssignment, GeofenceZone, SavedLocationPin, Vehicle, VehicleCategory,
@@ -22,9 +24,11 @@ from backend.integrations.maps.provider import get_maps_provider
 from backend.application.services.road_eta_service import road_eta_service
 
 
-def point_in_polygon(latitude: float, longitude: float, points: List[Dict[str, float]]) -> bool:
+def point_in_polygon(latitude: float, longitude: float, points) -> bool:
+    if hasattr(points, "covers"):
+        return point_is_inside(latitude, longitude, points)
     inside = False
-    if len(points) < 3:
+    if not isinstance(points, (list, tuple)) or len(points) < 3:
         return False
     j = len(points) - 1
     for i, point in enumerate(points):
@@ -633,25 +637,9 @@ class LocationOpsService:
         return results
 
     @staticmethod
-    def _parse_valid_polygon(zone: GeofenceZone) -> List[Dict[str, float]]:
+    def _parse_valid_polygon(zone: GeofenceZone):
         try:
-            raw = json.loads(zone.coordinates_json)
-            if not isinstance(raw, list):
-                raise ValueError("Polygon must be a JSON array")
-            points: List[Dict[str, float]] = []
-            for item in raw:
-                if not isinstance(item, dict):
-                    raise ValueError("Polygon vertex must be an object with lat/lng")
-                lat = float(item["lat"])
-                lng = float(item["lng"])
-                if not math.isfinite(lat) or not math.isfinite(lng):
-                    raise ValueError("Polygon coordinate must be finite")
-                if not (-90.0 <= lat <= 90.0 and -180.0 <= lng <= 180.0):
-                    raise ValueError("Polygon coordinate out of range")
-                points.append({"lat": lat, "lng": lng})
-            if len(points) < 3 or len({(p["lat"], p["lng"]) for p in points}) < 3:
-                raise ValueError("Polygon requires at least three distinct points")
-            return points
+            return parse_stored_geometry(zone.coordinates_json)
         except (TypeError, ValueError, KeyError, json.JSONDecodeError) as exc:
             raise HTTPException(
                 status_code=503,
@@ -694,7 +682,7 @@ class LocationOpsService:
                 if not is_in_any:
                     outside.append(label)
                     min_dist = min(
-                        distance_km(lat, lng, sum(p["lat"] for p in poly) / len(poly), sum(p["lng"] for p in poly) / len(poly))
+                        distance_km(lat, lng, poly.representative_point().y, poly.representative_point().x)
                         for _, poly in service_zones
                     )
                     nearest_border_distance_km = max(nearest_border_distance_km, round(min_dist, 1))

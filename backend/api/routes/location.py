@@ -1263,7 +1263,7 @@ class GeofencePolygonPayload(BaseModel):
     city_code: Optional[str] = Field(None, min_length=2, max_length=16)
     color: Optional[str] = "#d4af37"
     surge_multiplier: Optional[float] = 1.0
-    coordinates: List[List[float]]
+    coordinates: Any  # legacy [longitude, latitude] ring or GeoJSON Polygon / MultiPolygon
 
 
 @router.get("/geofences")
@@ -1278,12 +1278,25 @@ async def list_geofences_location(db: AsyncSession = Depends(get_db)):
             select(GeofenceZone).where(GeofenceZone.is_active.is_(True)).order_by(GeofenceZone.created_at.desc())
         )
     ).scalars().all()
+    from backend.application.services.geofence_geometry import (
+        geometry_to_geojson,
+        validate_boundary_input,
+    )
+
     geofences = []
     for z in rows:
         try:
-            coords_raw = json.loads(z.coordinates_json or "[]")
-        except (TypeError, ValueError):
-            coords_raw = []
+            raw = json.loads(z.coordinates_json or "[]")
+            normalized, geometry = validate_boundary_input(raw)
+            geometry_json = geometry_to_geojson(geometry)
+        except (TypeError, ValueError, KeyError, json.JSONDecodeError):
+            normalized = []
+            geometry_json = None
+            if z.is_active:
+                raise HTTPException(
+                    status_code=503,
+                    detail=f"Active geofence '{z.name}' has invalid polygon data; location listing is blocked.",
+                )
         geofences.append({
             "id": z.id,
             "name": z.name,
@@ -1291,7 +1304,9 @@ async def list_geofences_location(db: AsyncSession = Depends(get_db)):
             "city_code": z.city_code,
             "surge_multiplier": z.surge_multiplier,
             "is_active": z.is_active,
-            "coordinates": coords_raw,
+            "coordinates": normalized,
+            "geometry": geometry_json,
+            "geometry_type": geometry_json.get("type") if geometry_json else None,
             "created_at": z.created_at.isoformat() if z.created_at else None,
         })
     return {"geofences": geofences, "count": len(geofences)}
@@ -1306,30 +1321,49 @@ async def create_geofence_location(
     """Creates and persists a new polygon geofence zone for surge or operational tracking."""
     from backend.application.services.admin_advanced_service import AdminAdvancedService
 
-    if len(payload.coordinates) < 3:
-        raise HTTPException(status_code=400, detail="Geofence must contain at least 3 coordinates.")
-    formatted_coords = [
-        {"lat": float(pt[1]), "lng": float(pt[0])} if isinstance(pt, (list, tuple)) and len(pt) >= 2 else pt
-        for pt in payload.coordinates
-    ]
+    from backend.application.services.geofence_geometry import validate_boundary_input, geometry_to_geojson
+
     city_code = (payload.city_code or "").strip().upper()
     if not city_code:
         raise HTTPException(status_code=400, detail="city_code is required for geofence creation.")
-    if payload.zone_type.strip().upper() == "SERVICE_AREA":
-        from backend.application.services.admin_governance_service import AdminGovernanceService
+    try:
+        normalized_geometry, parsed_geometry = validate_boundary_input(payload.coordinates)
+    except (KeyError, TypeError, ValueError) as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
 
-        gov = AdminGovernanceService(db)
-        await gov._require_registered_active_city(city_code)
-        try:
-            gov._validate_coordinate_list(formatted_coords)
-        except (KeyError, TypeError, ValueError) as exc:
-            raise HTTPException(status_code=422, detail=str(exc)) from exc
+    if payload.zone_type.strip().upper() == "SERVICE_AREA":
+        # This legacy route must never create an immediately-active service
+        # area. Route SERVICE_AREA through the same audited DRAFT lifecycle.
+        from backend.application.services.admin_governance_service import AdminGovernanceService
+        result = await AdminGovernanceService(db).save_geofence(
+            admin.id,
+            None,
+            {
+                "name": payload.name.strip(),
+                "zone_type": "SERVICE_AREA",
+                "city_code": city_code,
+                "coordinates": normalized_geometry,
+                "surge_multiplier": float(payload.surge_multiplier or 1.0),
+                "is_active": False,
+            },
+        )
+        return {
+            "status": "DRAFT",
+            "id": result["id"],
+            "name": result["name"],
+            "zone_type": result["zone_type"],
+            "city_code": result["city_code"],
+            "color": payload.color,
+            "surge_multiplier": result["surge_multiplier"] if "surge_multiplier" in result else float(payload.surge_multiplier or 1.0),
+            "coordinates": normalized_geometry,
+            "geometry": geometry_to_geojson(parsed_geometry),
+        }
 
     zone = await AdminAdvancedService.create_geofence(
         session=db,
         name=payload.name.strip(),
         zone_type=payload.zone_type.strip(),
-        coordinates=formatted_coords,
+        coordinates=normalized_geometry,
         surge_multiplier=float(payload.surge_multiplier or 1.0),
         city_code=city_code,
     )
@@ -1343,7 +1377,8 @@ async def create_geofence_location(
         "city_code": zone.city_code,
         "color": payload.color,
         "surge_multiplier": zone.surge_multiplier,
-        "coordinates": payload.coordinates,
+        "coordinates": normalized_geometry,
+        "geometry": geometry_to_geojson(parsed_geometry),
         "created_at": zone.created_at.isoformat() if zone.created_at else datetime.now(timezone.utc).isoformat()
     }
 

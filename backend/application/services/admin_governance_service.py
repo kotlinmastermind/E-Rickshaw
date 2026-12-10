@@ -19,6 +19,14 @@ from backend.domain.models import (
 )
 from backend.domain.state_machine.ride_state_machine import ACTIVE_RIDE_STATUSES
 
+from backend.application.services.geofence_geometry import (
+    geometries_overlap,
+    geometry_to_geojson,
+    parse_stored_geometry,
+    validate_boundary_input,
+)
+
+
 
 class AdminGovernanceService:
     def __init__(self, db: AsyncSession):
@@ -1244,15 +1252,23 @@ class AdminGovernanceService:
             raise ValueError("Boundary polygon must be a valid, non-self-intersecting polygon.")
         return points
 
-    @classmethod
-    def _parse_zone_coordinates(cls, coordinates_json: str) -> List[Dict[str, float]]:
-        raw = json.loads(coordinates_json)
-        return cls._validate_coordinate_list(raw)
+    @staticmethod
+    def _validate_geometry_input(raw: Any):
+        try:
+            return validate_boundary_input(raw)
+        except (KeyError, TypeError, ValueError) as exc:
+            raise HTTPException(422, str(exc)) from exc
 
     @classmethod
-    def _require_valid_zone_coordinates(cls, zone: GeofenceZone) -> List[Dict[str, float]]:
+    def _parse_zone_coordinates(cls, coordinates_json: str) -> Any:
+        raw = json.loads(coordinates_json)
+        normalized, _geometry = validate_boundary_input(raw)
+        return normalized
+
+    @classmethod
+    def _require_valid_zone_coordinates(cls, zone: GeofenceZone):
         try:
-            return cls._parse_zone_coordinates(zone.coordinates_json)
+            return parse_stored_geometry(zone.coordinates_json)
         except (KeyError, TypeError, ValueError, json.JSONDecodeError) as exc:
             raise HTTPException(
                 503,
@@ -1299,13 +1315,15 @@ class AdminGovernanceService:
         )).scalars().all()
         items: List[Dict[str, Any]] = []
         for z in rows:
-            if z.is_active:
-                coordinates = self._require_valid_zone_coordinates(z)
-            else:
-                try:
-                    coordinates = self._parse_zone_coordinates(z.coordinates_json)
-                except (KeyError, TypeError, ValueError, json.JSONDecodeError):
-                    coordinates = []
+            geometry = None
+            try:
+                raw = json.loads(z.coordinates_json)
+                coordinates, parsed_geometry = validate_boundary_input(raw)
+                geometry = geometry_to_geojson(parsed_geometry)
+            except (KeyError, TypeError, ValueError, json.JSONDecodeError):
+                if z.is_active:
+                    self._require_valid_zone_coordinates(z)
+                coordinates = []
             items.append({
                 "id": z.id,
                 "name": z.name,
@@ -1313,6 +1331,8 @@ class AdminGovernanceService:
                 "city_code": z.city_code,
                 "state_code": getattr(z, "state_code", None),
                 "coordinates": coordinates,
+                "geometry": geometry,
+                "geometry_type": geometry.get("type") if geometry else None,
                 "is_active": z.is_active,
                 "workflow_status": (
                     getattr(z, "workflow_status", "ACTIVE" if z.is_active else "DRAFT")
@@ -1339,33 +1359,32 @@ class AdminGovernanceService:
         return (b["lng"] - a["lng"]) * (c["lat"] - a["lat"]) - (b["lat"] - a["lat"]) * (c["lng"] - a["lng"])
 
     @classmethod
-    def polygons_overlap(cls, a: List[Dict[str, float]], b: List[Dict[str, float]]) -> bool:
-        from shapely.geometry import Polygon
+    def polygons_overlap(cls, a: Any, b: Any) -> bool:
+        def geometry(value: Any):
+            if hasattr(value, "geom_type"):
+                return value
+            return validate_boundary_input(value)[1]
 
-        polygon_a = Polygon([(point["lng"], point["lat"]) for point in a])
-        polygon_b = Polygon([(point["lng"], point["lat"]) for point in b])
-        if not polygon_a.is_valid or not polygon_b.is_valid:
-            raise ValueError("Cannot compare invalid service-area polygons.")
         # Shared borders have zero intersection area and are valid; only a
         # positive-area overlap blocks operational service-area activation.
-        return polygon_a.intersection(polygon_b).area > 1e-12
+        return geometries_overlap(geometry(a), geometry(b))
 
-    async def geofence_preview(self, coordinates: List[Dict[str, float]], zone_id: Optional[str] = None) -> List[Dict[str, str]]:
-        try:
-            points = self._validate_coordinate_list(coordinates)
-        except (KeyError, TypeError, ValueError) as exc:
-            raise HTTPException(422, str(exc) if "collinear" in str(exc) or "self-intersecting" in str(exc) else "Boundary vertices must be valid geographic coordinates with 3 to 10000 distinct points.") from exc
+    async def geofence_preview(self, coordinates: Any, zone_id: Optional[str] = None) -> List[Dict[str, str]]:
+        _normalized, candidate_geometry = self._validate_geometry_input(coordinates)
         zones = (await self.db.execute(select(GeofenceZone).where(GeofenceZone.is_active.is_(True)))).scalars().all()
         overlaps: List[Dict[str, str]] = []
         for z in zones:
             if z.id == zone_id:
                 continue
-            existing_points = self._require_valid_zone_coordinates(z)
-            if self.polygons_overlap(points, existing_points):
+            existing_geometry = self._require_valid_zone_coordinates(z)
+            if self.polygons_overlap(candidate_geometry, existing_geometry):
                 overlaps.append({"id": z.id, "name": z.name, "zone_type": z.zone_type})
         return overlaps
 
-    async def _active_service_area_overlaps(self, coordinates: List[Dict[str, float]], zone_id: Optional[str] = None) -> List[str]:
+    async def _active_service_area_overlaps(self, coordinates: Any, zone_id: Optional[str] = None) -> List[str]:
+        candidate_geometry = (
+            coordinates if hasattr(coordinates, "geom_type") else validate_boundary_input(coordinates)[1]
+        )
         stmt = select(GeofenceZone).where(
             GeofenceZone.zone_type == "SERVICE_AREA",
             GeofenceZone.is_active.is_(True),
@@ -1375,7 +1394,7 @@ class AdminGovernanceService:
         zones = (await self.db.execute(stmt)).scalars().all()
         return [
             zone.name for zone in zones
-            if self.polygons_overlap(coordinates, self._require_valid_zone_coordinates(zone))
+            if self.polygons_overlap(candidate_geometry, self._require_valid_zone_coordinates(zone))
         ]
 
     async def _require_registered_active_city(self, city_code: str) -> MultiCityOperatingConfig:
@@ -1397,10 +1416,7 @@ class AdminGovernanceService:
         is_active = bool(values.get("is_active"))
         if zone_type == "SERVICE_AREA" and not clean_city:
             raise HTTPException(422, "An operational service area requires a city code for tariff mapping.")
-        try:
-            points = self._validate_coordinate_list(values["coordinates"])
-        except (KeyError, TypeError, ValueError) as exc:
-            raise HTTPException(422, str(exc)) from exc
+        boundary_payload, boundary_geometry = self._validate_geometry_input(values["coordinates"])
         zone = await self._get_geofence_for_update(zone_id) if zone_id else None
         if zone_id and not zone:
             raise HTTPException(404, "Service zone not found.")
@@ -1415,7 +1431,7 @@ class AdminGovernanceService:
                 raise HTTPException(409, "SERVICE_AREA activation must use the approved Draft -> Review -> Approval workflow.")
         if zone is not None and (not is_active or zone_type != "SERVICE_AREA"):
             await self._ensure_can_deactivate_service_area(zone)
-        overlaps = await self.geofence_preview(points, zone_id)
+        overlaps = await self.geofence_preview(boundary_payload, zone_id)
         if zone_type == "SERVICE_AREA" and is_active:
             active_areas = (await self.db.execute(
                 select(GeofenceZone).where(
@@ -1426,7 +1442,7 @@ class AdminGovernanceService:
             )).scalars().all()
             conflicting = [
                 area.name for area in active_areas
-                if self.polygons_overlap(points, self._require_valid_zone_coordinates(area))
+                if self.polygons_overlap(boundary_geometry, self._require_valid_zone_coordinates(area))
             ]
             if conflicting:
                 raise HTTPException(
@@ -1464,7 +1480,7 @@ class AdminGovernanceService:
                 zone_type=zone_type,
                 city_code=clean_city,
                 state_code=resolved_state,
-                coordinates_json=json.dumps(points),
+                coordinates_json=json.dumps(boundary_payload, ensure_ascii=False, separators=(",", ":")),
                 surge_multiplier=values["surge_multiplier"],
                 is_active=is_active,
                 workflow_status=("DRAFT" if not is_active else "ACTIVE") if zone_type == "SERVICE_AREA" else ("ACTIVE" if is_active else "INACTIVE"),
@@ -1477,7 +1493,11 @@ class AdminGovernanceService:
             )
             self.db.add(zone)
         else:
-            zone.name, zone.zone_type, zone.coordinates_json = values["name"].strip(), zone_type, json.dumps(points)
+            zone.name, zone.zone_type, zone.coordinates_json = (
+                values["name"].strip(),
+                zone_type,
+                json.dumps(boundary_payload, ensure_ascii=False, separators=(",", ":")),
+            )
             zone.city_code = clean_city
             if resolved_state is not None:
                 zone.state_code = resolved_state
@@ -1489,7 +1509,15 @@ class AdminGovernanceService:
             zone.outside_destination_policy = outside_policy
             zone.max_outside_drop_distance_km = max_outside_drop
         await self.db.flush()
-        current = {"name": zone.name, "zone_type": zone.zone_type, "city_code": zone.city_code, "state_code": zone.state_code, "coordinates": points, "is_active": zone.is_active}
+        current = {
+            "name": zone.name,
+            "zone_type": zone.zone_type,
+            "city_code": zone.city_code,
+            "state_code": zone.state_code,
+            "coordinates": boundary_payload,
+            "geometry_type": boundary_geometry.geom_type,
+            "is_active": zone.is_active,
+        }
         action = "CREATED" if previous is None else ("ACTIVATED" if not previous["is_active"] and zone.is_active else "DEACTIVATED" if previous["is_active"] and not zone.is_active else "UPDATED")
         self.db.add(GeofenceZoneAudit(zone_id=zone.id, admin_user_id=admin_id, action=action,
             previous_state_json=json.dumps(previous) if previous else None, new_state_json=json.dumps(current)))
@@ -1505,6 +1533,9 @@ class AdminGovernanceService:
                 else ("ACTIVE" if zone.is_active else "INACTIVE")
             ),
             "overlap_warnings": overlaps,
+            "coordinates": boundary_payload,
+            "geometry": geometry_to_geojson(boundary_geometry),
+            "geometry_type": boundary_geometry.geom_type,
             "max_trip_distance_km": zone.max_trip_distance_km, "outside_destination_policy": zone.outside_destination_policy,
         }
 

@@ -21,6 +21,9 @@ from backend.domain.models import (
 )
 from backend.application.services.admin_advanced_service import AdminAdvancedService
 
+from backend.application.services.geofence_geometry import parse_stored_geometry
+
+
 # Conservative Pan-India geographic bounding envelope (incl. Ladakh & A&N Islands)
 INDIA_MIN_LAT = 6.4
 INDIA_MAX_LAT = 37.6
@@ -54,11 +57,9 @@ class ServiceAreaService:
     @staticmethod
     def _polygon(zone: GeofenceZone):
         try:
-            points = json.loads(zone.coordinates_json)
-            polygon = [(float(point["lat"]), float(point["lng"])) for point in points]
+            return parse_stored_geometry(zone.coordinates_json)
         except (TypeError, ValueError, KeyError, json.JSONDecodeError):
             return None
-        return polygon if len(polygon) >= 3 else None
 
     async def lock_active_service_area_for_booking(self, service_area_id: str) -> GeofenceZone:
         """Acquire a transaction-scoped FOR SHARE lock on an operational SERVICE_AREA so
@@ -445,9 +446,13 @@ class ServiceAreaService:
             if dest_poly and AdminAdvancedService.is_point_in_polygon(latitude, longitude, dest_poly):
                 return
         if serviceability.drop_off_only:
+            origin_geometry = self._polygon(serviceability.origin_zone)
+            if origin_geometry is None:
+                raise HTTPException(status_code=503, detail="Origin service-area geometry is invalid; stop validation is blocked.")
+            anchor = origin_geometry.representative_point()
             dist = self.haversine_km(
-                serviceability.origin_zone and float(json.loads(serviceability.origin_zone.coordinates_json)[0]["lat"]),
-                float(json.loads(serviceability.origin_zone.coordinates_json)[0]["lng"]),
+                float(anchor.y),
+                float(anchor.x),
                 latitude,
                 longitude,
             )
@@ -514,8 +519,13 @@ class ServiceAreaService:
         restriction could make an otherwise blocked location dispatchable.
         """
         zone = await self.db.get(GeofenceZone, service_area_id)
-        if not zone or not zone.is_active or str(zone.zone_type or "").upper() != "SERVICE_AREA":
-            raise HTTPException(status_code=409, detail="Ride service area is missing or inactive; dispatch is blocked.")
+        if (
+            not zone
+            or not zone.is_active
+            or str(zone.zone_type or "").upper() != "SERVICE_AREA"
+            or str(getattr(zone, "workflow_status", "") or "").strip().upper() != "ACTIVE"
+        ):
+            raise HTTPException(status_code=409, detail="Ride service area is missing, unapproved, or inactive; dispatch is blocked.")
         service_polygon = self._polygon(zone)
         if service_polygon is None:
             raise HTTPException(status_code=503, detail="Ride service-area polygon is invalid; dispatch is blocked.")

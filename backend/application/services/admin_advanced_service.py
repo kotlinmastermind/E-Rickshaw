@@ -23,40 +23,49 @@ from backend.domain.models import (
 )
 from backend.application.services.wallet_service import WalletService
 
+from backend.application.services.geofence_geometry import (
+    parse_stored_geometry,
+    point_is_inside,
+    validate_boundary_input,
+)
+
+
 class AdminAdvancedService:
     # ---------------- GEO-FENCING ----------------
     @staticmethod
-    def is_point_in_polygon(lat: float, lng: float, polygon: List[Tuple[float, float]]) -> bool:
-        if len(polygon) < 3:
+    def is_point_in_polygon(lat: float, lng: float, polygon: Any) -> bool:
+        # Accept legacy (lat,lng) rings and validated Shapely Polygon /
+        # MultiPolygon objects. GeoJSON holes and disconnected components are
+        # respected by the shared covers() predicate.
+        if hasattr(polygon, "covers"):
+            return point_is_inside(lat, lng, polygon)
+        if not isinstance(polygon, (list, tuple)) or len(polygon) < 3:
             return False
-
-        inside = False
-        n = len(polygon)
-        p1_lat, p1_lng = polygon[0]
-
-        for i in range(1, n + 1):
-            p2_lat, p2_lng = polygon[i % n]
-            if min(p1_lng, p2_lng) < lng <= max(p1_lng, p2_lng):
-                if lat <= max(p1_lat, p2_lat):
-                    if p1_lng != p2_lng:
-                        lat_intersect = (lng - p1_lng) * (p2_lat - p1_lat) / (p2_lng - p1_lng) + p1_lat
-                    if p1_lat == p2_lat or lat <= lat_intersect:
-                        inside = not inside
-            p1_lat, p1_lng = p2_lat, p2_lng
-
-        return inside
+        try:
+            from shapely.geometry import Polygon
+            geometry = Polygon([(float(point[1]), float(point[0])) for point in polygon])
+        except (TypeError, ValueError, IndexError):
+            return False
+        return geometry.is_valid and point_is_inside(lat, lng, geometry)
 
     @staticmethod
     async def create_geofence(
         session: AsyncSession,
         name: str,
         zone_type: str,
-        coordinates: List[Dict[str, float]],
+        coordinates: Any,
         surge_multiplier: float = 1.0,
         city_code: Optional[str] = None,
     ) -> GeofenceZone:
-        if len(coordinates) < 3:
-            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Geofence must have at least 3 coordinate vertices")
+        try:
+            normalized_geometry, _geometry = validate_boundary_input(coordinates)
+        except (KeyError, TypeError, ValueError) as exc:
+            raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
+        if str(zone_type or "").strip().upper() == "SERVICE_AREA":
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="SERVICE_AREA boundaries must be created through the audited Admin Draft -> Review -> Approval workflow.",
+            )
         clean_city = (city_code or "").strip().upper()
         if not clean_city:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="city_code is required when creating a geofence zone.")
@@ -65,7 +74,7 @@ class AdminAdvancedService:
             name=name,
             zone_type=zone_type,
             city_code=clean_city,
-            coordinates_json=json.dumps(coordinates),
+            coordinates_json=json.dumps(normalized_geometry, ensure_ascii=False, separators=(",", ":")),
             surge_multiplier=surge_multiplier,
             is_active=True
         )
@@ -91,11 +100,16 @@ class AdminAdvancedService:
         highest_surge = 1.0
 
         for zone in zones:
+            if (
+                str(zone.zone_type or "").strip().upper() == "SERVICE_AREA"
+                and str(getattr(zone, "workflow_status", "") or "").strip().upper() != "ACTIVE"
+            ):
+                raise HTTPException(
+                    status_code=503,
+                    detail=f"Active service area '{zone.name}' has inconsistent approval state; location checks are blocked.",
+                )
             try:
-                coords = json.loads(zone.coordinates_json)
-                if not isinstance(coords, list) or len(coords) < 3:
-                    raise ValueError("Polygon must contain at least three vertices.")
-                polygon = [(point["lat"], point["lng"]) for point in coords]
+                geometry = parse_stored_geometry(zone.coordinates_json)
             except (TypeError, KeyError, ValueError, json.JSONDecodeError) as exc:
                 # An invalid active boundary must never silently widen service coverage.
                 raise HTTPException(
@@ -103,7 +117,7 @@ class AdminAdvancedService:
                     detail=f"Active geofence '{zone.name}' has invalid polygon data; operation blocked.",
                 ) from exc
 
-            if AdminAdvancedService.is_point_in_polygon(lat, lng, polygon):
+            if AdminAdvancedService.is_point_in_polygon(lat, lng, geometry):
                 matched_zones.append(zone.name)
                 zone_type = str(zone.zone_type or "").strip().upper()
                 if zone_type == "SERVICE_AREA":

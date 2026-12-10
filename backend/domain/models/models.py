@@ -973,7 +973,7 @@ class GeofenceZone(Base):
     city_code: Mapped[Optional[str]] = mapped_column(String(32), nullable=True, index=True)
     state_code: Mapped[Optional[str]] = mapped_column(String(8), nullable=True, index=True)
     zone_type: Mapped[str] = mapped_column(String(30), default="SERVICE_AREA")  # SERVICE_AREA, SURGE_ZONE, RESTRICTED
-    coordinates_json: Mapped[str] = mapped_column(Text, nullable=False)  # JSON array [[lat, lng], ...]
+    coordinates_json: Mapped[str] = mapped_column(Text, nullable=False)  # legacy [{lat,lng}] ring or GeoJSON Polygon/MultiPolygon
     is_active: Mapped[bool] = mapped_column(Boolean, default=True)
     workflow_status: Mapped[str] = mapped_column(String(20), default="ACTIVE", server_default="ACTIVE", nullable=False, index=True)
     submitted_by: Mapped[Optional[str]] = mapped_column(String(36), nullable=True)
