@@ -186,15 +186,28 @@ async def adjust_route_fare(
 
 @router.get("/rules")
 async def get_active_fare_rules(db: AsyncSession = Depends(get_db)):
-    from sqlalchemy import select
+    from sqlalchemy import select, or_
     from backend.domain.models import FareRule
-    stmt = select(FareRule).where(FareRule.is_active == True)
+    now = datetime.now(timezone.utc)
+    stmt = (
+        select(FareRule)
+        .where(
+            FareRule.is_active.is_(True),
+            FareRule.workflow_status == "ACTIVE",
+            FareRule.effective_from <= now,
+            or_(FareRule.effective_until.is_(None), FareRule.effective_until > now),
+        )
+        .order_by(FareRule.category_id.asc(), FareRule.effective_from.desc(), FareRule.version.desc())
+    )
     result = await db.execute(stmt)
     rules = result.scalars().all()
     return [
         {
             "id": r.id,
             "category_id": r.category_id,
+            "service_area_id": r.service_area_id,
+            "city_code": r.city_code,
+            "district_code": r.district_code,
             "version": r.version,
             "base_fare_rupees": round(r.base_fare_cents / 100.0, 2),
             "per_km_rupees": round(r.per_km_cents / 100.0, 2),
@@ -203,9 +216,12 @@ async def get_active_fare_rules(db: AsyncSession = Depends(get_db)):
             "cancellation_fee_rupees": round(r.cancellation_fee_cents / 100.0, 2),
             "surge_multiplier": r.surge_multiplier,
             "grace_waiting_minutes": r.grace_waiting_minutes,
+            "per_minute_waiting_cents": r.per_minute_waiting_cents,
             "shared_discount_percentage": r.shared_discount_percentage,
             "tax_percentage": r.tax_percentage,
-            "is_active": r.is_active
+            "is_active": r.is_active,
+            "effective_from": r.effective_from.isoformat() if r.effective_from else None,
+            "effective_until": r.effective_until.isoformat() if r.effective_until else None,
         }
         for r in rules
     ]

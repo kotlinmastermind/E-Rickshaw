@@ -165,10 +165,30 @@ async def test_waiting_timer_grace_period_calculation(db_session):
     db_session.add(u_driver)
     await db_session.flush()
 
+    booked_rule = FareRule(
+        id="rule-1",
+        category_id="cat-1",
+        base_fare_cents=10000,
+        per_km_cents=1000,
+        per_minute_cents=100,
+        minimum_fare_cents=10000,
+        cancellation_fee_cents=0,
+        surge_multiplier=1.0,
+        grace_waiting_minutes=3,
+        per_minute_waiting_cents=7500,
+        shared_discount_percentage=0.0,
+        tax_percentage=0.0,
+        amenities_fee_cents=0,
+        is_active=True,
+        workflow_status="ACTIVE",
+    )
+    db_session.add(booked_rule)
+    await db_session.flush()
+
     ride = Ride(
         customer_id="cust-123",
         vehicle_category_id="cat-1",
-        fare_rule_id="rule-1",
+        fare_rule_id=booked_rule.id,
         status="ARRIVED",
         pickup_address="Gate 1",
         pickup_latitude=19.0,
@@ -190,7 +210,7 @@ async def test_waiting_timer_grace_period_calculation(db_session):
     start_res = await DispatchAdvancedService.start_waiting(db_session, ride.id, u_driver.id)
     assert start_res["status"] == "WAITING_ACTIVE"
 
-    # Simulate 8 minutes of waiting (3 min grace, 5 min billable @ ₹75/min = ₹375 / 37500 cents)
+    # Simulate 8 minutes of waiting using the exact fare version stored on the ride.
     ride.waiting_started_at = datetime.now(timezone.utc) - timedelta(minutes=8)
     stop_res = await DispatchAdvancedService.stop_waiting(db_session, ride.id, u_driver.id)
     assert stop_res["grace_minutes"] == 3

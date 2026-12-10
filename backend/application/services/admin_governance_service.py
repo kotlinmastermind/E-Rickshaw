@@ -567,14 +567,22 @@ class AdminGovernanceService:
         include_drafts: bool = False,
         city_code: Optional[str] = None,
         district_code: Optional[str] = None,
+        service_area_id: Optional[str] = None,
     ) -> List[Dict[str, Any]]:
-        stmt = select(FareRule, VehicleCategory).join(VehicleCategory, FareRule.category_id == VehicleCategory.id)
+        stmt = (
+            select(FareRule, VehicleCategory, GeofenceZone.name)
+            .join(VehicleCategory, FareRule.category_id == VehicleCategory.id)
+            .outerjoin(GeofenceZone, FareRule.service_area_id == GeofenceZone.id)
+        )
         if not include_drafts:
             stmt = stmt.where(FareRule.workflow_status != "DRAFT")
 
+        clean_area = (service_area_id or "").strip()
         clean_city = (city_code or "").strip().upper()
         clean_district = (district_code or "").strip().upper()
-        if clean_city:
+        if clean_area:
+            stmt = stmt.where(FareRule.service_area_id == clean_area)
+        elif clean_city:
             city_entry = (await self.db.execute(
                 select(MultiCityOperatingConfig).where(
                     func.upper(MultiCityOperatingConfig.city_code) == clean_city
@@ -587,11 +595,21 @@ class AdminGovernanceService:
             if clean_district and registered_district and clean_district != registered_district:
                 raise HTTPException(422, "district_code does not match the selected city's registered district.")
             clean_district = registered_district or clean_district
-            scope_filter = FareRule.city_code == clean_city
+            scope_filter = or_(
+                and_(
+                    FareRule.service_area_id.is_(None),
+                    FareRule.city_code == clean_city,
+                ),
+                and_(
+                    FareRule.service_area_id.is_not(None),
+                    func.upper(GeofenceZone.city_code) == clean_city,
+                ),
+            )
             if clean_district:
                 scope_filter = or_(
                     scope_filter,
                     and_(
+                        FareRule.service_area_id.is_(None),
                         FareRule.city_code.is_(None),
                         func.upper(FareRule.district_code) == clean_district,
                     ),
@@ -599,56 +617,105 @@ class AdminGovernanceService:
             stmt = stmt.where(scope_filter)
         elif clean_district:
             stmt = stmt.where(
+                FareRule.service_area_id.is_(None),
                 FareRule.city_code.is_(None),
                 func.upper(FareRule.district_code) == clean_district,
             )
 
         rows = (await self.db.execute(
-            stmt.order_by(VehicleCategory.sort_order.asc(), FareRule.version.desc())
+            stmt.order_by(VehicleCategory.sort_order.asc(), FareRule.version.desc(), FareRule.created_at.desc())
         )).all()
-        return [{
-            "id": rule.id,
-            "category_id": rule.category_id,
-            "category_name": category.name,
-            "category_code": category.code,
-            "category_is_active": bool(category.is_active),
-            "city_code": rule.city_code,
-            "district_code": rule.district_code,
-            "version": rule.version,
-            "base_fare_cents": rule.base_fare_cents,
-            "per_km_cents": rule.per_km_cents,
-            "per_minute_cents": rule.per_minute_cents,
-            "minimum_fare_cents": rule.minimum_fare_cents,
-            "cancellation_fee_cents": rule.cancellation_fee_cents,
-            "tax_percentage": rule.tax_percentage,
-            "amenities_fee_cents": rule.amenities_fee_cents,
-            "grace_waiting_minutes": rule.grace_waiting_minutes,
-            "per_minute_waiting_cents": rule.per_minute_waiting_cents,
-            "shared_discount_percentage": rule.shared_discount_percentage,
-            "fare_cap_cents": rule.fare_cap_cents,
-            "surge_multiplier": rule.surge_multiplier,
-            "inter_area_surcharge_cents": rule.inter_area_surcharge_cents,
-            "inter_city_surcharge_cents": rule.inter_city_surcharge_cents,
-            "inter_state_surcharge_cents": rule.inter_state_surcharge_cents,
-            "outside_area_surcharge_cents": rule.outside_area_surcharge_cents,
-            "workflow_status": rule.workflow_status,
-            "is_active": rule.is_active,
-            "effective_from": rule.effective_from.isoformat() if rule.effective_from else None,
-            "effective_until": rule.effective_until.isoformat() if rule.effective_until else None,
-            "approved_by": rule.approved_by,
-            "approval_reason": rule.approval_reason,
-        } for rule, category in rows]
+        now = datetime.now(timezone.utc)
+        result: List[Dict[str, Any]] = []
+        for rule, category, area_name in rows:
+            effective_status = rule.workflow_status
+            if rule.workflow_status == "ACTIVE":
+                if not rule.is_active:
+                    effective_status = "INACTIVE"
+                else:
+                    effective_from = rule.effective_from
+                    effective_until = rule.effective_until
+                    if effective_from and effective_from.tzinfo is None:
+                        effective_from = effective_from.replace(tzinfo=timezone.utc)
+                    if effective_until and effective_until.tzinfo is None:
+                        effective_until = effective_until.replace(tzinfo=timezone.utc)
+                    if effective_from and effective_from > now:
+                        effective_status = "SCHEDULED"
+                    elif effective_until and effective_until <= now:
+                        effective_status = "EXPIRED"
+                    else:
+                        effective_status = "ACTIVE"
+            result.append({
+                "id": rule.id,
+                "category_id": rule.category_id,
+                "category_name": category.name,
+                "category_code": category.code,
+                "category_is_active": bool(category.is_active),
+                "service_area_id": rule.service_area_id,
+                "service_area_name": area_name,
+                "city_code": rule.city_code,
+                "district_code": rule.district_code,
+                "version": rule.version,
+                "base_fare_cents": rule.base_fare_cents,
+                "per_km_cents": rule.per_km_cents,
+                "per_minute_cents": rule.per_minute_cents,
+                "minimum_fare_cents": rule.minimum_fare_cents,
+                "cancellation_fee_cents": rule.cancellation_fee_cents,
+                "tax_percentage": rule.tax_percentage,
+                "amenities_fee_cents": rule.amenities_fee_cents,
+                "grace_waiting_minutes": rule.grace_waiting_minutes,
+                "per_minute_waiting_cents": rule.per_minute_waiting_cents,
+                "shared_discount_percentage": rule.shared_discount_percentage,
+                "fare_cap_cents": rule.fare_cap_cents,
+                "surge_multiplier": rule.surge_multiplier,
+                "inter_area_surcharge_cents": rule.inter_area_surcharge_cents,
+                "inter_city_surcharge_cents": rule.inter_city_surcharge_cents,
+                "inter_state_surcharge_cents": rule.inter_state_surcharge_cents,
+                "outside_area_surcharge_cents": rule.outside_area_surcharge_cents,
+                "workflow_status": rule.workflow_status,
+                "effective_status": effective_status,
+                "is_active": rule.is_active,
+                "effective_from": rule.effective_from.isoformat() if rule.effective_from else None,
+                "effective_until": rule.effective_until.isoformat() if rule.effective_until else None,
+                "approved_by": rule.approved_by,
+                "approval_reason": rule.approval_reason,
+            })
+        return result
 
     async def create_fare_draft(self, admin_id: str, values: Dict[str, Any]) -> Dict[str, Any]:
+        bind = self.db.get_bind()
+        if bind.dialect.name == "postgresql":
+            # Serialize version allocation so concurrent admins cannot create the
+            # same category/scope version number.
+            await self.db.execute(text("SELECT pg_advisory_xact_lock(20261210, 1)"))
         category = await self.db.get(VehicleCategory, values["category_id"])
         if not category:
             raise HTTPException(404, "Vehicle category not found.")
         if not category.is_active:
             raise HTTPException(409, f"Vehicle category '{category.name}' is inactive and cannot receive new fare drafts.")
 
+        service_area_id = (values.get("service_area_id") or "").strip() or None
         city_code = (values.get("city_code") or "").strip().upper() or None
         district_code = (values.get("district_code") or "").strip().upper() or None
-        if city_code:
+        if service_area_id:
+            if city_code or district_code:
+                raise HTTPException(422, "A service-area tariff cannot also declare city or district scope.")
+            zone = await self.db.get(GeofenceZone, service_area_id)
+            if not zone or str(zone.zone_type or "").strip().upper() != "SERVICE_AREA":
+                raise HTTPException(404, "Service area not found; area tariffs require a registered SERVICE_AREA boundary.")
+            city_code = (zone.city_code or "").strip().upper()
+            if not city_code:
+                raise HTTPException(409, "The selected service area has no operating-city mapping.")
+            city_entry = (await self.db.execute(
+                select(MultiCityOperatingConfig).where(
+                    func.upper(MultiCityOperatingConfig.city_code) == city_code
+                ).limit(1)
+            )).scalar_one_or_none()
+            if not city_entry or not city_entry.is_active:
+                raise HTTPException(409, "The selected service area's operating city is not active in the India directory.")
+            if zone.is_active and str(zone.workflow_status or "").strip().upper() != "ACTIVE":
+                raise HTTPException(409, "The selected active service area has an inconsistent approval lifecycle.")
+        elif city_code:
             city_entry = (await self.db.execute(
                 select(MultiCityOperatingConfig).where(
                     func.upper(MultiCityOperatingConfig.city_code) == city_code
@@ -658,7 +725,7 @@ class AdminGovernanceService:
                 raise HTTPException(409, f"City '{city_code}' is not registered and active in the India operating directory.")
             registered_district = (
                 (city_entry.district_code or "").strip().upper()
-                if city_entry.district_code else None
+                if city_entry and city_entry.district_code else None
             )
             if district_code and registered_district and district_code != registered_district:
                 raise HTTPException(409, "The selected district does not match the registered city-to-district mapping.")
@@ -673,15 +740,20 @@ class AdminGovernanceService:
             if not district_exists:
                 raise HTTPException(409, f"District '{district_code}' has no active operating-city directory entry.")
         else:
-            raise HTTPException(422, "A fare draft must target either a city or a district.")
+            raise HTTPException(422, "A fare draft must target a service area, city, or district.")
 
-        # City override and district default are separate scopes and maintain
-        # independent version sequences.
+        # Versions are independent for service-area, city, and district scopes.
         ver_stmt = select(func.max(FareRule.version)).where(FareRule.category_id == category.id)
-        if city_code:
-            ver_stmt = ver_stmt.where(FareRule.city_code == city_code)
+        if service_area_id:
+            ver_stmt = ver_stmt.where(FareRule.service_area_id == service_area_id)
+        elif city_code:
+            ver_stmt = ver_stmt.where(
+                FareRule.service_area_id.is_(None),
+                FareRule.city_code == city_code,
+            )
         else:
             ver_stmt = ver_stmt.where(
+                FareRule.service_area_id.is_(None),
                 FareRule.city_code.is_(None),
                 FareRule.district_code == district_code,
             )
@@ -689,6 +761,7 @@ class AdminGovernanceService:
 
         rule = FareRule(
             category_id=category.id,
+            service_area_id=service_area_id,
             version=current + 1,
             base_fare_cents=values["base_fare_cents"],
             per_km_cents=values["per_km_cents"],
@@ -709,8 +782,8 @@ class AdminGovernanceService:
             inter_city_surcharge_cents=int(values.get("inter_city_surcharge_cents") or 0),
             inter_state_surcharge_cents=int(values.get("inter_state_surcharge_cents") or 0),
             outside_area_surcharge_cents=int(values.get("outside_area_surcharge_cents") or 0),
-            city_code=city_code,
-            district_code=district_code,
+            city_code=city_code if not service_area_id else None,
+            district_code=district_code if not service_area_id else None,
             is_active=False,
             workflow_status="DRAFT",
             effective_from=values["effective_from"],
@@ -721,6 +794,7 @@ class AdminGovernanceService:
         self.audit(admin_id, "FARE_RULE_DRAFT_CREATED", "fare_rules", rule.id, {
             "version": rule.version,
             "category_id": category.id,
+            "service_area_id": service_area_id,
             "city_code": rule.city_code,
             "district_code": rule.district_code,
         })
@@ -728,6 +802,7 @@ class AdminGovernanceService:
         return {
             "id": rule.id,
             "category_id": rule.category_id,
+            "service_area_id": rule.service_area_id,
             "city_code": rule.city_code,
             "district_code": rule.district_code,
             "version": rule.version,
@@ -750,7 +825,13 @@ class AdminGovernanceService:
                 "approved_at": rule.approved_at.isoformat()}
 
     async def activate_fare_draft(self, admin_id: str, rule_id: str, effective_from: Optional[datetime] = None) -> Dict[str, Any]:
-        rule = await self.db.get(FareRule, rule_id)
+        bind = self.db.get_bind()
+        if bind.dialect.name == "postgresql":
+            # Serialize schedule changes across admins to prevent overlapping tariff windows.
+            await self.db.execute(text("SELECT pg_advisory_xact_lock(20261210, 2)"))
+        rule = (await self.db.execute(
+            select(FareRule).where(FareRule.id == rule_id).with_for_update()
+        )).scalar_one_or_none()
         if not rule or rule.workflow_status != "APPROVED":
             raise HTTPException(409, "Only an approved fare draft can be scheduled.")
         category = await self.db.get(VehicleCategory, rule.category_id)
@@ -759,40 +840,96 @@ class AdminGovernanceService:
         now = datetime.now(timezone.utc)
         if effective_from is None:
             effective_from = now
+        elif effective_from.tzinfo is None:
+            effective_from = effective_from.replace(tzinfo=timezone.utc)
         else:
-            if effective_from.tzinfo is None:
-                effective_from = effective_from.replace(tzinfo=timezone.utc)
-            if effective_from < now:
-                raise HTTPException(422, "Activation time must be now or in the future.")
+            effective_from = effective_from.astimezone(timezone.utc)
+        if effective_from < now:
+            raise HTTPException(422, "Activation time must be now or in the future.")
+
         cur_stmt = select(FareRule).where(
             FareRule.category_id == rule.category_id,
             FareRule.is_active.is_(True),
             FareRule.workflow_status == "ACTIVE",
-        )
-        if rule.city_code is not None:
-            cur_stmt = cur_stmt.where(func.upper(FareRule.city_code) == rule.city_code.upper())
+        ).with_for_update()
+        if rule.service_area_id:
+            cur_stmt = cur_stmt.where(FareRule.service_area_id == rule.service_area_id)
+        elif rule.city_code is not None:
+            cur_stmt = cur_stmt.where(
+                FareRule.service_area_id.is_(None),
+                func.upper(FareRule.city_code) == rule.city_code.upper(),
+            )
         elif rule.district_code is not None:
             cur_stmt = cur_stmt.where(
+                FareRule.service_area_id.is_(None),
                 FareRule.city_code.is_(None),
                 func.upper(FareRule.district_code) == rule.district_code.upper(),
             )
         else:
-            cur_stmt = cur_stmt.where(FareRule.city_code.is_(None), FareRule.district_code.is_(None))
+            cur_stmt = cur_stmt.where(
+                FareRule.service_area_id.is_(None),
+                FareRule.city_code.is_(None),
+                FareRule.district_code.is_(None),
+            )
         current = (await self.db.execute(cur_stmt)).scalars().all()
+
+        pending = []
+        current_window = []
         for old in current:
+            start = old.effective_from
+            end = old.effective_until
+            if start and start.tzinfo is None:
+                start = start.replace(tzinfo=timezone.utc)
+            if end and end.tzinfo is None:
+                end = end.replace(tzinfo=timezone.utc)
+            if start and start > now and end is None:
+                pending.append(old)
+            elif (start is None or start <= now) and (end is None or end > now):
+                current_window.append(old)
+        superseded_schedule_ids: List[str] = []
+        for queued in pending:
+            # Activating another separately approved draft explicitly replaces
+            # the existing pending schedule for this exact tariff scope.
+            queued.is_active = False
+            queued.workflow_status = "APPROVED"
+            superseded_schedule_ids.append(queued.id)
+            self.audit(admin_id, "FARE_RULE_SCHEDULE_SUPERSEDED", "fare_rules", queued.id, {
+                "superseded_by_rule_id": rule.id,
+                "reason": "Replaced by a separately approved fare activation",
+            })
+
+        for old in current_window:
             old.effective_until = effective_from
+            # A future version remains effective only after its scheduled start;
+            # the previous version remains queryable until that exact instant.
             if effective_from <= now:
                 old.is_active = False
+
         rule.effective_from = effective_from
         rule.effective_until = None
         rule.is_active = True
         rule.workflow_status = "ACTIVE"
-        self.audit(admin_id, "FARE_RULE_ACTIVATION_SCHEDULED", "fare_rules", rule.id,
-                   {"effective_from": effective_from.isoformat(), "version": rule.version, "city_code": rule.city_code})
+        self.audit(admin_id, "FARE_RULE_ACTIVATION_SCHEDULED", "fare_rules", rule.id, {
+            "effective_from": effective_from.isoformat(),
+            "version": rule.version,
+            "service_area_id": rule.service_area_id,
+            "city_code": rule.city_code,
+            "district_code": rule.district_code,
+            "scheduled": effective_from > now,
+        })
         await self.db.commit()
-        return {"id": rule.id, "city_code": rule.city_code, "district_code": rule.district_code,
-                "workflow_status": rule.workflow_status, "is_active": True,
-                "effective_from": effective_from.isoformat(), "scheduled": effective_from > now}
+        return {
+            "id": rule.id,
+            "service_area_id": rule.service_area_id,
+            "city_code": rule.city_code,
+            "district_code": rule.district_code,
+            "workflow_status": rule.workflow_status,
+            "effective_status": "SCHEDULED" if effective_from > now else "ACTIVE",
+            "is_active": True,
+            "effective_from": effective_from.isoformat(),
+            "scheduled": effective_from > now,
+            "superseded_schedule_ids": superseded_schedule_ids,
+        }
 
     async def update_runtime_fare_rule(self, admin_id: str, category_identifier: str, values: Dict[str, Any]) -> Dict[str, Any]:
         """

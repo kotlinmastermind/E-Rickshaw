@@ -499,15 +499,27 @@ async def submit_driver_service_area_request(
                     MultiCityOperatingConfig.is_active.is_(True),
                 ).limit(1)
             )).scalar_one_or_none()
-            tariff_scope = FareRule.city_code == zone.city_code
-            if district_code:
-                tariff_scope = or_(
-                    tariff_scope,
-                    and_(
-                        FareRule.city_code.is_(None),
-                        FareRule.district_code == district_code,
-                    ),
-                )
+            tariff_scope = or_(
+                # Area-specific tariffs take precedence for this exact resolved boundary.
+                FareRule.service_area_id == zone.id,
+                # Then allow city overrides.
+                and_(
+                    FareRule.service_area_id.is_(None),
+                    FareRule.city_code == zone.city_code,
+                ),
+                # District defaults are shared by the district's cities and towns.
+                and_(
+                    FareRule.service_area_id.is_(None),
+                    FareRule.city_code.is_(None),
+                    FareRule.district_code == district_code,
+                ) if district_code else False,
+                # An explicit universal tariff is the final configured fallback.
+                and_(
+                    FareRule.service_area_id.is_(None),
+                    FareRule.city_code.is_(None),
+                    FareRule.district_code.is_(None),
+                ),
+            )
             tariff_id = (await db.execute(
                 select(FareRule.id)
                 .join(VehicleCategory, VehicleCategory.id == FareRule.category_id)

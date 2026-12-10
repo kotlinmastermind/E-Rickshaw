@@ -687,12 +687,29 @@ async def _build_operating_city_metrics(db: AsyncSession, city_codes: List[str])
             .where(func.upper(MultiCityOperatingConfig.city_code).in_(normalized_codes))
             .subquery()
         )
+        service_area_city_match = (
+            select(GeofenceZone.id)
+            .where(
+                GeofenceZone.id == FareRule.service_area_id,
+                GeofenceZone.zone_type == "SERVICE_AREA",
+                func.upper(GeofenceZone.city_code) == directory.c.city_code,
+            )
+            .exists()
+        )
         tariff_scope = or_(
-            func.upper(FareRule.city_code) == directory.c.city_code,
             and_(
+                FareRule.service_area_id.is_(None),
+                func.upper(FareRule.city_code) == directory.c.city_code,
+            ),
+            and_(
+                FareRule.service_area_id.is_(None),
                 FareRule.city_code.is_(None),
                 directory.c.district_code.is_not(None),
                 func.upper(FareRule.district_code) == directory.c.district_code,
+            ),
+            and_(
+                FareRule.service_area_id.is_not(None),
+                service_area_city_match,
             ),
         )
         fare_rows = (await db.execute(
@@ -946,13 +963,14 @@ class DriverDocumentReviewPayload(BaseModel):
 
 class CreateFareRulePayload(BaseModel):
     category_id: str
+    service_area_id: Optional[str] = Field(None, min_length=36, max_length=36)
     city_code: Optional[str] = Field(None, min_length=2, max_length=32)
     district_code: Optional[str] = Field(None, min_length=2, max_length=32)
     base_fare_cents: int = Field(..., ge=0)
     per_km_cents: int = Field(..., ge=0)
     per_minute_cents: int = Field(..., ge=0)
     minimum_fare_cents: int = Field(..., ge=0)
-    surge_multiplier: float = Field(default=1.0, ge=1.0)
+    surge_multiplier: float = Field(default=1.0, ge=1.0, le=5.0)
     fare_cap_cents: Optional[int] = Field(default=None, ge=0)
     inter_area_surcharge_cents: int = Field(default=0, ge=0)
     inter_city_surcharge_cents: int = Field(default=0, ge=0)
@@ -967,8 +985,11 @@ class CreateFareRulePayload(BaseModel):
 
     @model_validator(mode="after")
     def validate_fare_scope(self):
-        if not self.city_code and not self.district_code:
-            raise ValueError("Provide either city_code, district_code, or both for an explicit tariff scope.")
+        if self.service_area_id:
+            if self.city_code or self.district_code:
+                raise ValueError("Service-area tariffs cannot also declare a city or district scope.")
+        elif not self.city_code and not self.district_code:
+            raise ValueError("Provide a service_area_id, city_code, or district_code for an explicit tariff scope.")
         if self.city_code:
             self.city_code = self.city_code.strip().upper()
         if self.district_code:
@@ -1323,11 +1344,15 @@ async def list_fare_rules(
     include_drafts: bool = Query(False),
     city_code: Optional[str] = Query(None, min_length=2, max_length=32),
     district_code: Optional[str] = Query(None, min_length=2, max_length=32),
+    service_area_id: Optional[str] = Query(None, min_length=36, max_length=36),
     admin: User = Depends(get_current_admin),
     db: AsyncSession = Depends(get_db)
 ):
     return await AdminGovernanceService(db).list_fare_rules(
-        include_drafts=include_drafts, city_code=city_code, district_code=district_code
+        include_drafts=include_drafts,
+        city_code=city_code,
+        district_code=district_code,
+        service_area_id=service_area_id,
     )
 
 @router.post("/fares")
@@ -1338,8 +1363,11 @@ async def create_fare_rule(
 ):
     service = AdminGovernanceService(db)
     return await service.create_fare_draft(admin.id, {
-        "category_id": payload.category_id, "city_code": payload.city_code,
-        "district_code": payload.district_code, "base_fare_cents": payload.base_fare_cents,
+        "category_id": payload.category_id,
+        "service_area_id": payload.service_area_id,
+        "city_code": payload.city_code,
+        "district_code": payload.district_code,
+        "base_fare_cents": payload.base_fare_cents,
         "per_km_cents": payload.per_km_cents, "per_minute_cents": payload.per_minute_cents,
         "minimum_fare_cents": payload.minimum_fare_cents, "surge_multiplier": payload.surge_multiplier,
         "fare_cap_cents": getattr(payload, "fare_cap_cents", None),
@@ -3263,15 +3291,23 @@ async def approve_driver_service_area_request(
             MultiCityOperatingConfig.is_active.is_(True),
         ).limit(1)
     )).scalar_one_or_none()
-    tariff_scope = FareRule.city_code == zone.city_code
-    if district_code:
-        tariff_scope = or_(
-            tariff_scope,
-            and_(
-                FareRule.city_code.is_(None),
-                func.upper(FareRule.district_code) == str(district_code).strip().upper(),
-            ),
-        )
+    tariff_scope = or_(
+        FareRule.service_area_id == zone.id,
+        and_(
+            FareRule.service_area_id.is_(None),
+            FareRule.city_code == zone.city_code,
+        ),
+        and_(
+            FareRule.service_area_id.is_(None),
+            FareRule.city_code.is_(None),
+            func.upper(FareRule.district_code) == str(district_code).strip().upper(),
+        ) if district_code else False,
+        and_(
+            FareRule.service_area_id.is_(None),
+            FareRule.city_code.is_(None),
+            FareRule.district_code.is_(None),
+        ),
+    )
     active_tariff_id = (await db.execute(
         select(FareRule.id)
         .join(VehicleCategory, VehicleCategory.id == FareRule.category_id)
@@ -3295,8 +3331,8 @@ async def approve_driver_service_area_request(
             status_code=409,
             detail=(
                 "No active fare tariff matches this driver's assigned vehicle category "
-                f"for city '{zone.city_code}' or district '{district_code or 'unmapped'}'. "
-                "Configure a city override or district default before enabling service."
+                f"for service area '{zone.name}', city '{zone.city_code}', or district '{district_code or 'unmapped'}'. "
+                "Configure an area override, city override, district default, or explicit universal tariff before enabling service."
             ),
         )
 

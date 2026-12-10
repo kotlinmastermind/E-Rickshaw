@@ -53,7 +53,11 @@ class PoolService:
         if seats_requested > category.capacity:
             raise HTTPException(status_code=400, detail=f"This vehicle category supports up to {category.capacity} passengers.")
 
-        rule = await self.fare_service.get_active_rule_for_category(category_id, city_code=service_area.city_code)
+        rule = await self.fare_service.get_active_rule_for_category(
+            category_id,
+            city_code=service_area.city_code,
+            service_area_id=service_area.id,
+        )
         route = await self.maps_provider.get_route(pickup_lat, pickup_lng, dest_lat, dest_lng)
 
         # Baseline private solo calculation in minor units (paise/cents)

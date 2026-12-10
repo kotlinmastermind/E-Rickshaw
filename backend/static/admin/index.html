@@ -1025,6 +1025,13 @@
                         <select id="fare-draft-scope" onchange="onFareDraftScopeChange()" class="w-full bg-card border border-border rounded-xl px-3 py-2 text-xs text-white font-mono">
                             <option value="DISTRICT">District Default</option>
                             <option value="CITY">City Override</option>
+                            <option value="AREA">Service Area Override</option>
+                        </select>
+                    </div>
+                    <div id="fare-draft-area-wrap" class="lg:col-span-2 hidden">
+                        <label for="fare-draft-area" class="block text-[11px] text-slate-400 mb-1">Operational Service Area</label>
+                        <select id="fare-draft-area" class="w-full bg-card border border-border rounded-xl px-3 py-2 text-xs text-white font-mono">
+                            <option value="">Select a configured service area</option>
                         </select>
                     </div>
                     <div id="fare-draft-district-wrap" class="lg:col-span-2">
@@ -5553,10 +5560,53 @@
             }
         }
 
+        async function populateFareDraftAreaSelector(force = false) {
+            const select = document.getElementById('fare-draft-area');
+            if (!select || (!force && select.dataset.loaded === 'true')) return;
+            try {
+                const headers = {};
+                if (STATE.adminToken) headers.Authorization = 'Bearer ' + STATE.adminToken;
+                const response = await fetch('/api/v1/admin/geofences', {
+                    credentials: 'same-origin',
+                    headers,
+                    cache: 'no-store'
+                });
+                const payload = await response.json().catch(() => []);
+                if (!response.ok) throw new Error(payload.detail || 'Could not load service areas.');
+                STATE.geofences = Array.isArray(payload) ? payload : [];
+                const areas = STATE.geofences.filter((zone) =>
+                    zone.zone_type === 'SERVICE_AREA' && Boolean(zone.city_code)
+                );
+                const previous = select.value;
+                select.innerHTML = '<option value="">Select a configured service area</option>' +
+                    areas.map((zone) => {
+                        const status = zone.workflow_status || (zone.is_active ? 'ACTIVE' : 'DRAFT');
+                        const activeText = zone.is_active ? ' • ACTIVE' : ' • ' + status;
+                        return '<option value="' + escHtml(zone.id) + '">' +
+                            escHtml(zone.name) + ' (' + escHtml(zone.city_code) + ')' +
+                            escHtml(activeText) + '</option>';
+                    }).join('');
+                if (!areas.length) {
+                    select.innerHTML = '<option value="">No service-area boundary configured</option>';
+                } else if (previous && areas.some((zone) => zone.id === previous)) {
+                    select.value = previous;
+                }
+                select.disabled = areas.length === 0;
+                select.dataset.loaded = 'true';
+            } catch (error) {
+                select.innerHTML = '<option value="">Service areas could not be loaded</option>';
+                select.disabled = true;
+                select.dataset.loaded = 'false';
+                console.error('Fare service-area selector load failed:', error);
+            }
+        }
+
         function onFareDraftScopeChange() {
             const scope = document.getElementById('fare-draft-scope')?.value || 'DISTRICT';
             document.getElementById('fare-draft-city-wrap')?.classList.toggle('hidden', scope !== 'CITY');
             document.getElementById('fare-draft-district-wrap')?.classList.toggle('hidden', scope !== 'DISTRICT');
+            document.getElementById('fare-draft-area-wrap')?.classList.toggle('hidden', scope !== 'AREA');
+            if (scope === 'AREA') populateFareDraftAreaSelector();
         }
 
         function onTariffCityFilterChange(cityCode) {
@@ -5640,25 +5690,39 @@
             FARE_WORKFLOW_RULES.forEach((rule) => {
                 const tr = document.createElement('tr');
                 tr.className = 'hover:bg-surface/40';
-                const statusBadge = rule.workflow_status === 'ACTIVE' && rule.is_active
+                const visibleStatus = rule.effective_status || rule.workflow_status || 'INACTIVE';
+                const statusBadge = visibleStatus === 'ACTIVE'
                     ? '<span class="px-2 py-0.5 rounded bg-emerald-dim text-emerald-glow font-mono text-[10px] font-bold">ACTIVE</span>'
-                    : rule.workflow_status === 'APPROVED'
-                        ? '<span class="px-2 py-0.5 rounded bg-cyan-dim text-cyan-glow font-mono text-[10px] font-bold">APPROVED</span>'
-                        : rule.workflow_status === 'DRAFT'
-                            ? '<span class="px-2 py-0.5 rounded bg-amber-500/15 text-amber-300 font-mono text-[10px] font-bold">DRAFT</span>'
-                            : `<span class="px-2 py-0.5 rounded bg-slate-800 text-slate-400 font-mono text-[10px] font-bold">${escHtml(rule.workflow_status || 'INACTIVE')}</span>`;
+                    : visibleStatus === 'SCHEDULED'
+                        ? '<span class="px-2 py-0.5 rounded bg-cyan-dim text-cyan-glow font-mono text-[10px] font-bold">SCHEDULED</span>'
+                        : visibleStatus === 'APPROVED'
+                            ? '<span class="px-2 py-0.5 rounded bg-cyan-dim text-cyan-glow font-mono text-[10px] font-bold">APPROVED</span>'
+                            : visibleStatus === 'DRAFT'
+                                ? '<span class="px-2 py-0.5 rounded bg-amber-500/15 text-amber-300 font-mono text-[10px] font-bold">DRAFT</span>'
+                                : visibleStatus === 'EXPIRED'
+                                    ? '<span class="px-2 py-0.5 rounded bg-slate-800 text-slate-400 font-mono text-[10px] font-bold">EXPIRED</span>'
+                                    : `<span class="px-2 py-0.5 rounded bg-slate-800 text-slate-400 font-mono text-[10px] font-bold">${escHtml(visibleStatus)}</span>`;
 
                 const ratesText = `Base ₹${(Number(rule.base_fare_cents || 0) / 100).toFixed(0)} · ₹${(Number(rule.per_km_cents || 0) / 100).toFixed(1)}/km · ₹${(Number(rule.per_minute_cents || 0) / 100).toFixed(1)}/min · Min ₹${(Number(rule.minimum_fare_cents || 0) / 100).toFixed(0)} · ${(Number(rule.surge_multiplier || 1.0)).toFixed(1)}x`;
                 const inactiveCatBadge = rule.category_is_active === false ? ' <span class="text-[10px] text-rose-400">(Inactive Category)</span>' : '';
+                const effectiveText = rule.effective_from
+                    ? (visibleStatus === 'SCHEDULED' ? 'Starts ' : 'Effective ') + escHtml(String(rule.effective_from).slice(0, 16).replace('T', ' '))
+                    : 'Awaiting approval';
                 const governanceText = rule.approval_reason
-                    ? `${escHtml(rule.approval_reason)}`
-                    : (rule.effective_from ? `Effective ${escHtml(String(rule.effective_from).slice(0, 16).replace('T', ' '))}` : 'Awaiting approval');
+                    ? escHtml(rule.approval_reason) + '<div class="mt-1 text-[10px] text-slate-500">' + effectiveText + '</div>'
+                    : effectiveText;
 
                 let actionHtml = '<span class="text-[10px] text-slate-500 font-mono">—</span>';
                 if (rule.workflow_status === 'DRAFT') {
                     actionHtml = `<button type="button" data-approve-fare-id="${escHtml(rule.id)}" class="px-2.5 py-1 rounded-lg bg-cyan-glow text-black font-bold text-[11px] hover:opacity-90">Approve Draft</button>`;
                 } else if (rule.workflow_status === 'APPROVED') {
-                    actionHtml = `<button type="button" data-activate-fare-id="${escHtml(rule.id)}" class="px-2.5 py-1 rounded-lg bg-emerald-glow text-black font-bold text-[11px] hover:opacity-90">Activate Rule</button>`;
+                    actionHtml = `<div class="flex flex-col items-end gap-1.5">
+                        <input type="datetime-local" data-effective-from-id="${escHtml(rule.id)}" aria-label="Optional future activation time"
+                            class="max-w-[190px] bg-card border border-border rounded-lg px-2 py-1 text-[10px] text-white">
+                        <button type="button" data-activate-fare-id="${escHtml(rule.id)}" class="px-2.5 py-1 rounded-lg bg-emerald-glow text-black font-bold text-[11px] hover:opacity-90">Activate / Schedule</button>
+                    </div>`;
+                } else if (rule.workflow_status === 'ACTIVE' && rule.is_active && visibleStatus === 'SCHEDULED') {
+                    actionHtml = '<span class="text-[10px] text-cyan-300 font-mono font-bold">QUEUED</span>';
                 } else if (rule.workflow_status === 'ACTIVE' && rule.is_active) {
                     actionHtml = '<span class="text-[10px] text-emerald-400 font-mono font-bold">LIVE</span>';
                 }
@@ -5668,14 +5732,22 @@
                         <div class="font-semibold text-white">${escHtml(rule.category_name || '')} <span class="text-[10px] font-mono text-slate-400">v${Number(rule.version || 1)}</span>${inactiveCatBadge}</div>
                         <div class="text-[10px] font-mono text-cyan-glow/80">${escHtml(rule.category_code || '')}</div>
                     </td>
-                    <td class="p-3 font-mono text-slate-200">${escHtml(rule.city_code || (rule.district_code ? 'DISTRICT: ' + rule.district_code : 'UNIVERSAL'))}</td>
+                    <td class="p-3 font-mono text-slate-200">${escHtml(rule.service_area_name ? 'AREA: ' + rule.service_area_name : (rule.city_code || (rule.district_code ? 'DISTRICT: ' + rule.district_code : 'UNIVERSAL')))}</td>
                     <td class="p-3 font-mono text-[11px] text-slate-300">${escHtml(ratesText)}</td>
                     <td class="p-3">${statusBadge}</td>
                     <td class="p-3 text-[11px] text-slate-400">${governanceText}</td>
                     <td class="p-3 text-right whitespace-nowrap">${actionHtml}</td>
                 `;
                 tr.querySelector('[data-approve-fare-id]')?.addEventListener('click', () => approveFareDraft(rule.id));
-                tr.querySelector('[data-activate-fare-id]')?.addEventListener('click', () => activateFareDraft(rule.id));
+                tr.querySelector('[data-activate-fare-id]')?.addEventListener('click', () => {
+                    const raw = tr.querySelector('[data-effective-from-id]')?.value || '';
+                    const effectiveFrom = raw ? new Date(raw) : null;
+                    if (raw && (!effectiveFrom || Number.isNaN(effectiveFrom.getTime()))) {
+                        showToast('Enter a valid effective date and time.', 'error');
+                        return;
+                    }
+                    activateFareDraft(rule.id, effectiveFrom ? effectiveFrom.toISOString() : null);
+                });
                 tbody.appendChild(tr);
             });
         }
@@ -5703,9 +5775,23 @@
                 return [key, raw === '' ? NaN : Number(raw)];
             }));
 
+            const serviceAreaId = (document.getElementById('fare-draft-area')?.value || '').trim();
             let city = null;
             let targetDistrict = districtCode;
-            if (scope === 'CITY') {
+            if (scope === 'AREA') {
+                if (!serviceAreaId) {
+                    showToast('Select an existing operational service-area boundary before creating an area fare draft.', 'error');
+                    return;
+                }
+                const selectedArea = (STATE.geofences || []).find((zone) =>
+                    zone.id === serviceAreaId && zone.zone_type === 'SERVICE_AREA'
+                );
+                if (!selectedArea) {
+                    showToast('Selected service area is no longer available. Refresh the service-area list.', 'error');
+                    return;
+                }
+                targetDistrict = null;
+            } else if (scope === 'CITY') {
                 if (!cityCode) {
                     showToast('Select an active operating city for a city override.', 'error');
                     return;
@@ -5771,8 +5857,9 @@
                     headers,
                     body: JSON.stringify({
                         category_id: categoryId,
+                        service_area_id: scope === 'AREA' ? serviceAreaId : null,
                         city_code: scope === 'CITY' ? cityCode : null,
-                        district_code: targetDistrict,
+                        district_code: scope === 'AREA' ? null : targetDistrict,
                         base_fare_cents: Math.round(baseVal * 100),
                         per_km_cents: Math.round(perKmVal * 100),
                         per_minute_cents: Math.round(perMinVal * 100),
@@ -5803,7 +5890,10 @@
                     const el = document.getElementById(id);
                     if (el) el.value = '';
                 });
-                showToast('Fare draft v' + body.version + ' created for ' + (scope === 'CITY' ? cityCode : 'district ' + districtCode) + ' (DRAFT). Approve and activate explicitly when ready.');
+                const scopeLabel = scope === 'AREA'
+                    ? ((STATE.geofences || []).find((zone) => zone.id === serviceAreaId)?.name || 'selected service area')
+                    : (scope === 'CITY' ? cityCode : 'district ' + districtCode);
+                showToast('Fare draft v' + body.version + ' created for ' + scopeLabel + ' (DRAFT). Approve and activate explicitly when ready.');
                 await loadFareWorkflowRules();
             } catch (e) {
                 showToast('Network error while creating fare draft', 'error');
@@ -5837,7 +5927,7 @@
             }
         }
 
-        async function activateFareDraft(ruleId) {
+        async function activateFareDraft(ruleId, effectiveFrom = null) {
             try {
                 const headers = { 'Content-Type': 'application/json' };
                 if (STATE.adminToken) headers['Authorization'] = `Bearer ${STATE.adminToken}`;
@@ -5845,14 +5935,21 @@
                     method: 'POST',
                     credentials: 'same-origin',
                     headers,
-                    body: JSON.stringify({})
+                    body: JSON.stringify(effectiveFrom ? { effective_from: effectiveFrom } : {})
                 });
                 const body = await res.json().catch(() => ({}));
                 if (!res.ok) {
                     showToast(body.detail || 'Failed to activate fare rule', 'error');
                     return;
                 }
-                showToast(`Fare rule activated for ${body.city_code || 'city'}!`);
+                const supersededCount = Array.isArray(body.superseded_schedule_ids)
+                    ? body.superseded_schedule_ids.length : 0;
+                const scheduleNotice = supersededCount
+                    ? ' Replaced ' + supersededCount + ' previously scheduled version(s).'
+                    : '';
+                showToast((body.scheduled
+                    ? 'Fare rule scheduled from ' + String(body.effective_from || effectiveFrom).slice(0, 16).replace('T', ' ') + '.'
+                    : `Fare rule activated for ${body.city_code || (body.service_area_id ? 'service area' : 'tariff scope')}!`) + scheduleNotice);
                 await loadInitialData();
                 await loadFareWorkflowRules();
                 await loadOperatingCities();
@@ -8720,6 +8817,8 @@
                     return;
                 }
                 STATE.geofences = await res.json();
+                const fareAreaSelect = document.getElementById('fare-draft-area');
+                if (fareAreaSelect) fareAreaSelect.dataset.loaded = 'false';
                 renderGeofencesTable();
                 renderGeofencePolygons();
                 updateSurgeZoneDropdown();

@@ -369,6 +369,11 @@ class FareRule(Base):
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=generate_uuid)
     category_id: Mapped[str] = mapped_column(String(36), ForeignKey("vehicle_categories.id"), nullable=False, index=True)
     city_code: Mapped[Optional[str]] = mapped_column(String(32), nullable=True, index=True)
+    # Area tariffs override city and district defaults for one operational boundary.
+    service_area_id: Mapped[Optional[str]] = mapped_column(
+        String(36), ForeignKey("geofence_zones.id", name="fk_fare_rules_service_area_id_geofence_zones", ondelete="RESTRICT"),
+        nullable=True, index=True
+    )
     # A district tariff is inherited by its cities unless a city-specific rule exists.
     district_code: Mapped[Optional[str]] = mapped_column(String(32), nullable=True, index=True)
     version: Mapped[int] = mapped_column(Integer, default=1)
@@ -398,23 +403,29 @@ class FareRule(Base):
     approved_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
     approval_reason: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
 
-    # Keep ORM metadata aligned with the PostgreSQL partial unique index created by migration 0004.
+    # Fare versions are selected by their effective-time windows. Multiple
+    # active rows may coexist only when their effective windows do not overlap.
     __table_args__ = (
         Index(
-            "uq_fare_rules_active_category_city",
+            "ix_fare_rules_active_category_city_scope",
             "category_id",
             "city_code",
-            unique=True,
-            postgresql_where=text("is_active = TRUE"),
-            sqlite_where=text("is_active = 1"),
+            postgresql_where=text("is_active = TRUE AND city_code IS NOT NULL AND service_area_id IS NULL"),
+            sqlite_where=text("is_active = 1 AND city_code IS NOT NULL AND service_area_id IS NULL"),
         ),
         Index(
-            "uq_fare_rules_active_category_district",
+            "ix_fare_rules_active_category_district_scope",
             "category_id",
             "district_code",
-            unique=True,
-            postgresql_where=text("is_active = TRUE AND city_code IS NULL AND district_code IS NOT NULL"),
-            sqlite_where=text("is_active = 1 AND city_code IS NULL AND district_code IS NOT NULL"),
+            postgresql_where=text("is_active = TRUE AND city_code IS NULL AND district_code IS NOT NULL AND service_area_id IS NULL"),
+            sqlite_where=text("is_active = 1 AND city_code IS NULL AND district_code IS NOT NULL AND service_area_id IS NULL"),
+        ),
+        Index(
+            "ix_fare_rules_active_category_service_area_scope",
+            "category_id",
+            "service_area_id",
+            postgresql_where=text("is_active = TRUE AND service_area_id IS NOT NULL"),
+            sqlite_where=text("is_active = 1 AND service_area_id IS NOT NULL"),
         ),
     )
 
