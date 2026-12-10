@@ -266,9 +266,17 @@ async def test_future_fare_activation_preserves_current_rule_and_blocks_second_p
         "effective_from": datetime.now(timezone.utc),
     })
     await service.approve_fare_draft(admin.id, another["id"], "Approved second future revision")
-    with pytest.raises(HTTPException) as pending:
-        await service.activate_fare_draft(
-            admin.id, another["id"], activation_at + timedelta(days=1)
-        )
-    assert pending.value.status_code == 409
-    assert "future activation is already scheduled" in pending.value.detail.lower()
+    replacement_at = activation_at + timedelta(days=1)
+    replacement = await service.activate_fare_draft(
+        admin.id, another["id"], replacement_at
+    )
+    assert replacement["scheduled"] is True
+    assert replacement["superseded_schedule_ids"] == [draft["id"]]
+    scheduled_rule = await db_session.get(FareRule, draft["id"])
+    assert scheduled_rule.workflow_status == "APPROVED"
+    assert scheduled_rule.is_active is False
+    await db_session.refresh(current)
+    current_until = current.effective_until
+    if current_until and current_until.tzinfo is None:
+        current_until = current_until.replace(tzinfo=timezone.utc)
+    assert current_until == replacement_at
