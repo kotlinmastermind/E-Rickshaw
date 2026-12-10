@@ -1,7 +1,14 @@
 import json
+import math
 from pathlib import Path
 
-from shapely.geometry import shape
+import pytest
+from shapely.geometry import Polygon, shape
+
+from scripts.validate_bihar_district_boundaries import (
+    MAX_POLYGON_VERTICES,
+    _validate_polygon_vertex_limit,
+)
 
 from backend.application.services.admin_governance_service import AdminGovernanceService
 
@@ -13,6 +20,28 @@ EXPECTED = {
     "SAMASTIPUR": "221",
     "SARAN": "219",
 }
+
+
+def test_boundary_vertex_limit_counts_exterior_and_interior_rings():
+    exterior = [(0.0, 0.0), (10.0, 0.0), (10.0, 10.0), (0.0, 10.0), (0.0, 0.0)]
+    unique_hole_points = MAX_POLYGON_VERTICES - len(exterior)
+    hole = [
+        (
+            5.0 + math.cos(2.0 * math.pi * index / unique_hole_points),
+            5.0 + math.sin(2.0 * math.pi * index / unique_hole_points),
+        )
+        for index in range(unique_hole_points)
+    ]
+    hole.append(hole[0])
+    polygon = Polygon(exterior, [hole])
+
+    assert polygon.is_valid
+    assert len(polygon.exterior.coords) < MAX_POLYGON_VERTICES
+    assert len(polygon.interiors[0].coords) < MAX_POLYGON_VERTICES
+    assert len(polygon.exterior.coords) + len(polygon.interiors[0].coords) == MAX_POLYGON_VERTICES + 1
+
+    with pytest.raises(ValueError, match="across exterior and interior rings"):
+        _validate_polygon_vertex_limit("TEST_DISTRICT", polygon)
 
 
 def test_nic_bihar_district_source_preserves_four_valid_epsg4326_polygons():
