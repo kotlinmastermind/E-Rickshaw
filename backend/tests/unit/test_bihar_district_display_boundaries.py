@@ -8,7 +8,7 @@ import pytest
 from shapely.geometry import shape
 
 from backend.api.routes.location import (
-    _BIHAR_DISTRICT_DISPLAY_GEOJSON_GZ,
+    _BIHAR_DISTRICT_DISPLAY_GEOJSON_GZ_B64,
     get_bihar_district_display_boundaries,
 )
 
