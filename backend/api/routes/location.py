@@ -2,6 +2,7 @@
 Location & Maps API Routes.
 Exposes Features 426-446 for Customer and Chauffeur mobile apps and web clients.
 """
+import base64
 import gzip
 from pathlib import Path
 from typing import Optional, List, Dict, Any
@@ -34,7 +35,7 @@ _BIHAR_DISTRICT_DISPLAY_GEOJSON_GZ = (
     / "geofences"
     / "bihar"
     / "soi_display"
-    / "bihar_four_districts_display_epsg4326.geojson.gz"
+    / "bihar_four_districts_display_epsg4326.geojson.gz.b64"
 )
 
 
@@ -48,7 +49,8 @@ async def get_bihar_district_display_boundaries():
     use reviewed, approved database service areas.
     """
     try:
-        compressed = _BIHAR_DISTRICT_DISPLAY_GEOJSON_GZ.read_bytes()
+        compressed_base64 = _BIHAR_DISTRICT_DISPLAY_GEOJSON_GZ.read_text(encoding="ascii").strip()
+        compressed = base64.b64decode(compressed_base64, validate=True)
         payload = gzip.decompress(compressed)
     except FileNotFoundError as exc:
         raise HTTPException(
