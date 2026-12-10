@@ -409,7 +409,7 @@ async def get_live_mobility_feed(
     formatted_tariffs = []
     for rule in fare_rows:
         category = category_by_id.get(rule.category_id)
-        if not category or category.code == "BIKE":
+        if not category:
             continue
         base_fare = rule.base_fare_cents / 100.0
         per_km = rule.per_km_cents / 100.0
