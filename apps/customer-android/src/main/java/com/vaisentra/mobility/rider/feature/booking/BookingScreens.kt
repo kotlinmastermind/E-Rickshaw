@@ -850,7 +850,8 @@ fun MapHomeScreen(onNavigate: (String) -> Unit) {
                     ) {
                         items(categories, key = { it.id }) { cat ->
                             val rule = fareRules.firstOrNull { it.categoryId == cat.id }
-                            val subLabel = if (rule != null) "₹${rule.baseFareRupees} Base" else "${cat.capacity} Seats"
+                            val seatUnit = if (cat.capacity == 1) "Seat" else "Seats"
+                            val subLabel = if (rule != null) "₹${rule.baseFareRupees} Base" else "${cat.capacity} $seatUnit"
 
                             Box(
                                 modifier = Modifier
@@ -2546,7 +2547,7 @@ fun VehicleFareMatrixScreen(onNavigate: (String) -> Unit) {
                                 val tripScope = tier.estimate?.tripScope?.uppercase()
                                 val surcharge = tier.estimate?.interAreaSurchargeRupees ?: 0.0
                                 val subtitleText = buildString {
-                                    append("${tier.capacity} Seats")
+                                    append("${tier.capacity} ${if (tier.capacity == 1) "Seat" else "Seats"}")
                                     if (etaMins != null && etaMins > 0) append(" • $etaMins min")
                                     when (tripScope) {
                                         "CROSS_AREA" -> append(" • Cross-Area")
