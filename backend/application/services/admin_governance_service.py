@@ -683,6 +683,11 @@ class AdminGovernanceService:
         return result
 
     async def create_fare_draft(self, admin_id: str, values: Dict[str, Any]) -> Dict[str, Any]:
+        bind = self.db.get_bind()
+        if bind.dialect.name == "postgresql":
+            # Serialize version allocation so concurrent admins cannot create the
+            # same category/scope version number.
+            await self.db.execute(text("SELECT pg_advisory_xact_lock(20261210, 1)"))
         category = await self.db.get(VehicleCategory, values["category_id"])
         if not category:
             raise HTTPException(404, "Vehicle category not found.")
