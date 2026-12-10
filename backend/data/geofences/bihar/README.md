@@ -30,4 +30,4 @@ python scripts/validate_bihar_district_boundaries.py --write-report
 python scripts/validate_bihar_district_boundaries.py --check
 ```
 
-The validator records the source SHA-256, validates district identity and polygon topology, and measures pairwise intersection areas on the WGS84 ellipsoid using Shapely and `pyproj.Geod`. CI runs `--check` so a source/report drift or newly introduced overlap fails the backend job. The report is deterministic for the fixed source retrieval date; it does not modify the GeoJSON, resolve overlaps, seed the database, or authorize activation.
+The validator records the source SHA-256, validates district identity and polygon topology, enforces the 10,000-coordinate activation limit across each polygon’s exterior and all interior rings, and reports exterior, interior, and total vertex counts. It measures pairwise intersection areas on the WGS84 ellipsoid using Shapely and `pyproj.Geod`. CI runs `--check` so a source/report drift or newly introduced overlap fails the backend job. The report is deterministic for the fixed source retrieval date; it does not modify the GeoJSON, resolve overlaps, seed the database, or authorize activation.
