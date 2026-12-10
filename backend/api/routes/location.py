@@ -5,6 +5,7 @@ Exposes Features 426-446 for Customer and Chauffeur mobile apps and web clients.
 import base64
 import gzip
 import json
+import math
 from pathlib import Path
 import zlib
 from typing import Optional, List, Dict, Any
@@ -40,6 +41,29 @@ _BIHAR_DISTRICT_DISPLAY_GEOJSON_GZ_B64 = (
     / "bihar_38_districts_display_epsg4326.geojson.gz.b64"
 )
 
+
+_BIHAR_SUBDISTRICT_DISPLAY_GEOJSON_GZ_B64 = (
+    Path(__file__).resolve().parents[2]
+    / "data"
+    / "geofences"
+    / "bihar"
+    / "soi_subdistrict_display"
+    / "bihar_79_subdistricts_display_epsg4326.geojson.gz.b64"
+)
+
+
+_BIHAR_SUBDISTRICT_CODES_BY_DISTRICT = {
+    "219": {f"{code:05d}" for code in range(1248, 1268)},
+    "220": {f"{code:05d}" for code in range(1268, 1284)},
+    "221": {f"{code:05d}" for code in range(1284, 1304)},
+    "230": {f"{code:05d}" for code in range(1398, 1421)},
+}
+_BIHAR_SUBDISTRICT_NAMES_BY_DISTRICT = {
+    "219": "Saran",
+    "220": "Vaishali",
+    "221": "Samastipur",
+    "230": "Patna",
+}
 
 def _promote_samastipur_simplified_ring_for_display(payload: bytes) -> bytes:
     """Fill Samastipur only when its simplified source line is a valid ring.
@@ -146,6 +170,114 @@ async def get_bihar_district_display_boundaries():
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="Bihar district display reference could not be read.",
         ) from exc
+
+    return Response(
+        content=payload,
+        media_type="application/geo+json",
+        headers={
+            "Cache-Control": "public, max-age=86400, stale-while-revalidate=3600",
+            "X-Geo-Reference-Only": "true",
+            "X-Operational-Use-Allowed": "false",
+        },
+    )
+
+
+@router.get("/bihar/subdistrict-boundaries", include_in_schema=True)
+async def get_bihar_subdistrict_display_boundaries():
+    """Return 79 Bihar subdistrict reference polygons for Admin Map display only.
+
+    This layer is not an operational geofence source. It is intentionally
+    disconnected from booking, serviceability, fares, dispatch and activation.
+    """
+    try:
+        compressed_base64 = _BIHAR_SUBDISTRICT_DISPLAY_GEOJSON_GZ_B64.read_text(
+            encoding="ascii"
+        ).strip()
+        compressed = base64.b64decode(compressed_base64, validate=True)
+        payload = gzip.decompress(compressed)
+        document = json.loads(payload)
+    except FileNotFoundError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Bihar subdistrict display reference is unavailable.",
+        ) from exc
+    except (OSError, ValueError, EOFError, zlib.error, json.JSONDecodeError) as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Bihar subdistrict display reference could not be read.",
+        ) from exc
+
+    metadata = document.get("source_metadata", {}) if isinstance(document, dict) else {}
+    features = document.get("features") if isinstance(document, dict) else None
+    if (
+        not isinstance(document, dict)
+        or not isinstance(metadata, dict)
+        or document.get("type") != "FeatureCollection"
+        or metadata.get("source_layer") != "Subdistrict_Boundary"
+        or metadata.get("target_crs") != "EPSG:4326"
+        or metadata.get("state_lgd") != "10"
+        or metadata.get("district_count") != 4
+        or metadata.get("subdistrict_count") != 79
+        or metadata.get("operational_use_allowed") is not False
+        or not isinstance(features, list)
+        or len(features) != 79
+        or not isinstance(document.get("bbox"), list)
+        or len(document["bbox"]) != 4
+        or not all(
+            isinstance(value, (int, float)) and math.isfinite(value)
+            for value in document["bbox"]
+        )
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Bihar subdistrict reference failed its 79-feature display-only data contract.",
+        )
+
+    received_by_district: dict[str, set[str]] = {
+        district_code: set()
+        for district_code in _BIHAR_SUBDISTRICT_CODES_BY_DISTRICT
+    }
+    for feature in features:
+        if not isinstance(feature, dict) or not isinstance(feature.get("geometry"), dict):
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Bihar subdistrict reference contains an invalid feature.",
+            )
+        properties = feature.get("properties", {})
+        if not isinstance(properties, dict):
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Bihar subdistrict reference contains invalid feature properties.",
+            )
+        district_code = str(properties.get("district_lgd", ""))
+        code = str(properties.get("subdistrict_lgd", ""))
+        if (
+            district_code not in received_by_district
+            or code not in _BIHAR_SUBDISTRICT_CODES_BY_DISTRICT[district_code]
+            or code in received_by_district[district_code]
+            or properties.get("district") != _BIHAR_SUBDISTRICT_NAMES_BY_DISTRICT[district_code]
+            or not isinstance(properties.get("subdistrict"), str)
+            or not properties["subdistrict"].strip()
+            or properties.get("state_lgd") != "10"
+            or properties.get("operational_use_allowed") is not False
+            or properties.get("subdistrict_type_status") != "NOT_SPECIFIED_IN_SOURCE"
+            or properties.get("subdistrict_type") is not None
+            or feature.get("geometry", {}).get("type") not in ("Polygon", "MultiPolygon")
+        ):
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Bihar subdistrict reference contains an invalid identity, geometry type, or use flag.",
+            )
+        received_by_district[district_code].add(code)
+
+    if any(
+        received_by_district[district_code] != expected_codes
+        for district_code, expected_codes in _BIHAR_SUBDISTRICT_CODES_BY_DISTRICT.items()
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Bihar subdistrict reference is missing one or more expected LGD units.",
+        )
 
     return Response(
         content=payload,
