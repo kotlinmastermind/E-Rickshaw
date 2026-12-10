@@ -148,7 +148,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--input-zip", required=True, type=Path)
     parser.add_argument("--output", required=True, type=Path)
-    parser.add_argument("--tolerance-m", type=float, default=300.0)
+    parser.add_argument("--tolerance-m", type=float, default=500.0)
     parser.add_argument("--write-report", type=Path, required=True)
     args = parser.parse_args()
     report = generate(args.input_zip.resolve(), args.output.resolve(), args.tolerance_m)
