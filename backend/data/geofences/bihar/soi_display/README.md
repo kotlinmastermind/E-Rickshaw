@@ -40,7 +40,6 @@ Install the optional GIS generation dependency `pyshp>=2.3,<3.0` alongside the b
 python scripts/prepare_soi_bihar_admin_display.py \
   --input-zip /path/to/official-soi-bihar-abdb.zip \
   --output backend/data/geofences/bihar/soi_display/bihar_four_districts_display_epsg4326.geojson.gz \
-  --gzip-output \
   --write-report backend/data/geofences/bihar/soi_display/validation_report.json
 ```
 
