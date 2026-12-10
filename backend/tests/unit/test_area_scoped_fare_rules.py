@@ -5,7 +5,6 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 from fastapi import HTTPException
-from sqlalchemy import select
 
 from backend.application.services.admin_governance_service import AdminGovernanceService
 from backend.application.services.fare_service import FareService
@@ -246,7 +245,10 @@ async def test_future_fare_activation_preserves_current_rule_and_blocks_second_p
 
     await db_session.refresh(current)
     assert current.is_active is True
-    assert current.effective_until == activation_at
+    current_until = current.effective_until
+    if current_until and current_until.tzinfo is None:
+        current_until = current_until.replace(tzinfo=timezone.utc)
+    assert current_until == activation_at
     resolved = await FareService(db_session).get_active_rule_for_category(
         category.id, city_code=city.city_code, district_code=city.district_code
     )
