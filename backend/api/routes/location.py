@@ -5,6 +5,7 @@ Exposes Features 426-446 for Customer and Chauffeur mobile apps and web clients.
 import base64
 import gzip
 from pathlib import Path
+import zlib
 from typing import Optional, List, Dict, Any
 from datetime import datetime, timezone, timedelta
 from fastapi import APIRouter, Body, Query, HTTPException, status, Depends
@@ -29,7 +30,7 @@ from backend.infrastructure.database.session import get_db
 router = APIRouter(prefix="/location", tags=["Location & Maps"])
 
 
-_BIHAR_DISTRICT_DISPLAY_GEOJSON_GZ = (
+_BIHAR_DISTRICT_DISPLAY_GEOJSON_GZ_B64 = (
     Path(__file__).resolve().parents[2]
     / "data"
     / "geofences"
@@ -57,7 +58,7 @@ async def get_bihar_district_display_boundaries():
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="Bihar district display reference is unavailable.",
         ) from exc
-    except OSError as exc:
+    except (OSError, ValueError, EOFError, zlib.error) as exc:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="Bihar district display reference could not be read.",
