@@ -50,7 +50,7 @@ async def get_bihar_district_display_boundaries():
     use reviewed, approved database service areas.
     """
     try:
-        compressed_base64 = _BIHAR_DISTRICT_DISPLAY_GEOJSON_GZ.read_text(encoding="ascii").strip()
+        compressed_base64 = _BIHAR_DISTRICT_DISPLAY_GEOJSON_GZ_B64.read_text(encoding="ascii").strip()
         compressed = base64.b64decode(compressed_base64, validate=True)
         payload = gzip.decompress(compressed)
     except FileNotFoundError as exc:
