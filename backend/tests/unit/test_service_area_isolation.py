@@ -55,6 +55,31 @@ async def test_driver_must_have_explicit_active_service_area_assignment(db_sessi
 
 
 @pytest.mark.asyncio
+async def test_active_service_area_with_non_active_workflow_state_blocks_dispatch(db_session):
+    inconsistent = GeofenceZone(
+        name="Inconsistent lifecycle test area",
+        zone_type="SERVICE_AREA",
+        city_code="LIFECYCLE_TEST",
+        state_code="BR",
+        coordinates_json='[{"lat":25.0,"lng":85.0},{"lat":25.2,"lng":85.0},{"lat":25.2,"lng":85.2},{"lat":25.0,"lng":85.2}]',
+        is_active=True,
+        workflow_status="APPROVED",
+    )
+    db_session.add(inconsistent)
+    await db_session.commit()
+
+    with pytest.raises(HTTPException) as error:
+        await ServiceAreaService(db_session).evaluate_route_serviceability(
+            pickup_lat=25.1,
+            pickup_lng=85.1,
+            destination_lat=25.15,
+            destination_lng=85.15,
+        )
+    assert error.value.status_code == 503
+    assert "inconsistent approval state" in error.value.detail
+
+
+@pytest.mark.asyncio
 async def test_service_area_route_rejects_cross_area_and_inactive_area(db_session):
     service = ServiceAreaService(db_session)
 
@@ -564,4 +589,11 @@ async def test_service_area_booking_lock_and_admin_for_update_protection(db_sess
     assert inactive_exc.value.status_code == 409
 
     delhi_area.is_active = True
+    delhi_area.workflow_status = "APPROVED"
+    await db_session.commit()
+    with pytest.raises(HTTPException) as lifecycle_exc:
+        await ServiceAreaService(db_session).lock_active_service_area_for_booking(delhi_area.id)
+    assert lifecycle_exc.value.status_code == 409
+
+    delhi_area.workflow_status = "ACTIVE"
     await db_session.commit()
