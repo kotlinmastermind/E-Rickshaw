@@ -354,14 +354,14 @@
             <div id="command-map" class="flex-1 w-full h-full z-0"></div>
             <div id="bihar-boundary-legend" class="absolute bottom-6 left-6 z-20 pointer-events-none">
                 <div class="glass-panel rounded-xl border border-border/70 px-3 py-2.5 shadow-xl space-y-1.5">
-                    <p class="text-[10px] font-bold uppercase tracking-wider text-slate-200">Bihar district reference · Survey of India</p>
+                    <p class="text-[10px] font-bold uppercase tracking-wider text-slate-200">Bihar · all 38 district references</p>
                     <div class="flex items-center gap-2 text-[10px] text-slate-300">
                         <span class="inline-block w-6 border-t-2 border-emerald-400"></span>
-                        Source polygon · display layer
+                        District boundary · display layer
                     </div>
                     <div class="flex items-center gap-2 text-[10px] text-amber-200">
                         <span class="inline-block w-6 border-t-2 border-dashed border-amber-400"></span>
-                        Samastipur · outline only
+                        Samastipur · invalid source · outline only
                     </div>
                     <p class="max-w-64 text-[9px] leading-snug text-slate-400">Reference only. Booking and dispatch use approved operational geofences.</p>
                 </div>
@@ -4197,25 +4197,59 @@
                     throw new Error('Bihar district reference request failed (' + response.status + ').');
                 }
                 const document = await response.json();
+                const expectedCodes = new Set(
+                    Array.from({ length: 38 }, (_, index) => String(203 + index))
+                );
+                const receivedCodes = new Set();
                 if (document?.type !== 'FeatureCollection' ||
                     document?.source_metadata?.target_crs !== 'EPSG:4326' ||
+                    document?.source_metadata?.district_count !== 38 ||
                     document?.source_metadata?.operational_use_allowed !== false ||
-                    !Array.isArray(document.features) || document.features.length !== 4) {
-                    throw new Error('Bihar district reference failed its display-only data contract.');
+                    !Array.isArray(document.features) || document.features.length !== 38 ||
+                    !Array.isArray(document.bbox) || document.bbox.length !== 4 ||
+                    !document.bbox.every(Number.isFinite)) {
+                    throw new Error('Bihar district reference failed its 38-district display-only data contract.');
+                }
+                for (const feature of document.features) {
+                    const properties = feature?.properties || {};
+                    const code = String(properties.district_lgd || '');
+                    if (!expectedCodes.has(code) || receivedCodes.has(code) ||
+                        properties.state_lgd !== '10' ||
+                        !String(properties.district || '').trim() ||
+                        properties.operational_use_allowed !== false) {
+                        throw new Error('Bihar district identity or display-only metadata is invalid.');
+                    }
+                    receivedCodes.add(code);
+                    const geometryType = feature?.geometry?.type;
+                    if (properties.render_mode === 'POLYGON') {
+                        if (!['Polygon', 'MultiPolygon'].includes(geometryType)) {
+                            throw new Error('Polygon render mode has an incompatible geometry type.');
+                        }
+                    } else if (properties.render_mode === 'OUTLINE_ONLY') {
+                        if (!['LineString', 'MultiLineString'].includes(geometryType)) {
+                            throw new Error('Outline-only render mode has an incompatible geometry type.');
+                        }
+                    } else {
+                        throw new Error('Unknown Bihar district render mode.');
+                    }
+                }
+                if (receivedCodes.size !== expectedCodes.size ||
+                    [...expectedCodes].some(code => !receivedCodes.has(code))) {
+                    throw new Error('The Bihar district reference is missing one or more LGD districts.');
                 }
                 const samastipur = document.features.find(
                     feature => String(feature?.properties?.district_lgd) === '221'
                 );
+                const outlineOnlyFeatures = document.features.filter(
+                    feature => feature?.properties?.render_mode === 'OUTLINE_ONLY'
+                );
                 if (!samastipur ||
                     samastipur.properties.render_mode !== 'OUTLINE_ONLY' ||
-                    samastipur.properties.operational_use_allowed !== false ||
-                    !['LineString', 'MultiLineString'].includes(samastipur.geometry?.type)) {
-                    throw new Error('Samastipur must remain outline-only because its source polygon is invalid.');
-                }
-                if (document.features.some(feature =>
-                    feature?.properties?.operational_use_allowed !== false
-                )) {
-                    throw new Error('Operational geometry was found in a display-only source.');
+                    samastipur.properties.geometry_status !== 'INVALID_SELF_INTERSECTION_OUTLINE_ONLY' ||
+                    !['LineString', 'MultiLineString'].includes(samastipur.geometry?.type) ||
+                    outlineOnlyFeatures.length !== 1 ||
+                    outlineOnlyFeatures[0] !== samastipur) {
+                    throw new Error('Samastipur must remain the only outline-only district because its source polygon is invalid.');
                 }
 
                 const existing = STATE.map.getSource(sourceId);
@@ -4232,13 +4266,7 @@
                         source: sourceId,
                         filter: ['==', ['get', 'render_mode'], 'POLYGON'],
                         paint: {
-                            'fill-color': [
-                                'match', ['get', 'district_lgd'],
-                                '219', '#38BDF8',
-                                '220', '#34D399',
-                                '230', '#A78BFA',
-                                '#94A3B8'
-                            ],
+                            'fill-color': '#0E7490',
                             'fill-opacity': 0.055
                         }
                     });
@@ -4291,6 +4319,16 @@
                             'text-halo-width': 1.3
                         }
                     });
+                }
+                if (!STATE.mapHasFitLiveEntities) {
+                    const [west, south, east, north] = document.bbox;
+                    if (west < east && south < north) {
+                        STATE.map.fitBounds([[west, south], [east, north]], {
+                            padding: { top: 112, right: 72, bottom: 96, left: 72 },
+                            maxZoom: 6.5,
+                            duration: 0
+                        });
+                    }
                 }
                 if (STATE.biharDistrictClickMap !== STATE.map) {
                     STATE.map.on('click', 'soi-bihar-districts-fill', event => {

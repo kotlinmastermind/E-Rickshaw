@@ -36,7 +36,7 @@ _BIHAR_DISTRICT_DISPLAY_GEOJSON_GZ_B64 = (
     / "geofences"
     / "bihar"
     / "soi_display"
-    / "bihar_four_districts_display_epsg4326.geojson.gz.b64"
+    / "bihar_38_districts_display_epsg4326.geojson.gz.b64"
 )
 
 
