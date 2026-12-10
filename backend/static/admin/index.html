@@ -8812,6 +8812,8 @@
                     return;
                 }
                 STATE.geofences = await res.json();
+                const fareAreaSelect = document.getElementById('fare-draft-area');
+                if (fareAreaSelect) fareAreaSelect.dataset.loaded = 'false';
                 renderGeofencesTable();
                 renderGeofencePolygons();
                 updateSurgeZoneDropdown();
