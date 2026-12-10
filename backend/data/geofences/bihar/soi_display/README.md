@@ -10,9 +10,12 @@ source asset and its operational-topology validation report.
 - 38 unique Bihar district LGD codes: 203–240.
 - 37 valid source polygon/multipolygon features.
 - Samastipur (LGD 221): the supplied source polygon has a ring self-intersection.
-  Its rings are exposed as outline-only linework; the map must not fill it.
-- The asset contains no booking/serviceability, fare, dispatch, driver or
-  geofence activation logic.
+  The compressed source asset preserves its simplified ring as linework. The
+  read-only API promotes it to a display polygon only after closed-ring,
+  simplicity, polygon-validity and unchanged-boundary checks pass.
+- The rendered feature remains explicitly display-only; it is not an approved
+  operational geofence or a source of booking/serviceability, fare, dispatch,
+  driver or geofence-activation decisions.
 
 ## Provenance
 
@@ -36,17 +39,24 @@ cadastral/administrative boundary data.
 
 Valid district geometries are simplified by 1,000 metres in the source projected
 CRS for 1:1M-scale admin-map display and then transformed to EPSG:4326. The
-invalid Samastipur source polygon is **not repaired**: all exterior/interior
-rings are converted to linework, simplified, and exposed as `LineString` or
-`MultiLineString` with `render_mode=OUTLINE_ONLY`. No source shapefile
-geometry is mutated.
+invalid Samastipur source polygon is **not repaired or mutated** in the
+reproducible source asset: its simplified ring is retained as a `LineString`.
+
+At request time, the read-only API promotes that line to a display `Polygon`
+only when all checks pass: it is a closed ring, it is simple (has no
+self-intersection), the constructed polygon is valid and has positive area,
+and its boundary is exactly equal to the stored linework. If any check fails,
+the API leaves Samastipur as outline-only linework. The current 1,000-metre
+simplified ring passes these checks, so the Admin Map fills Samastipur without
+moving or inventing boundary coordinates. The original source validity reason
+is retained in feature metadata.
 
 The reproducible generator writes deterministic gzip GeoJSON plus a base64
-text sidecar. The API reads the sidecar, decodes/decompresses it, and returns
-normal GeoJSON. The validation report records SHA-256 hashes for both
-representations and requires all 38 LGD identities. The Admin Map validates the
-38-feature contract and fits the full Bihar extent only when live fleet markers
-have not already claimed the map camera.
+text sidecar. The API reads the sidecar, applies the guarded display promotion,
+and returns normal GeoJSON. The validation report records SHA-256 hashes for
+the raw source representations and requires all 38 LGD identities. The Admin
+Map validates the 38-feature contract and fits the full Bihar extent only
+when live fleet markers have not already claimed the map camera.
 
 ## API and use restrictions
 
