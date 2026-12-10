@@ -354,16 +354,20 @@
             <div id="command-map" class="flex-1 w-full h-full z-0"></div>
             <div id="bihar-boundary-legend" class="absolute bottom-6 left-6 z-20 pointer-events-none">
                 <div class="glass-panel rounded-xl border border-border/70 px-3 py-2.5 shadow-xl space-y-1.5">
-                    <p class="text-[10px] font-bold uppercase tracking-wider text-slate-200">Bihar · all 38 district references</p>
+                    <p class="text-[10px] font-bold uppercase tracking-wider text-slate-200">Bihar · 38 districts + 79 subdistricts (4 districts)</p>
                     <div class="flex items-center gap-2 text-[10px] text-slate-300">
                         <span class="inline-block w-6 border-t-2 border-emerald-400"></span>
                         District boundary · display layer
+                    </div>
+                    <div class="flex items-center gap-2 text-[10px] text-violet-200">
+                        <span class="inline-block w-6 border-t-2 border-violet-400"></span>
+                        Subdistrict boundary · zoomed view
                     </div>
                     <div class="flex items-center gap-2 text-[10px] text-cyan-200">
                         <span class="inline-block w-6 border-t-2 border-cyan-400"></span>
                         Samastipur · validated display polygon
                     </div>
-                    <p class="max-w-64 text-[9px] leading-snug text-slate-400">Reference only. Booking and dispatch use approved operational geofences.</p>
+                    <p class="max-w-64 text-[9px] leading-snug text-slate-400">Reference only. Booking, dispatch and fares use approved operational geofences.</p>
                 </div>
             </div>
 
@@ -3869,6 +3873,13 @@
                     STATE.mapReady = true;
                     // Draw district reference asynchronously; never block the live fleet map.
                     renderBiharDistrictBoundaries();
+                    const loadSubdistrictReferenceAtLocalZoom = () => {
+                        if (STATE.map && STATE.map.getZoom() >= 7) {
+                            renderBiharSubdistrictBoundaries();
+                        }
+                    };
+                    STATE.map.on('zoomend', loadSubdistrictReferenceAtLocalZoom);
+                    loadSubdistrictReferenceAtLocalZoom();
                     renderGeofencePolygons();
                     renderMapMarkers();
                     fitMapToLiveEntities();
@@ -4340,6 +4351,151 @@
             } catch (error) {
                 console.error('Bihar district reference overlay unavailable:', error);
                 showToast('Bihar district reference overlay unavailable. Live fleet map remains available.');
+            }
+        }
+
+
+        // Survey of India 1:1M subdistrict polygons are a display-only
+        // reference for the four target districts. These lines never feed
+        // serviceability, booking, fares, dispatch or geofence activation.
+        async function renderBiharSubdistrictBoundaries() {
+            if (!STATE.map || !STATE.mapReady || typeof mapboxgl === 'undefined') return;
+            if (STATE.map.getZoom() < 7) return;
+            if (STATE.biharSubdistrictLoadedMap === STATE.map ||
+                STATE.biharSubdistrictLoadingMap === STATE.map) return;
+            STATE.biharSubdistrictLoadingMap = STATE.map;
+            const sourceId = 'soi-bihar-subdistricts-source';
+            const expectedByDistrict = {
+                '219': {
+                    name: 'Saran',
+                    codes: Array.from({ length: 20 }, (_, index) => String(1248 + index).padStart(5, '0'))
+                },
+                '220': {
+                    name: 'Vaishali',
+                    codes: Array.from({ length: 16 }, (_, index) => String(1268 + index).padStart(5, '0'))
+                },
+                '221': {
+                    name: 'Samastipur',
+                    codes: Array.from({ length: 20 }, (_, index) => String(1284 + index).padStart(5, '0'))
+                },
+                '230': {
+                    name: 'Patna',
+                    codes: Array.from({ length: 23 }, (_, index) => String(1398 + index).padStart(5, '0'))
+                }
+            };
+            try {
+                const response = await fetch('/api/v1/location/bihar/subdistrict-boundaries?v=1', {
+                    credentials: 'same-origin',
+                    headers: { 'Accept': 'application/geo+json, application/json' }
+                });
+                if (!response.ok) {
+                    throw new Error('Bihar subdistrict reference request failed (' + response.status + ').');
+                }
+                const document = await response.json();
+                const metadata = document?.source_metadata || {};
+                if (document?.type !== 'FeatureCollection' ||
+                    metadata?.target_crs !== 'EPSG:4326' ||
+                    metadata?.state_lgd !== '10' ||
+                    metadata?.district_count !== 4 ||
+                    metadata?.subdistrict_count !== 79 ||
+                    metadata?.operational_use_allowed !== false ||
+                    !Array.isArray(document.features) || document.features.length !== 79 ||
+                    !Array.isArray(document.bbox) || document.bbox.length !== 4 ||
+                    !document.bbox.every(Number.isFinite)) {
+                    throw new Error('Bihar subdistrict reference failed its 79-feature display-only data contract.');
+                }
+
+                const receivedByDistrict = Object.fromEntries(
+                    Object.keys(expectedByDistrict).map(code => [code, new Set()])
+                );
+                for (const feature of document.features) {
+                    const properties = feature?.properties || {};
+                    const districtCode = String(properties.district_lgd || '');
+                    const code = String(properties.subdistrict_lgd || '');
+                    const expected = expectedByDistrict[districtCode];
+                    const geometryType = feature?.geometry?.type;
+                    if (!expected || !expected.codes.includes(code) ||
+                        receivedByDistrict[districtCode].has(code) ||
+                        properties.district !== expected.name ||
+                        properties.state_lgd !== '10' ||
+                        properties.operational_use_allowed !== false ||
+                        properties.subdistrict_type_status !== 'NOT_SPECIFIED_IN_SOURCE' ||
+                        properties.subdistrict_type !== null ||
+                        !['Polygon', 'MultiPolygon'].includes(geometryType)) {
+                        throw new Error('Bihar subdistrict identity, geometry or display-only metadata is invalid.');
+                    }
+                    receivedByDistrict[districtCode].add(code);
+                }
+                for (const [districtCode, expected] of Object.entries(expectedByDistrict)) {
+                    const received = receivedByDistrict[districtCode];
+                    if (received.size !== expected.codes.length ||
+                        expected.codes.some(code => !received.has(code))) {
+                        throw new Error('The Bihar subdistrict reference is missing LGD units for ' + expected.name + '.');
+                    }
+                }
+
+                const existing = STATE.map.getSource(sourceId);
+                if (existing) {
+                    existing.setData(document);
+                } else {
+                    STATE.map.addSource(sourceId, { type: 'geojson', data: document });
+                }
+
+                if (!STATE.map.getLayer('soi-bihar-subdistricts-outline')) {
+                    const beforeLayer = STATE.map.getLayer('soi-bihar-districts-outline')
+                        ? 'soi-bihar-districts-outline'
+                        : undefined;
+                    STATE.map.addLayer({
+                        id: 'soi-bihar-subdistricts-outline',
+                        type: 'line',
+                        source: sourceId,
+                        minzoom: 7,
+                        paint: {
+                            'line-color': '#A78BFA',
+                            'line-width': ['interpolate', ['linear'], ['zoom'], 7, 0.7, 11, 1.5],
+                            'line-opacity': 0.82,
+                            'line-dasharray': [1.5, 1]
+                        }
+                    }, beforeLayer);
+                }
+                if (!STATE.map.getLayer('soi-bihar-subdistricts-labels')) {
+                    STATE.map.addLayer({
+                        id: 'soi-bihar-subdistricts-labels',
+                        type: 'symbol',
+                        source: sourceId,
+                        minzoom: 9.5,
+                        layout: {
+                            'text-field': ['get', 'subdistrict'],
+                            'text-size': 9,
+                            'text-font': ['Open Sans Regular', 'Arial Unicode MS Regular'],
+                            'text-allow-overlap': false,
+                            'text-ignore-placement': false
+                        },
+                        paint: {
+                            'text-color': '#DDD6FE',
+                            'text-halo-color': '#0B1220',
+                            'text-halo-width': 1.1
+                        }
+                    });
+                }
+                if (STATE.biharSubdistrictClickMap !== STATE.map) {
+                    STATE.map.on('click', 'soi-bihar-subdistricts-outline', event => {
+                        const properties = event?.features?.[0]?.properties || {};
+                        const name = String(properties.subdistrict || 'Subdistrict');
+                        const district = String(properties.district || 'Bihar');
+                        showToast(
+                            name + ' · ' + district +
+                            ' · Survey of India display reference only; administrative unit type not specified.'
+                        );
+                    });
+                    STATE.biharSubdistrictClickMap = STATE.map;
+                }
+                STATE.biharSubdistrictLoadedMap = STATE.map;
+                STATE.biharSubdistrictLoadingMap = null;
+            } catch (error) {
+                STATE.biharSubdistrictLoadingMap = null;
+                console.error('Bihar subdistrict reference overlay unavailable:', error);
+                showToast('Bihar subdistrict reference overlay unavailable. District and live fleet layers remain available.');
             }
         }
 
