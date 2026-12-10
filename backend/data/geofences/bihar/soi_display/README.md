@@ -16,13 +16,13 @@ This directory contains a **display-only cartographic derivative** of the Survey
 
 ## Geometry handling
 
-The three valid source district geometries are transformed to EPSG:4326 and simplified by 300 metres in the source projected CRS for 1:1M-scale admin-map rendering. The source Samastipur polygon has a ring self-intersection. It is **not repaired**: its ring is converted to linework and exposed as `LineString` with `render_mode=OUTLINE_ONLY`. The map must not fill this geometry. The original Shapefile archive is not modified.
+The three valid source district geometries are transformed to EPSG:4326 and simplified by 500 metres in the source projected CRS for 1:1M-scale admin-map rendering. The source Samastipur polygon has a ring self-intersection. It is **not repaired**: its ring is converted to linework and exposed as `LineString` with `render_mode=OUTLINE_ONLY`. The map must not fill this geometry. The original Shapefile archive is not modified.
 
-The output is not survey-grade or a replacement for detailed cadastral/administrative boundary data. The metadata package does not establish a formal release number or positional-accuracy specification.
+The runtime asset is stored as base64-encoded deterministic gzip text so it can be served through the UTF-8 repository asset path; the API decodes it and returns normal GeoJSON. The output is not survey-grade or a replacement for detailed cadastral/administrative boundary data. The metadata package does not establish a formal release number or positional-accuracy specification.
 
 ## API and use restrictions
 
-The read-only endpoint `GET /api/v1/location/bihar/district-boundaries` serves this GeoJSON to the Admin Mapbox command map. It is public reference data and is cached for one day.
+The read-only endpoint `GET /api/v1/location/bihar/district-boundaries` serves this GeoJSON to the Admin Mapbox command map from the `.geojson.gz.b64` runtime asset. It is public reference data and is cached for one day.
 
 **Never use this dataset for:**
 - serviceability or point-in-polygon booking checks;
