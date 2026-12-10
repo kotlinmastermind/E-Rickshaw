@@ -42,28 +42,75 @@ _BIHAR_DISTRICT_DISPLAY_GEOJSON_GZ_B64 = (
 )
 
 
-_BIHAR_SUBDISTRICT_DISPLAY_GEOJSON_GZ_B64 = (
+_BIHAR_SUBDISTRICT_DISPLAY_ASSET_DIR = (
     Path(__file__).resolve().parents[2]
     / "data"
     / "geofences"
     / "bihar"
     / "soi_subdistrict_display"
-    / "bihar_79_subdistricts_display_epsg4326.geojson.gz.b64"
+)
+_BIHAR_SUBDISTRICT_DISPLAY_GEOJSON_GZ_B64_PARTS = tuple(
+    _BIHAR_SUBDISTRICT_DISPLAY_ASSET_DIR
+    / f"bihar_534_subdistricts_display_epsg4326.geojson.gz.b64.part-{index:02d}"
+    for index in range(1, 10)
 )
 
 
+_BIHAR_SUBDISTRICT_DISTRICTS = {
+    "203": ("Pashchim Champaran", 1013, 1030),
+    "204": ("Purba Champaran", 1031, 1057),
+    "205": ("Sheohar", 1058, 1062),
+    "206": ("Sitamarhi", 1063, 1079),
+    "207": ("Madhubani", 1080, 1100),
+    "208": ("Supaul", 1101, 1111),
+    "209": ("Araria", 1112, 1120),
+    "210": ("Kishanganj", 1121, 1127),
+    "211": ("Purnia", 1128, 1141),
+    "212": ("Katihar", 1142, 1157),
+    "213": ("Madhepura", 1158, 1170),
+    "214": ("Saharsa", 1171, 1180),
+    "215": ("Darbhanga", 1181, 1198),
+    "216": ("Muzaffarpur", 1199, 1214),
+    "217": ("Gopalganj", 1215, 1228),
+    "218": ("Siwan", 1229, 1247),
+    "219": ("Saran", 1248, 1267),
+    "220": ("Vaishali", 1268, 1283),
+    "221": ("Samastipur", 1284, 1303),
+    "222": ("Begusarai", 1304, 1321),
+    "223": ("Khagaria", 1322, 1328),
+    "224": ("Bhagalpur", 1329, 1344),
+    "225": ("Banka", 1345, 1355),
+    "226": ("Munger", 1356, 1364),
+    "227": ("Lakhisarai", 1365, 1371),
+    "228": ("Sheikhpura", 1372, 1377),
+    "229": ("Nalanda", 1378, 1397),
+    "230": ("Patna", 1398, 1420),
+    "231": ("Bhojpur", 1421, 1434),
+    "232": ("Buxar", 1435, 1445),
+    "233": ("Kaimur (Bhabua)", 1446, 1456),
+    "234": ("Rohtas", 1457, 1475),
+    "235": ("Aurangabad", 1476, 1486),
+    "236": ("Gaya", 1487, 1510),
+    "237": ("Nawada", 1511, 1524),
+    "238": ("Jamui", 1525, 1534),
+    "239": ("Jehanabad", 1535, 1541),
+    "240": ("Arwal", 1542, 1546),
+}
 _BIHAR_SUBDISTRICT_CODES_BY_DISTRICT = {
-    "219": {f"{code:05d}" for code in range(1248, 1268)},
-    "220": {f"{code:05d}" for code in range(1268, 1284)},
-    "221": {f"{code:05d}" for code in range(1284, 1304)},
-    "230": {f"{code:05d}" for code in range(1398, 1421)},
+    district_code: {
+        f"{code:05d}" for code in range(first_code, last_code + 1)
+    }
+    for district_code, (_, first_code, last_code) in _BIHAR_SUBDISTRICT_DISTRICTS.items()
 }
 _BIHAR_SUBDISTRICT_NAMES_BY_DISTRICT = {
-    "219": "Saran",
-    "220": "Vaishali",
-    "221": "Samastipur",
-    "230": "Patna",
+    district_code: name
+    for district_code, (name, _, _) in _BIHAR_SUBDISTRICT_DISTRICTS.items()
 }
+_BIHAR_SUBDISTRICT_COUNTS_BY_DISTRICT = {
+    district_code: len(codes)
+    for district_code, codes in _BIHAR_SUBDISTRICT_CODES_BY_DISTRICT.items()
+}
+
 
 def _promote_samastipur_simplified_ring_for_display(payload: bytes) -> bytes:
     """Fill Samastipur only when its simplified source line is a valid ring.
@@ -184,15 +231,17 @@ async def get_bihar_district_display_boundaries():
 
 @router.get("/bihar/subdistrict-boundaries", include_in_schema=True)
 async def get_bihar_subdistrict_display_boundaries():
-    """Return 79 Bihar subdistrict reference polygons for Admin Map display only.
+    """Return all 534 Bihar subdistrict reference polygons for Admin Map display only.
 
     This layer is not an operational geofence source. It is intentionally
     disconnected from booking, serviceability, fares, dispatch and activation.
     """
     try:
-        compressed_base64 = _BIHAR_SUBDISTRICT_DISPLAY_GEOJSON_GZ_B64.read_text(
-            encoding="ascii"
-        ).strip()
+        # Reassemble deterministic text shards byte-for-byte before strict decoding.
+        compressed_base64 = "".join(
+            part.read_text(encoding="ascii").strip()
+            for part in _BIHAR_SUBDISTRICT_DISPLAY_GEOJSON_GZ_B64_PARTS
+        )
         compressed = base64.b64decode(compressed_base64, validate=True)
         payload = gzip.decompress(compressed)
         document = json.loads(payload)
@@ -216,11 +265,13 @@ async def get_bihar_subdistrict_display_boundaries():
         or metadata.get("source_layer") != "Subdistrict_Boundary"
         or metadata.get("target_crs") != "EPSG:4326"
         or metadata.get("state_lgd") != "10"
-        or metadata.get("district_count") != 4
-        or metadata.get("subdistrict_count") != 79
+        or metadata.get("district_count") != 38
+        or metadata.get("subdistrict_count") != 534
+        or metadata.get("subdistrict_counts_by_district_lgd") != _BIHAR_SUBDISTRICT_COUNTS_BY_DISTRICT
+        or metadata.get("district_names_by_lgd") != _BIHAR_SUBDISTRICT_NAMES_BY_DISTRICT
         or metadata.get("operational_use_allowed") is not False
         or not isinstance(features, list)
-        or len(features) != 79
+        or len(features) != 534
         or not isinstance(document.get("bbox"), list)
         or len(document["bbox"]) != 4
         or not all(
@@ -230,7 +281,7 @@ async def get_bihar_subdistrict_display_boundaries():
     ):
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="Bihar subdistrict reference failed its 79-feature display-only data contract.",
+            detail="Bihar subdistrict reference failed its 534-feature / 38-district display-only data contract.",
         )
 
     received_by_district: dict[str, set[str]] = {
@@ -258,6 +309,7 @@ async def get_bihar_subdistrict_display_boundaries():
             or properties.get("district") != _BIHAR_SUBDISTRICT_NAMES_BY_DISTRICT[district_code]
             or not isinstance(properties.get("subdistrict"), str)
             or not properties["subdistrict"].strip()
+            or properties.get("state") != "Bihar"
             or properties.get("state_lgd") != "10"
             or properties.get("operational_use_allowed") is not False
             or properties.get("subdistrict_type_status") != "NOT_SPECIFIED_IN_SOURCE"
@@ -276,7 +328,7 @@ async def get_bihar_subdistrict_display_boundaries():
     ):
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="Bihar subdistrict reference is missing one or more expected LGD units.",
+            detail="Bihar subdistrict reference is missing one or more of the 534 expected Bihar LGD units.",
         )
 
     return Response(

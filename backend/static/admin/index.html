@@ -354,7 +354,7 @@
             <div id="command-map" class="flex-1 w-full h-full z-0"></div>
             <div id="bihar-boundary-legend" class="absolute bottom-6 left-6 z-20 pointer-events-none">
                 <div class="glass-panel rounded-xl border border-border/70 px-3 py-2.5 shadow-xl space-y-1.5">
-                    <p class="text-[10px] font-bold uppercase tracking-wider text-slate-200">Bihar · 38 districts + 79 subdistricts (4 districts)</p>
+                    <p class="text-[10px] font-bold uppercase tracking-wider text-slate-200">Bihar · 38 districts + 534 subdistricts (all districts)</p>
                     <div class="flex items-center gap-2 text-[10px] text-slate-300">
                         <span class="inline-block w-6 border-t-2 border-emerald-400"></span>
                         District boundary · display layer
@@ -4356,7 +4356,7 @@
 
 
         // Survey of India 1:1M subdistrict polygons are a display-only
-        // reference for the four target districts. These lines never feed
+        // reference for all 38 Bihar districts. These lines never feed
         // serviceability, booking, fares, dispatch or geofence activation.
         async function renderBiharSubdistrictBoundaries() {
             if (!STATE.map || !STATE.mapReady || typeof mapboxgl === 'undefined') return;
@@ -4366,22 +4366,44 @@
             STATE.biharSubdistrictLoadingMap = STATE.map;
             const sourceId = 'soi-bihar-subdistricts-source';
             const expectedByDistrict = {
-                '219': {
-                    name: 'Saran',
-                    codes: Array.from({ length: 20 }, (_, index) => String(1248 + index).padStart(5, '0'))
-                },
-                '220': {
-                    name: 'Vaishali',
-                    codes: Array.from({ length: 16 }, (_, index) => String(1268 + index).padStart(5, '0'))
-                },
-                '221': {
-                    name: 'Samastipur',
-                    codes: Array.from({ length: 20 }, (_, index) => String(1284 + index).padStart(5, '0'))
-                },
-                '230': {
-                    name: 'Patna',
-                    codes: Array.from({ length: 23 }, (_, index) => String(1398 + index).padStart(5, '0'))
-                }
+                '203': { name: 'Pashchim Champaran', first: 1013, last: 1030 },
+                '204': { name: 'Purba Champaran', first: 1031, last: 1057 },
+                '205': { name: 'Sheohar', first: 1058, last: 1062 },
+                '206': { name: 'Sitamarhi', first: 1063, last: 1079 },
+                '207': { name: 'Madhubani', first: 1080, last: 1100 },
+                '208': { name: 'Supaul', first: 1101, last: 1111 },
+                '209': { name: 'Araria', first: 1112, last: 1120 },
+                '210': { name: 'Kishanganj', first: 1121, last: 1127 },
+                '211': { name: 'Purnia', first: 1128, last: 1141 },
+                '212': { name: 'Katihar', first: 1142, last: 1157 },
+                '213': { name: 'Madhepura', first: 1158, last: 1170 },
+                '214': { name: 'Saharsa', first: 1171, last: 1180 },
+                '215': { name: 'Darbhanga', first: 1181, last: 1198 },
+                '216': { name: 'Muzaffarpur', first: 1199, last: 1214 },
+                '217': { name: 'Gopalganj', first: 1215, last: 1228 },
+                '218': { name: 'Siwan', first: 1229, last: 1247 },
+                '219': { name: 'Saran', first: 1248, last: 1267 },
+                '220': { name: 'Vaishali', first: 1268, last: 1283 },
+                '221': { name: 'Samastipur', first: 1284, last: 1303 },
+                '222': { name: 'Begusarai', first: 1304, last: 1321 },
+                '223': { name: 'Khagaria', first: 1322, last: 1328 },
+                '224': { name: 'Bhagalpur', first: 1329, last: 1344 },
+                '225': { name: 'Banka', first: 1345, last: 1355 },
+                '226': { name: 'Munger', first: 1356, last: 1364 },
+                '227': { name: 'Lakhisarai', first: 1365, last: 1371 },
+                '228': { name: 'Sheikhpura', first: 1372, last: 1377 },
+                '229': { name: 'Nalanda', first: 1378, last: 1397 },
+                '230': { name: 'Patna', first: 1398, last: 1420 },
+                '231': { name: 'Bhojpur', first: 1421, last: 1434 },
+                '232': { name: 'Buxar', first: 1435, last: 1445 },
+                '233': { name: 'Kaimur (Bhabua)', first: 1446, last: 1456 },
+                '234': { name: 'Rohtas', first: 1457, last: 1475 },
+                '235': { name: 'Aurangabad', first: 1476, last: 1486 },
+                '236': { name: 'Gaya', first: 1487, last: 1510 },
+                '237': { name: 'Nawada', first: 1511, last: 1524 },
+                '238': { name: 'Jamui', first: 1525, last: 1534 },
+                '239': { name: 'Jehanabad', first: 1535, last: 1541 },
+                '240': { name: 'Arwal', first: 1542, last: 1546 }
             };
             try {
                 const response = await fetch('/api/v1/location/bihar/subdistrict-boundaries?v=1', {
@@ -4396,13 +4418,21 @@
                 if (document?.type !== 'FeatureCollection' ||
                     metadata?.target_crs !== 'EPSG:4326' ||
                     metadata?.state_lgd !== '10' ||
-                    metadata?.district_count !== 4 ||
-                    metadata?.subdistrict_count !== 79 ||
+                    metadata?.district_count !== 38 ||
+                    metadata?.subdistrict_count !== 534 ||
                     metadata?.operational_use_allowed !== false ||
-                    !Array.isArray(document.features) || document.features.length !== 79 ||
+                    Object.keys(expectedByDistrict).length !== 38 ||
+                    !metadata?.subdistrict_counts_by_district_lgd ||
+                    !metadata?.district_names_by_lgd ||
+                    Object.entries(expectedByDistrict).some(([code, expected]) => {
+                        const count = expected.last - expected.first + 1;
+                        return metadata.subdistrict_counts_by_district_lgd[code] !== count ||
+                            metadata.district_names_by_lgd[code] !== expected.name;
+                    }) ||
+                    !Array.isArray(document.features) || document.features.length !== 534 ||
                     !Array.isArray(document.bbox) || document.bbox.length !== 4 ||
                     !document.bbox.every(Number.isFinite)) {
-                    throw new Error('Bihar subdistrict reference failed its 79-feature display-only data contract.');
+                    throw new Error('Bihar subdistrict reference failed its 534-feature / 38-district display-only data contract.');
                 }
 
                 const receivedByDistrict = Object.fromEntries(
@@ -4414,7 +4444,9 @@
                     const code = String(properties.subdistrict_lgd || '');
                     const expected = expectedByDistrict[districtCode];
                     const geometryType = feature?.geometry?.type;
-                    if (!expected || !expected.codes.includes(code) ||
+                    const codeNumber = Number(code);
+                    if (!expected || !/^\d{5}$/.test(code) ||
+                        codeNumber < expected.first || codeNumber > expected.last ||
                         receivedByDistrict[districtCode].has(code) ||
                         properties.district !== expected.name ||
                         properties.state_lgd !== '10' ||
@@ -4428,8 +4460,11 @@
                 }
                 for (const [districtCode, expected] of Object.entries(expectedByDistrict)) {
                     const received = receivedByDistrict[districtCode];
-                    if (received.size !== expected.codes.length ||
-                        expected.codes.some(code => !received.has(code))) {
+                    const expectedCount = expected.last - expected.first + 1;
+                    if (received.size !== expectedCount ||
+                        Array.from({ length: expectedCount }, (_, index) =>
+                            String(expected.first + index).padStart(5, '0')
+                        ).some(code => !received.has(code))) {
                         throw new Error('The Bihar subdistrict reference is missing LGD units for ' + expected.name + '.');
                     }
                 }
