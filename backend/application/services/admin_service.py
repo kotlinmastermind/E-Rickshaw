@@ -370,7 +370,17 @@ class AdminService:
     ) -> Dict[str, Any]:
         # Deactivate existing rule within the same city scope
         norm_city = city_code.strip().upper() if city_code and city_code.strip() else None
-        city_filter = FareRule.city_code.is_(None) if norm_city is None else (FareRule.city_code == norm_city)
+        if norm_city is None:
+            city_filter = and_(
+                FareRule.service_area_id.is_(None),
+                FareRule.city_code.is_(None),
+                FareRule.district_code.is_(None),
+            )
+        else:
+            city_filter = and_(
+                FareRule.service_area_id.is_(None),
+                FareRule.city_code == norm_city,
+            )
         deact_stmt = (
             update(FareRule)
             .where(FareRule.category_id == category_id, city_filter, FareRule.is_active == True)
