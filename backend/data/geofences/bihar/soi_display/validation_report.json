@@ -25,8 +25,10 @@
   },
   "cartographic_simplification_tolerance_m": 500,
   "operational_use_allowed": false,
-  "output_file": "bihar_four_districts_display_epsg4326.geojson.gz.b64",
-  "compressed_geojson_bytes": 11139,
-  "base64_text_bytes": 14852,
-  "output_sha256": "a8b09568177123169289012f7b65826b014ba06357f549d50f0bbf25ee39d2da"
+  "output_file": "bihar_four_districts_display_epsg4326.geojson.gz",
+  "output_bytes": 11139,
+  "output_sha256": "a8b09568177123169289012f7b65826b014ba06357f549d50f0bbf25ee39d2da",
+  "runtime_asset_file": "bihar_four_districts_display_epsg4326.geojson.gz.b64",
+  "runtime_asset_bytes": 14852,
+  "runtime_asset_sha256": "1287c1e8a8b6ef422f96fc80911a6ea2ea0297ec53321dbd0c30036f8cc9955b"
 }
