@@ -4,6 +4,7 @@ Exposes Features 426-446 for Customer and Chauffeur mobile apps and web clients.
 """
 import base64
 import gzip
+import json
 from pathlib import Path
 import zlib
 from typing import Optional, List, Dict, Any
@@ -40,19 +41,101 @@ _BIHAR_DISTRICT_DISPLAY_GEOJSON_GZ_B64 = (
 )
 
 
+def _promote_samastipur_simplified_ring_for_display(payload: bytes) -> bytes:
+    """Fill Samastipur only when its simplified source line is a valid ring.
+
+    The committed source asset deliberately preserves the invalid source
+    polygon as linework. At the 1 km cartographic simplification already
+    applied by the generator, that line may become a closed, simple ring. Only
+    then can it be converted to a valid display Polygon without moving any
+    boundary coordinate. Otherwise the safe outline-only representation stays.
+    """
+    try:
+        from shapely.geometry import Polygon, mapping, shape
+
+        document = json.loads(payload)
+        matches = [
+            feature for feature in document.get("features", [])
+            if str(feature.get("properties", {}).get("district_lgd", "")) == "221"
+        ]
+        if len(matches) != 1:
+            return payload
+
+        feature = matches[0]
+        properties = feature.get("properties", {})
+        if properties.get("render_mode") != "OUTLINE_ONLY":
+            return payload
+
+        source_line = shape(feature.get("geometry"))
+        if (
+            source_line.geom_type != "LineString"
+            or not source_line.is_ring
+            or not source_line.is_simple
+        ):
+            return payload
+
+        display_polygon = Polygon(source_line.coords)
+        if (
+            display_polygon.is_empty
+            or display_polygon.area <= 0
+            or display_polygon.geom_type != "Polygon"
+            or not display_polygon.is_valid
+            or not source_line.equals(display_polygon.boundary)
+        ):
+            return payload
+
+        properties["source_geometry_status"] = properties.get("geometry_status")
+        properties["geometry_status"] = "INVALID_SOURCE_SIMPLIFIED_RING_VALID_FOR_DISPLAY"
+        properties["render_mode"] = "POLYGON"
+        properties["display_geometry_method"] = (
+            "POLYGON_FROM_CLOSED_SIMPLE_SIMPLIFIED_SOURCE_RING"
+        )
+        properties["display_boundary_unchanged"] = True
+        feature["geometry"] = mapping(display_polygon)
+
+        metadata = document.setdefault("source_metadata", {})
+        metadata["samastipur_display_promotion"] = {
+            "district_lgd": "221",
+            "status": "PROMOTED_TO_POLYGON",
+            "method": "Polygon from the already simplified closed, simple source ring",
+            "closed_ring": True,
+            "simple_ring": True,
+            "valid_polygon": True,
+            "boundary_unchanged": True,
+            "operational_use_allowed": False,
+        }
+        metadata["note"] = (
+            "Display reference only. The raw source asset preserves the invalid "
+            "Samastipur polygon as outline-only linework. The API promotes that "
+            "already simplified ring to a display Polygon only when it is closed "
+            "and simple, the Polygon is valid, and its boundary is exactly equal "
+            "to the source linework. Otherwise Samastipur remains outline-only. "
+            "Never use this dataset for serviceability, fare selection, dispatch, "
+            "geofence activation or legal jurisdiction decisions."
+        )
+        return json.dumps(
+            document, ensure_ascii=False, separators=(",", ":"), allow_nan=False
+        ).encode("utf-8")
+    except Exception:
+        # Keep the original linework if parsing or geometry validation fails.
+        return payload
+
+
 @router.get("/bihar/district-boundaries", include_in_schema=True)
 async def get_bihar_district_display_boundaries():
-    """Return Survey of India Bihar district outlines for admin-map display only.
+    """Return Bihar district references for Admin Map display only.
 
-    This cartographic reference is not an operational service-area source. The
-    source Samastipur polygon is invalid and is supplied as outline-only
-    linework. Booking, fare, dispatch, and geofence activation must continue to
-    use reviewed, approved database service areas.
+    Samastipur is promoted from simplified linework to a polygon only when its
+    ring passes closed/simple/valid and unchanged-boundary checks. This remains
+    cartographic reference data, never operational service-area geometry.
+    Booking, fare, dispatch, and geofence activation continue to use reviewed,
+    approved database service areas.
     """
     try:
         compressed_base64 = _BIHAR_DISTRICT_DISPLAY_GEOJSON_GZ_B64.read_text(encoding="ascii").strip()
         compressed = base64.b64decode(compressed_base64, validate=True)
         payload = gzip.decompress(compressed)
+        payload = _promote_samastipur_simplified_ring_for_display(payload)
     except FileNotFoundError as exc:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,

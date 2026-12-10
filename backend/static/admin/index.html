@@ -359,9 +359,9 @@
                         <span class="inline-block w-6 border-t-2 border-emerald-400"></span>
                         District boundary · display layer
                     </div>
-                    <div class="flex items-center gap-2 text-[10px] text-amber-200">
-                        <span class="inline-block w-6 border-t-2 border-dashed border-amber-400"></span>
-                        Samastipur · invalid source · outline only
+                    <div class="flex items-center gap-2 text-[10px] text-cyan-200">
+                        <span class="inline-block w-6 border-t-2 border-cyan-400"></span>
+                        Samastipur · validated display polygon
                     </div>
                     <p class="max-w-64 text-[9px] leading-snug text-slate-400">Reference only. Booking and dispatch use approved operational geofences.</p>
                 </div>
@@ -4189,7 +4189,7 @@
             if (!STATE.map || !STATE.mapReady || typeof mapboxgl === 'undefined') return;
             const sourceId = 'soi-bihar-districts-source';
             try {
-                const response = await fetch('/api/v1/location/bihar/district-boundaries', {
+                const response = await fetch('/api/v1/location/bihar/district-boundaries?v=2', {
                     credentials: 'same-origin',
                     headers: { 'Accept': 'application/geo+json, application/json' }
                 });
@@ -4244,12 +4244,12 @@
                     feature => feature?.properties?.render_mode === 'OUTLINE_ONLY'
                 );
                 if (!samastipur ||
-                    samastipur.properties.render_mode !== 'OUTLINE_ONLY' ||
-                    samastipur.properties.geometry_status !== 'INVALID_SELF_INTERSECTION_OUTLINE_ONLY' ||
-                    !['LineString', 'MultiLineString'].includes(samastipur.geometry?.type) ||
-                    outlineOnlyFeatures.length !== 1 ||
-                    outlineOnlyFeatures[0] !== samastipur) {
-                    throw new Error('Samastipur must remain the only outline-only district because its source polygon is invalid.');
+                    samastipur.properties.render_mode !== 'POLYGON' ||
+                    samastipur.properties.geometry_status !== 'INVALID_SOURCE_SIMPLIFIED_RING_VALID_FOR_DISPLAY' ||
+                    samastipur.properties.display_boundary_unchanged !== true ||
+                    !['Polygon', 'MultiPolygon'].includes(samastipur.geometry?.type) ||
+                    outlineOnlyFeatures.length !== 0) {
+                    throw new Error('Samastipur must be a valid display-only polygon after simplified-ring validation.');
                 }
 
                 const existing = STATE.map.getSource(sourceId);
