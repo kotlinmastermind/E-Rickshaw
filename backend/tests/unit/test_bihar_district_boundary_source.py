@@ -142,3 +142,6 @@ def test_validation_report_records_exact_source_checksum_and_geodesic_blockers()
     assert report["status"] == "BLOCKED_PENDING_TOPOLOGY_REVIEW"
     assert len(report["positive_area_overlap_pairs"]) == 5
     assert all(item["overlap_area_m2"] > 0 for item in report["positive_area_overlap_pairs"])
+    for district in report["districts"].values():
+        assert district["vertices"] == district["exterior_vertices"] + district["interior_vertices"]
+        assert district["interior_rings"] >= 0
