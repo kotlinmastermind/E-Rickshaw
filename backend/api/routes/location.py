@@ -2,9 +2,12 @@
 Location & Maps API Routes.
 Exposes Features 426-446 for Customer and Chauffeur mobile apps and web clients.
 """
+import gzip
+from pathlib import Path
 from typing import Optional, List, Dict, Any
 from datetime import datetime, timezone, timedelta
 from fastapi import APIRouter, Body, Query, HTTPException, status, Depends
+from fastapi.responses import Response
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -23,6 +26,50 @@ from backend.application.services.verified_places_service import (
 from backend.infrastructure.database.session import get_db
 
 router = APIRouter(prefix="/location", tags=["Location & Maps"])
+
+
+_BIHAR_DISTRICT_DISPLAY_GEOJSON_GZ = (
+    Path(__file__).resolve().parents[2]
+    / "data"
+    / "geofences"
+    / "bihar"
+    / "soi_display"
+    / "bihar_four_districts_display_epsg4326.geojson.gz"
+)
+
+
+@router.get("/bihar/district-boundaries", include_in_schema=True)
+async def get_bihar_district_display_boundaries():
+    """Return Survey of India Bihar district outlines for admin-map display only.
+
+    This cartographic reference is not an operational service-area source. The
+    source Samastipur polygon is invalid and is supplied as outline-only
+    linework. Booking, fare, dispatch, and geofence activation must continue to
+    use reviewed, approved database service areas.
+    """
+    try:
+        compressed = _BIHAR_DISTRICT_DISPLAY_GEOJSON_GZ.read_bytes()
+        payload = gzip.decompress(compressed)
+    except FileNotFoundError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Bihar district display reference is unavailable.",
+        ) from exc
+    except OSError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Bihar district display reference could not be read.",
+        ) from exc
+
+    return Response(
+        content=payload,
+        media_type="application/geo+json",
+        headers={
+            "Cache-Control": "public, max-age=86400, stale-while-revalidate=3600",
+            "X-Geo-Reference-Only": "true",
+            "X-Operational-Use-Allowed": "false",
+        },
+    )
 
 
 class ReverseGeocodePayload(BaseModel):
