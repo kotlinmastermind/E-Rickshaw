@@ -28,6 +28,30 @@ EXPECTED = {
     "SARAN": "219",
 }
 GEOD = Geod(ellps="WGS84")
+MAX_POLYGON_VERTICES = 10_000
+
+
+def _polygon_vertex_counts(geometry: Any) -> dict[str, int]:
+    """Count every coordinate in a Polygon, including closed interior rings."""
+    exterior_vertices = len(geometry.exterior.coords)
+    interior_vertices = sum(len(ring.coords) for ring in geometry.interiors)
+    return {
+        "total_vertices": exterior_vertices + interior_vertices,
+        "exterior_vertices": exterior_vertices,
+        "interior_rings": len(geometry.interiors),
+        "interior_vertices": interior_vertices,
+    }
+
+
+def _validate_polygon_vertex_limit(district_name: str, geometry: Any) -> dict[str, int]:
+    counts = _polygon_vertex_counts(geometry)
+    if counts["total_vertices"] > MAX_POLYGON_VERTICES:
+        raise ValueError(
+            f"{district_name} exceeds the {MAX_POLYGON_VERTICES:,}-vertex activation limit "
+            "across exterior and interior rings "
+            f"({counts['total_vertices']:,} total vertices)"
+        )
+    return counts
 
 
 def _geodesic_area_km2(geometry: Any) -> float:
@@ -57,12 +81,14 @@ def build_report() -> dict[str, Any]:
             raise ValueError(f"{name} must be a Polygon, got {geometry.geom_type}")
         if geometry.is_empty or not geometry.is_valid:
             raise ValueError(f"{name} geometry invalid: {explain_validity(geometry)}")
-        if len(geometry.exterior.coords) > 10_000:
-            raise ValueError(f"{name} exceeds the 10,000-vertex activation limit")
+        vertex_counts = _validate_polygon_vertex_limit(name, geometry)
         features[name] = geometry
         district_report[name] = {
             "district_code": EXPECTED[name],
-            "vertices": len(geometry.exterior.coords),
+            "vertices": vertex_counts["total_vertices"],
+            "exterior_vertices": vertex_counts["exterior_vertices"],
+            "interior_rings": vertex_counts["interior_rings"],
+            "interior_vertices": vertex_counts["interior_vertices"],
             "source_area_km2": round(_geodesic_area_km2(geometry), 6),
             "geometry_valid": True,
         }
@@ -92,7 +118,7 @@ def build_report() -> dict[str, Any]:
             shared_boundary_pairs.append([left_name, right_name])
 
     return {
-        "report_version": 2,
+        "report_version": 3,
         "retrieved_on": "2026-12-09",
         "source": "https://gisserver.bihar.gov.in/arcgis/rest/services/AdministrativrBoundaries/District/MapServer/0",
         "portal": "https://gis.bihar.gov.in/DEPTS/HomeDepartment.aspx",
