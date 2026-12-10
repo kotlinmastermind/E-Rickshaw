@@ -344,6 +344,37 @@ async def test_operating_city_readiness_explicit_reasons_and_lifecycle(db_sessio
 
 
 @pytest.mark.asyncio
+async def test_operating_city_readiness_rejects_active_area_without_active_workflow_state(db_session):
+    admin = _admin_user()
+    city = MultiCityOperatingConfig(
+        city_code="LIFECYCLE_CITY",
+        city_name="Lifecycle City",
+        state_code="BR",
+        country="IND",
+        timezone="Asia/Kolkata",
+        is_active=True,
+    )
+    db_session.add_all([admin, city])
+    await db_session.flush()
+    db_session.add(GeofenceZone(
+        name="Approved but not active lifecycle",
+        city_code="LIFECYCLE_CITY",
+        zone_type="SERVICE_AREA",
+        coordinates_json='[{"lat":25.0,"lng":85.0},{"lat":25.2,"lng":85.0},{"lat":25.2,"lng":85.2},{"lat":25.0,"lng":85.2}]',
+        is_active=True,
+        workflow_status="APPROVED",
+    ))
+    await db_session.flush()
+
+    listing = await list_operating_cities(admin, db_session)
+    result = next(item for item in listing["cities"] if item["city_code"] == "LIFECYCLE_CITY")
+    assert result["active_service_area_count"] == 0
+    assert result["invalid_service_area_count"] == 1
+    assert result["booking_ready"] is False
+    assert any("inconsistent approval lifecycle" in reason for reason in result["not_ready_reasons"])
+
+
+@pytest.mark.asyncio
 async def test_operating_city_readiness_rejects_invalid_polygon_and_inactive_category_fares(db_session):
     from datetime import datetime, timezone
     from backend.application.services.admin_governance_service import AdminGovernanceService
@@ -397,7 +428,7 @@ async def test_operating_city_readiness_rejects_invalid_polygon_and_inactive_cat
     assert rajkot["active_fare_rule_count"] == 0
     assert rajkot["active_vehicle_category_count"] == 0
     assert rajkot["booking_ready"] is False
-    assert "Active service-area polygon has invalid coordinates" in rajkot["not_ready_reasons"]
+    assert "Active service-area polygon has invalid coordinates or inconsistent approval lifecycle" in rajkot["not_ready_reasons"]
     assert "No applicable active fare rules for active vehicle categories" in rajkot["not_ready_reasons"]
 
     gov = AdminGovernanceService(db_session)
