@@ -22,6 +22,7 @@ from sqlalchemy import desc, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.application.services.road_eta_service import road_eta_service
+from backend.application.services.geofence_geometry import parse_stored_geometry, point_is_inside
 from backend.application.services.verified_places_service import (
     VERIFIED_PLACES_CACHE_VERSION_KEY,
     normalize_place_text,
@@ -49,9 +50,11 @@ def haversine_km(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
     return R * c
 
 
-def point_in_polygon(lat: float, lng: float, polygon: List[Tuple[float, float]]) -> bool:
-    """Ray-casting algorithm to test point inside polygon [(lat, lng), ...]."""
-    if len(polygon) < 3:
+def point_in_polygon(lat: float, lng: float, polygon) -> bool:
+    """Test legacy (lat,lng) rings or validated Polygon/MultiPolygon geometry."""
+    if hasattr(polygon, "covers"):
+        return point_is_inside(lat, lng, polygon)
+    if not isinstance(polygon, (list, tuple)) or len(polygon) < 3:
         return False
     inside = False
     j = len(polygon) - 1
@@ -575,9 +578,17 @@ class GeofenceService:
 
         events = []
         for zone in zones:
+            if (
+                str(zone.zone_type or "").strip().upper() == "SERVICE_AREA"
+                and str(getattr(zone, "workflow_status", "") or "").strip().upper() != "ACTIVE"
+            ):
+                from fastapi import HTTPException
+                raise HTTPException(
+                    status_code=503,
+                    detail=f"Active service area '{zone.name}' has inconsistent approval state; telemetry checks are blocked.",
+                )
             try:
-                coords_raw = json.loads(zone.coordinates_json)
-                polygon = [(float(pt[0]), float(pt[1])) for pt in coords_raw]
+                polygon = parse_stored_geometry(zone.coordinates_json)
                 is_inside = point_in_polygon(latitude, longitude, polygon)
 
                 if is_inside:
@@ -597,8 +608,12 @@ class GeofenceService:
                         "zone_type": zone.zone_type,
                         "surge_multiplier": zone.surge_multiplier
                     })
-            except Exception:
-                continue
+            except (TypeError, ValueError, KeyError, json.JSONDecodeError) as exc:
+                from fastapi import HTTPException
+                raise HTTPException(
+                    status_code=503,
+                    detail=f"Active geofence '{zone.name}' has invalid polygon data; telemetry geofence checks are blocked.",
+                ) from exc
 
         if events:
             await db.commit()
