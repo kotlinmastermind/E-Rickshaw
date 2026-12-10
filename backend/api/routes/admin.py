@@ -946,13 +946,14 @@ class DriverDocumentReviewPayload(BaseModel):
 
 class CreateFareRulePayload(BaseModel):
     category_id: str
+    service_area_id: Optional[str] = Field(None, min_length=36, max_length=36)
     city_code: Optional[str] = Field(None, min_length=2, max_length=32)
     district_code: Optional[str] = Field(None, min_length=2, max_length=32)
     base_fare_cents: int = Field(..., ge=0)
     per_km_cents: int = Field(..., ge=0)
     per_minute_cents: int = Field(..., ge=0)
     minimum_fare_cents: int = Field(..., ge=0)
-    surge_multiplier: float = Field(default=1.0, ge=1.0)
+    surge_multiplier: float = Field(default=1.0, ge=1.0, le=5.0)
     fare_cap_cents: Optional[int] = Field(default=None, ge=0)
     inter_area_surcharge_cents: int = Field(default=0, ge=0)
     inter_city_surcharge_cents: int = Field(default=0, ge=0)
@@ -967,8 +968,11 @@ class CreateFareRulePayload(BaseModel):
 
     @model_validator(mode="after")
     def validate_fare_scope(self):
-        if not self.city_code and not self.district_code:
-            raise ValueError("Provide either city_code, district_code, or both for an explicit tariff scope.")
+        if self.service_area_id:
+            if self.city_code or self.district_code:
+                raise ValueError("Service-area tariffs cannot also declare a city or district scope.")
+        elif not self.city_code and not self.district_code:
+            raise ValueError("Provide a service_area_id, city_code, or district_code for an explicit tariff scope.")
         if self.city_code:
             self.city_code = self.city_code.strip().upper()
         if self.district_code:
@@ -1323,11 +1327,15 @@ async def list_fare_rules(
     include_drafts: bool = Query(False),
     city_code: Optional[str] = Query(None, min_length=2, max_length=32),
     district_code: Optional[str] = Query(None, min_length=2, max_length=32),
+    service_area_id: Optional[str] = Query(None, min_length=36, max_length=36),
     admin: User = Depends(get_current_admin),
     db: AsyncSession = Depends(get_db)
 ):
     return await AdminGovernanceService(db).list_fare_rules(
-        include_drafts=include_drafts, city_code=city_code, district_code=district_code
+        include_drafts=include_drafts,
+        city_code=city_code,
+        district_code=district_code,
+        service_area_id=service_area_id,
     )
 
 @router.post("/fares")
@@ -1338,8 +1346,11 @@ async def create_fare_rule(
 ):
     service = AdminGovernanceService(db)
     return await service.create_fare_draft(admin.id, {
-        "category_id": payload.category_id, "city_code": payload.city_code,
-        "district_code": payload.district_code, "base_fare_cents": payload.base_fare_cents,
+        "category_id": payload.category_id,
+        "service_area_id": payload.service_area_id,
+        "city_code": payload.city_code,
+        "district_code": payload.district_code,
+        "base_fare_cents": payload.base_fare_cents,
         "per_km_cents": payload.per_km_cents, "per_minute_cents": payload.per_minute_cents,
         "minimum_fare_cents": payload.minimum_fare_cents, "surge_multiplier": payload.surge_multiplier,
         "fare_cap_cents": getattr(payload, "fare_cap_cents", None),
