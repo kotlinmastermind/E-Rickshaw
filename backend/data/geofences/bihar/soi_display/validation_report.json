@@ -5,7 +5,12 @@
   "source_archive_sha256": "99503bdcc394bf19a123ab5d6d423a1d6411c8a7b6fc47496aa954eb4703c5d9",
   "source_crs": "LCC_WGS84",
   "target_crs": "EPSG:4326",
-  "district_codes": ["219", "220", "221", "230"],
+  "district_codes": [
+    "219",
+    "220",
+    "221",
+    "230"
+  ],
   "feature_count": 4,
   "invalid_source_geometries": [
     {
@@ -18,9 +23,10 @@
     "polygons": 3,
     "outline_only": 1
   },
-  "cartographic_simplification_tolerance_m": 300.0,
+  "cartographic_simplification_tolerance_m": 500,
   "operational_use_allowed": false,
-  "output_file": "bihar_four_districts_display_epsg4326.geojson.gz",
-  "output_bytes": 16586,
-  "output_sha256": "9f0307f42c76dbed49e693b46a6cd3e50bc713fbd941168c4a9b8a7cbe380b72"
+  "output_file": "bihar_four_districts_display_epsg4326.geojson.gz.b64",
+  "compressed_geojson_bytes": 11139,
+  "base64_text_bytes": 14852,
+  "output_sha256": "a8b09568177123169289012f7b65826b014ba06357f549d50f0bbf25ee39d2da"
 }
