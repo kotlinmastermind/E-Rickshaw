@@ -98,6 +98,17 @@ def test_admin_system_health_renders_payment_diagnostics_without_exposing_secret
     assert "RAZORPAY_WEBHOOK_SECRET" not in html
 
 
+def test_admin_driver_area_requests_only_offer_activated_service_areas():
+    html_path = Path(__file__).parents[2] / "static" / "admin" / "index.html"
+    html = html_path.read_text(encoding="utf-8")
+
+    assert "loadDriverAreaRequests();" in html
+    assert "String(zone.workflow_status || '').toUpperCase() === 'ACTIVE'" in html
+    assert "String(z.workflow_status || '').toUpperCase() === 'ACTIVE'" in html
+    assert "'/api/v1/admin/service-area-requests?status=PENDING'" in html
+    assert "/service-area-requests/${encodeURIComponent(requestId)}/approve" in html
+
+
 def test_admin_map_lazy_loads_selected_geofence_geometry():
     html_path = Path(__file__).parents[2] / "static" / "admin" / "index.html"
     html = html_path.read_text(encoding="utf-8")

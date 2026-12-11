@@ -2217,8 +2217,16 @@ async def assign_driver_to_service_area(
     driver_user = await db.get(User, driver.user_id)
     if not driver_user or not driver_user.is_active:
         raise HTTPException(status_code=409, detail="Inactive driver accounts cannot be assigned to a service area.")
-    if not zone or not zone.is_active or zone.zone_type != "SERVICE_AREA":
-        raise HTTPException(status_code=404, detail="Active operational service area not found.")
+    if (
+        not zone
+        or not zone.is_active
+        or zone.zone_type != "SERVICE_AREA"
+        or str(zone.workflow_status or "").strip().upper() != "ACTIVE"
+    ):
+        raise HTTPException(
+            status_code=409,
+            detail="Only an approved ACTIVE SERVICE_AREA polygon can receive driver assignments.",
+        )
     assignment = (await db.execute(select(DriverServiceAreaAssignment).where(
         DriverServiceAreaAssignment.driver_id == driver_id,
         DriverServiceAreaAssignment.service_area_id == service_area_id,
@@ -3482,8 +3490,16 @@ async def approve_driver_service_area_request(
         raise HTTPException(status_code=409, detail="Inactive driver accounts cannot be assigned to an operating area.")
 
     zone = await db.get(GeofenceZone, payload.service_area_id)
-    if not zone or not zone.is_active or zone.zone_type != "SERVICE_AREA":
-        raise HTTPException(status_code=409, detail="Select an active SERVICE_AREA polygon. No area is created from a driver's point location.")
+    if (
+        not zone
+        or not zone.is_active
+        or zone.zone_type != "SERVICE_AREA"
+        or str(zone.workflow_status or "").strip().upper() != "ACTIVE"
+    ):
+        raise HTTPException(
+            status_code=409,
+            detail="Select an approved ACTIVE SERVICE_AREA polygon. Draft, review-pending, or inactive boundaries cannot authorize drivers.",
+        )
     if not zone.city_code or not zone.city_code.strip():
         raise HTTPException(status_code=409, detail="The selected service area has no city code; configure it before approval.")
 

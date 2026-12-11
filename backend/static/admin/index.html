@@ -8655,6 +8655,7 @@
                 renderGeofencePolygons();
                 updateSurgeZoneDropdown();
                 loadCorridorsAndCoverageMonitor();
+                loadDriverAreaRequests();
             } catch (err) {
                 console.error('Error loading geofences:', err);
                 showToast('Network error loading geofences', 'error');
@@ -8668,7 +8669,7 @@
             const serviceAreaSelect = document.getElementById('service-area-driver-zone');
             if (serviceAreaSelect) {
                 serviceAreaSelect.innerHTML = '<option value="">Select active service area</option>';
-                (STATE.geofences || []).filter(z => z.zone_type === 'SERVICE_AREA' && z.is_active).forEach(z => {
+                (STATE.geofences || []).filter(z => z.zone_type === 'SERVICE_AREA' && z.is_active && String(z.workflow_status || '').toUpperCase() === 'ACTIVE').forEach(z => {
                     const serviceOption = document.createElement('option');
                     serviceOption.value = z.id;
                     serviceOption.innerText = `${z.name} (${z.city_code || 'No city code'})`;
@@ -8795,7 +8796,7 @@
                     placeholder.value = '';
                     placeholder.textContent = 'Select active SERVICE_AREA';
                     areaSelect.appendChild(placeholder);
-                    (STATE.geofences || []).filter(zone => zone.zone_type === 'SERVICE_AREA' && zone.is_active && zone.city_code).forEach(zone => {
+                    (STATE.geofences || []).filter(zone => zone.zone_type === 'SERVICE_AREA' && zone.is_active && String(zone.workflow_status || '').toUpperCase() === 'ACTIVE' && zone.city_code).forEach(zone => {
                         const option = document.createElement('option');
                         option.value = zone.id;
                         option.textContent = `${zone.name} · ${zone.city_code}`;
@@ -9018,6 +9019,7 @@
             renderGeofencesTable();
             renderGeofencePolygons();
             updateSurgeZoneDropdown();
+            loadDriverAreaRequests();
         }
 
         async function runGeofenceWorkflowAction(zoneId, action, body) {
