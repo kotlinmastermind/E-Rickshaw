@@ -637,3 +637,30 @@ async def test_16_isolated_synthetic_same_polygon_area_allowed_while_outside_ind
         await sas.evaluate_route_serviceability(10.0, 65.0, 10.02, 65.02)
     assert exc.value.status_code == 400
     assert "india operational boundaries" in exc.value.detail.lower()
+
+@pytest.mark.asyncio
+async def test_admin_coverage_monitor_returns_dashboard_contract_and_shortage_alert(db_session: AsyncSession):
+    """Coverage monitor returns the structured payload consumed by the Admin Controls Center."""
+    zone = GeofenceZone(
+        name="Coverage Monitor Regression Area",
+        city_code="COVERAGE_MONITOR_TEST",
+        state_code="BR",
+        zone_type="SERVICE_AREA",
+        coordinates_json=_rect_poly(25.10, 85.10, 25.20, 85.20),
+        is_active=True,
+    )
+    db_session.add(zone)
+    await db_session.commit()
+
+    report = await AdminGovernanceService(db_session).coverage_monitor(min_online_drivers=2)
+
+    assert isinstance(report.get("service_areas"), list)
+    assert isinstance(report.get("insufficient_supply_areas"), list)
+    assert report["insufficient_supply_count"] == len(report["insufficient_supply_areas"])
+    area = next(item for item in report["service_areas"] if item["service_area_id"] == zone.id)
+    assert area["name"] == "Coverage Monitor Regression Area"
+    assert area["city_code"] == "COVERAGE_MONITOR_TEST"
+    assert area["online_driver_count"] == 0
+    assert area["approved_driver_count"] == 0
+    assert area["insufficient_supply"] is True
+
