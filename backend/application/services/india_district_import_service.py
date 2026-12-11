@@ -16,6 +16,7 @@ import json
 import re
 import unicodedata
 import uuid
+from pathlib import Path
 from collections import Counter, defaultdict
 from datetime import datetime, timezone
 from typing import Any, BinaryIO, Union
@@ -45,6 +46,67 @@ MAX_DISTRICTS = 1000
 MAX_TOTAL_BOUNDARY_VERTICES = 5_000_000
 MIN_INDIA_DISTRICTS = 700
 SOURCE_LABEL = "Survey of India District Boundary"
+
+# The district GeoJSON's DISTRICT field contains source encoding substitutions for
+# 60 rows. This LGD-keyed map was reconciled to the ROMANISED field in the exact,
+# checksum-pinned Survey of India archive. Rows with conflicting ROMANISED values
+# (AP LGD 28/549 and 28/791) are intentionally excluded.
+DISTRICT_DISPLAY_NAME_OVERRIDES_PATH = (
+    Path(__file__).resolve().parents[2]
+    / "data"
+    / "geofences"
+    / "india_district_display_name_overrides.json"
+)
+DISTRICT_DISPLAY_NAME_OVERRIDES_PROVENANCE = {
+    "source_archive_sha256": "1712d555e8dfcc6fc976deaecf3754a41b46171d14a2fba1368e197110ee9bf3",
+    "source_geojson_gz_sha256": "b98b4dc0d0a14c9b93d25a46556fc036b7ed939c54a749e0dc65f3137ed86d47",
+}
+
+
+def _load_district_display_name_overrides() -> dict[tuple[str, str], dict[str, str]]:
+    payload = json.loads(DISTRICT_DISPLAY_NAME_OVERRIDES_PATH.read_text(encoding="utf-8"))
+    provenance = payload.get("provenance") or {}
+    if (
+        provenance.get("source_archive_sha256")
+        != DISTRICT_DISPLAY_NAME_OVERRIDES_PROVENANCE["source_archive_sha256"]
+        or provenance.get("source_geojson_gz_sha256")
+        != DISTRICT_DISPLAY_NAME_OVERRIDES_PROVENANCE["source_geojson_gz_sha256"]
+    ):
+        raise RuntimeError("District display-name override checksums do not match the pinned Survey of India source.")
+    records = payload.get("records")
+    if not isinstance(records, list) or len(records) != 60:
+        raise RuntimeError("Expected exactly 60 verified Survey of India district display-name overrides.")
+    overrides = {}
+    for record in records:
+        state_lgd = str(record.get("state_lgd_code") or "").strip().zfill(2)
+        district_lgd = str(record.get("district_lgd_code") or "").strip().zfill(3)
+        source_name = str(record.get("source_name") or "").strip()
+        display_name = str(record.get("display_name") or "").strip()
+        key = (state_lgd, district_lgd)
+        if (
+            len(state_lgd) != 2
+            or len(district_lgd) != 3
+            or not source_name
+            or not display_name
+            or key in overrides
+        ):
+            raise RuntimeError("District display-name override data contains an invalid or duplicate LGD entry.")
+        overrides[key] = {"source_name": source_name, "display_name": display_name}
+    return overrides
+
+
+DISTRICT_DISPLAY_NAME_OVERRIDES = _load_district_display_name_overrides()
+
+
+def _canonical_district_display_name(state_lgd: str, district_lgd: str, district_name: str) -> str:
+    override = DISTRICT_DISPLAY_NAME_OVERRIDES.get((state_lgd, district_lgd))
+    if not override:
+        return district_name
+    if district_name.strip().casefold() != override["source_name"].casefold():
+        return district_name
+    return override["display_name"]
+
+
 
 # Survey of India spelling / historical labels normalized to the product's
 # canonical two-letter State/UT codes.
@@ -260,6 +322,9 @@ def _parse_and_validate_district_geojson(
                         raise HTTPException(422, f"State/UT name {state_name!r} is not mapped to India's operating directory.")
                     if not district_name or len(district_name) > 128:
                         raise HTTPException(422, f"District feature {feature_number} has an invalid district_name.")
+                    district_name = _canonical_district_display_name(
+                        state_lgd, district_lgd, district_name
+                    )
                     official_id = (state_lgd, district_lgd)
                     if official_id in seen_official_ids:
                         raise HTTPException(422, f"Duplicate state/district LGD identifier: {state_lgd}/{district_lgd}.")

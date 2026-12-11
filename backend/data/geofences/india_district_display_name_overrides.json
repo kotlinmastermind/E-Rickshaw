@@ -1,0 +1,387 @@
+{
+  "provenance": {
+    "source_archive": "State_District_Subdistrict_PAN INDIA.rar",
+    "source_archive_sha256": "1712d555e8dfcc6fc976deaecf3754a41b46171d14a2fba1368e197110ee9bf3",
+    "source_geojson_gz_sha256": "b98b4dc0d0a14c9b93d25a46556fc036b7ed939c54a749e0dc65f3137ed86d47",
+    "source_dataset_version": "USER_PROVIDED_ARCHIVE_2026-12-09",
+    "source_field": "ROMANISED",
+    "key": [
+      "state_lgd_code",
+      "district_lgd_code"
+    ],
+    "excluded_records": [
+      {
+        "state_lgd_code": "28",
+        "district_lgd_code": "549",
+        "reason": "ROMANISED conflicts with DISTRICT for this LGD row; left unchanged."
+      },
+      {
+        "state_lgd_code": "28",
+        "district_lgd_code": "791",
+        "reason": "ROMANISED conflicts with DISTRICT for this LGD row; left unchanged."
+      }
+    ]
+  },
+  "records": [
+    {
+      "state_lgd_code": "02",
+      "district_lgd_code": "024",
+      "source_name": "K>NGRA",
+      "display_name": "Kangra"
+    },
+    {
+      "state_lgd_code": "02",
+      "district_lgd_code": "028",
+      "source_name": "HAM|RPUR",
+      "display_name": "Hamirpur"
+    },
+    {
+      "state_lgd_code": "02",
+      "district_lgd_code": "030",
+      "source_name": "BIL>SPUR",
+      "display_name": "Bilaspur"
+    },
+    {
+      "state_lgd_code": "05",
+      "district_lgd_code": "056",
+      "source_name": "UTTARK>SHI",
+      "display_name": "Uttarkashi"
+    },
+    {
+      "state_lgd_code": "05",
+      "district_lgd_code": "058",
+      "source_name": "RUDRAPRAY>G",
+      "display_name": "Rudraprayag"
+    },
+    {
+      "state_lgd_code": "05",
+      "district_lgd_code": "059",
+      "source_name": "TEHRI GARHW>L",
+      "display_name": "Tehri Garhwal"
+    },
+    {
+      "state_lgd_code": "05",
+      "district_lgd_code": "060",
+      "source_name": "DEHRAD@N",
+      "display_name": "Dehradun"
+    },
+    {
+      "state_lgd_code": "05",
+      "district_lgd_code": "061",
+      "source_name": "PAURI GARHW>L",
+      "display_name": "Pauri Garhwal"
+    },
+    {
+      "state_lgd_code": "05",
+      "district_lgd_code": "062",
+      "source_name": "PITHOR>GARH",
+      "display_name": "Pithoragarh"
+    },
+    {
+      "state_lgd_code": "05",
+      "district_lgd_code": "063",
+      "source_name": "B>GESHWAR",
+      "display_name": "Bageshwar"
+    },
+    {
+      "state_lgd_code": "05",
+      "district_lgd_code": "065",
+      "source_name": "CHAMP>WAT",
+      "display_name": "Champawat"
+    },
+    {
+      "state_lgd_code": "05",
+      "district_lgd_code": "066",
+      "source_name": "NAINIT>L",
+      "display_name": "Nainital"
+    },
+    {
+      "state_lgd_code": "05",
+      "district_lgd_code": "068",
+      "source_name": "HARIDW>R",
+      "display_name": "Haridwar"
+    },
+    {
+      "state_lgd_code": "12",
+      "district_lgd_code": "253",
+      "source_name": "CH>NGL>NG",
+      "display_name": "Changlang"
+    },
+    {
+      "state_lgd_code": "12",
+      "district_lgd_code": "254",
+      "source_name": "TIR>P",
+      "display_name": "Tirap"
+    },
+    {
+      "state_lgd_code": "12",
+      "district_lgd_code": "257",
+      "source_name": "DIB>NG VALLEY",
+      "display_name": "Dibang Valley"
+    },
+    {
+      "state_lgd_code": "12",
+      "district_lgd_code": "258",
+      "source_name": "LOWER DIB>NG VALLEY",
+      "display_name": "Lower Dibang Valley"
+    },
+    {
+      "state_lgd_code": "12",
+      "district_lgd_code": "260",
+      "source_name": ">NJ>W",
+      "display_name": "Anjaw"
+    },
+    {
+      "state_lgd_code": "17",
+      "district_lgd_code": "293",
+      "source_name": "WEST G>RO HILLS",
+      "display_name": "West Garo Hills"
+    },
+    {
+      "state_lgd_code": "17",
+      "district_lgd_code": "294",
+      "source_name": "EAST G>RO HILLS",
+      "display_name": "East Garo Hills"
+    },
+    {
+      "state_lgd_code": "17",
+      "district_lgd_code": "295",
+      "source_name": "SOUTH G>RO HILLS",
+      "display_name": "South Garo Hills"
+    },
+    {
+      "state_lgd_code": "17",
+      "district_lgd_code": "298",
+      "source_name": "EAST KH>SI HILLS",
+      "display_name": "East Khasi Hills"
+    },
+    {
+      "state_lgd_code": "17",
+      "district_lgd_code": "660",
+      "source_name": "SOUTH WEST G>RO HILLS",
+      "display_name": "South West Garo Hills"
+    },
+    {
+      "state_lgd_code": "17",
+      "district_lgd_code": "668",
+      "source_name": "SOUTH WEST KH>SI HILLS",
+      "display_name": "South West Khasi Hills"
+    },
+    {
+      "state_lgd_code": "17",
+      "district_lgd_code": "674",
+      "source_name": "NORTH G>RO HILLS",
+      "display_name": "North Garo Hills"
+    },
+    {
+      "state_lgd_code": "19",
+      "district_lgd_code": "327",
+      "source_name": "D>RJILING",
+      "display_name": "Darjiling"
+    },
+    {
+      "state_lgd_code": "19",
+      "district_lgd_code": "328",
+      "source_name": "JALP>IGURI",
+      "display_name": "Jalpaiguri"
+    },
+    {
+      "state_lgd_code": "19",
+      "district_lgd_code": "329",
+      "source_name": "KOCH BIH>R",
+      "display_name": "Koch Bihar"
+    },
+    {
+      "state_lgd_code": "19",
+      "district_lgd_code": "330",
+      "source_name": "UTTAR DIN>JPUR",
+      "display_name": "Uttar Dinajpur"
+    },
+    {
+      "state_lgd_code": "19",
+      "district_lgd_code": "331",
+      "source_name": "DAKSHIN DIN>JPUR",
+      "display_name": "Dakshin Dinajpur"
+    },
+    {
+      "state_lgd_code": "19",
+      "district_lgd_code": "332",
+      "source_name": "M>LDAH",
+      "display_name": "Maldah"
+    },
+    {
+      "state_lgd_code": "19",
+      "district_lgd_code": "333",
+      "source_name": "MURSHID>B>D",
+      "display_name": "Murshidabad"
+    },
+    {
+      "state_lgd_code": "19",
+      "district_lgd_code": "334",
+      "source_name": "B|RBH@M",
+      "display_name": "Birbhum"
+    },
+    {
+      "state_lgd_code": "19",
+      "district_lgd_code": "335",
+      "source_name": "PURBA BARDDHAM>N",
+      "display_name": "Purba Barddhaman"
+    },
+    {
+      "state_lgd_code": "19",
+      "district_lgd_code": "339",
+      "source_name": "B>NKURA",
+      "display_name": "Bankura"
+    },
+    {
+      "state_lgd_code": "19",
+      "district_lgd_code": "341",
+      "source_name": "H>ORA",
+      "display_name": "Haora"
+    },
+    {
+      "state_lgd_code": "19",
+      "district_lgd_code": "344",
+      "source_name": "PASCHIM MEDIN|PUR",
+      "display_name": "Paschim Medinipur"
+    },
+    {
+      "state_lgd_code": "19",
+      "district_lgd_code": "345",
+      "source_name": "PURBA MEDIN|PUR",
+      "display_name": "Purba Medinipur"
+    },
+    {
+      "state_lgd_code": "19",
+      "district_lgd_code": "675",
+      "source_name": ">L|PUR DU>R",
+      "display_name": "Alipur Duar"
+    },
+    {
+      "state_lgd_code": "19",
+      "district_lgd_code": "716",
+      "source_name": "K>LIMPONG",
+      "display_name": "Kalimpong"
+    },
+    {
+      "state_lgd_code": "19",
+      "district_lgd_code": "728",
+      "source_name": "PASCHIM BARDDHAM>N",
+      "display_name": "Paschim Barddhaman"
+    },
+    {
+      "state_lgd_code": "29",
+      "district_lgd_code": "555",
+      "source_name": "Belag<vi",
+      "display_name": "Belagavi"
+    },
+    {
+      "state_lgd_code": "29",
+      "district_lgd_code": "556",
+      "source_name": "B<galkot",
+      "display_name": "Bagalkot"
+    },
+    {
+      "state_lgd_code": "29",
+      "district_lgd_code": "558",
+      "source_name": "B\\dar",
+      "display_name": "Bidar"
+    },
+    {
+      "state_lgd_code": "29",
+      "district_lgd_code": "559",
+      "source_name": "Raich#r",
+      "display_name": "Raichur"
+    },
+    {
+      "state_lgd_code": "29",
+      "district_lgd_code": "562",
+      "source_name": "Dh<rw<d",
+      "display_name": "Dharwad"
+    },
+    {
+      "state_lgd_code": "29",
+      "district_lgd_code": "564",
+      "source_name": "H<veri",
+      "display_name": "Haveri"
+    },
+    {
+      "state_lgd_code": "29",
+      "district_lgd_code": "565",
+      "source_name": "Ball<ri",
+      "display_name": "Ballari"
+    },
+    {
+      "state_lgd_code": "29",
+      "district_lgd_code": "567",
+      "source_name": "D<vanagere",
+      "display_name": "Davanagere"
+    },
+    {
+      "state_lgd_code": "29",
+      "district_lgd_code": "570",
+      "source_name": "Chikkamagal#ru",
+      "display_name": "Chikkamagaluru"
+    },
+    {
+      "state_lgd_code": "29",
+      "district_lgd_code": "571",
+      "source_name": "Tumak#ru",
+      "display_name": "Tumakuru"
+    },
+    {
+      "state_lgd_code": "29",
+      "district_lgd_code": "572",
+      "source_name": "Bengal#ru (Urban)",
+      "display_name": "Bengaluru (Urban)"
+    },
+    {
+      "state_lgd_code": "29",
+      "district_lgd_code": "574",
+      "source_name": "H<ssan",
+      "display_name": "Hassan"
+    },
+    {
+      "state_lgd_code": "29",
+      "district_lgd_code": "577",
+      "source_name": "Mys#ru",
+      "display_name": "Mysuru"
+    },
+    {
+      "state_lgd_code": "29",
+      "district_lgd_code": "578",
+      "source_name": "Ch<mar<janagara",
+      "display_name": "Chamarajanagara"
+    },
+    {
+      "state_lgd_code": "29",
+      "district_lgd_code": "580",
+      "source_name": "Y<dgir",
+      "display_name": "Yadgir"
+    },
+    {
+      "state_lgd_code": "29",
+      "district_lgd_code": "581",
+      "source_name": "Kol<ra",
+      "display_name": "Kolara"
+    },
+    {
+      "state_lgd_code": "29",
+      "district_lgd_code": "582",
+      "source_name": "Chikkaball<pura",
+      "display_name": "Chikkaballapura"
+    },
+    {
+      "state_lgd_code": "29",
+      "district_lgd_code": "583",
+      "source_name": "Bengal#ru (Rural)",
+      "display_name": "Bengaluru (Rural)"
+    },
+    {
+      "state_lgd_code": "29",
+      "district_lgd_code": "584",
+      "source_name": "R<managara",
+      "display_name": "Ramanagara"
+    }
+  ]
+}
