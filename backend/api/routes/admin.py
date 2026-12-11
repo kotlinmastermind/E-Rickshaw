@@ -1993,32 +1993,81 @@ async def deactivate_geofence(
     return await AdminGovernanceService(db).delete_geofence(admin.id, zone_id)
 
 
-@router.post("/geofences/import/india-districts")
+@router.post("/geofences/import/india-districts", status_code=status.HTTP_202_ACCEPTED)
 async def import_india_district_booking_areas(
     file: UploadFile = File(...),
     admin: User = Depends(get_current_admin),
     db: AsyncSession = Depends(get_db),
 ):
-    """Owner-authorized atomic import of the validated India district dataset."""
-    filename = (file.filename or "").lower()
-    if not (filename.endswith(".geojson.gz") or filename.endswith(".json.gz") or filename.endswith(".gz")):
+    """Queue an owner-authorized district import; processing is durable and asynchronous."""
+    filename = (file.filename or "").strip()
+    lowered = filename.lower()
+    if not (lowered.endswith(".geojson.gz") or lowered.endswith(".json.gz") or lowered.endswith(".gz")):
+        await file.close()
         raise HTTPException(415, "Upload the compressed India District GeoJSON.GZ file.")
-    from backend.application.services.india_district_import_service import (
-        IndiaDistrictImportService,
-        MAX_COMPRESSED_BYTES,
-    )
+    from backend.application.services.india_district_import_service import MAX_COMPRESSED_BYTES
+    from backend.domain.models import IndiaDistrictImportJob
     if file.size is not None and file.size > MAX_COMPRESSED_BYTES:
         await file.close()
         raise HTTPException(413, "Compressed India district file exceeds the 60 MiB upload limit.")
-    await file.seek(0)
-    # Pass Starlette's spooled temporary file directly; do not duplicate a
-    # 40+ MiB GIS upload into another in-memory bytes object on Render.
-    result = await IndiaDistrictImportService(db).import_geojson_gzip(file.file, admin.id)
+    payload = await file.read(MAX_COMPRESSED_BYTES + 1)
     await file.close()
-    from backend.application.services.route_area_index import invalidate_route_area_index_cache
-    invalidate_route_area_index_cache()
-    return result
+    if not payload or len(payload) > MAX_COMPRESSED_BYTES:
+        raise HTTPException(413 if len(payload) > MAX_COMPRESSED_BYTES else 400,
+                            "Compressed India district file is empty or exceeds the 60 MiB upload limit.")
 
+    active_job = (await db.execute(
+        select(IndiaDistrictImportJob.id).where(
+            IndiaDistrictImportJob.status.in_(["QUEUED", "PROCESSING"])
+        ).limit(1)
+    )).scalar_one_or_none()
+    if active_job:
+        raise HTTPException(409, "An India district import is already queued or processing. Check its status before submitting another file.")
+
+    job_id = str(uuid.uuid4())
+    now = datetime.now(timezone.utc)
+    db.add(IndiaDistrictImportJob(
+        id=job_id,
+        submitted_by=admin.id,
+        source_filename=filename[:255],
+        payload_gzip=payload,
+        status="QUEUED",
+        attempts=0,
+        created_at=now,
+        updated_at=now,
+    ))
+    await db.commit()
+    return {
+        "status": "QUEUED",
+        "job_id": job_id,
+        "source_filename": filename,
+        "message": "District dataset accepted. Validation and atomic import are running in the background.",
+        "status_url": f"/api/v1/admin/geofences/import/india-districts/{job_id}",
+    }
+
+
+@router.get("/geofences/import/india-districts/{job_id}")
+async def get_india_district_import_status(
+    job_id: str,
+    admin: User = Depends(get_current_admin),
+    db: AsyncSession = Depends(get_db),
+):
+    from backend.domain.models import IndiaDistrictImportJob
+    job = await db.get(IndiaDistrictImportJob, job_id)
+    if job is None:
+        raise HTTPException(404, "District import job not found.")
+    result = json.loads(job.result_json) if job.result_json else None
+    return {
+        "job_id": job.id,
+        "status": job.status,
+        "attempts": int(job.attempts or 0),
+        "source_filename": job.source_filename,
+        "created_at": job.created_at.isoformat() if job.created_at else None,
+        "started_at": job.started_at.isoformat() if job.started_at else None,
+        "completed_at": job.completed_at.isoformat() if job.completed_at else None,
+        "result": result,
+        "error": job.error_message if job.status == "FAILED" else None,
+    }
 
 @router.get("/geofences")
 async def list_geofences(
