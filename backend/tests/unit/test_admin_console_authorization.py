@@ -52,3 +52,33 @@ def test_admin_console_does_not_reopen_login_for_forbidden_responses():
     assert "else if (res.status === 403)" in interceptor
     assert "openAdminLoginModal();" in interceptor
     assert "showToast(message, 'error');" in interceptor
+
+def test_admin_geofence_panels_render_independently_with_bounded_api_retries():
+    html_path = Path(__file__).parents[2] / "static" / "admin" / "index.html"
+    html = html_path.read_text(encoding="utf-8")
+
+    helper_start = html.index("async function fetchAdminJsonWithRetry")
+    helper_end = html.index("let _corridorCoverageLoadPromise", helper_start)
+    helper = html[helper_start:helper_end]
+    assert "new AbortController()" in helper
+    assert "controller.abort()" in helper
+    assert "[429, 500, 502, 503, 504]" in helper
+
+    loader_start = html.index("async function loadCorridorsAndCoverageMonitor")
+    loader_end = html.index("async function submitCreateCorridor()", loader_start)
+    loader = html[loader_start:loader_end]
+    assert "corridorRequest" in loader
+    assert "monitorRequest" in loader
+    assert ".then(corridors =>" in loader
+    assert ".then(monitor =>" in loader
+    assert "Promise.all([corridorRequest, monitorRequest])" in loader
+    assert "Promise.allSettled" not in loader
+    assert "'/api/v1/admin/service-area-corridors'" in loader
+    assert "'/api/v1/admin/service-areas/coverage-monitor'" in loader
+
+    restore_start = html.index("async function restoreLatestIndiaDistrictImportStatus")
+    restore_end = html.index("async function importIndiaDistrictAreas()", restore_start)
+    restore = html[restore_start:restore_end]
+    assert "fetchAdminJsonWithRetry(" in restore
+    assert "'/api/v1/admin/geofences/import/india-districts/latest'" in restore
+    assert "headers['Authorization'] = 'Bearer ' + STATE.adminToken" in restore

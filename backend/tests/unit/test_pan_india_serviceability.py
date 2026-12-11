@@ -652,8 +652,26 @@ async def test_admin_coverage_monitor_returns_dashboard_contract_and_shortage_al
     db_session.add(zone)
     await db_session.commit()
 
-    report = await AdminGovernanceService(db_session).coverage_monitor(min_online_drivers=2)
+    executed_statements = []
 
+    class RecordingSession:
+        async def execute(self, statement, *args, **kwargs):
+            executed_statements.append(statement)
+            return await db_session.execute(statement, *args, **kwargs)
+
+    report = await AdminGovernanceService(RecordingSession()).coverage_monitor(min_online_drivers=2)
+
+    projected_zone_columns = {column.key for column in executed_statements[0].selected_columns}
+    assert projected_zone_columns == {
+        "id",
+        "name",
+        "city_code",
+        "state_code",
+        "is_active",
+        "max_trip_distance_km",
+        "outside_destination_policy",
+    }
+    assert "coordinates_json" not in projected_zone_columns
     assert isinstance(report.get("service_areas"), list)
     assert isinstance(report.get("insufficient_supply_areas"), list)
     assert report["insufficient_supply_count"] == len(report["insufficient_supply_areas"])
