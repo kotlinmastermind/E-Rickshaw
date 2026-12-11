@@ -69,8 +69,8 @@ def test_admin_geofence_panels_render_independently_with_bounded_api_retries():
     loader = html[loader_start:loader_end]
     assert "corridorRequest" in loader
     assert "monitorRequest" in loader
-    assert "corridorRequest.then" in loader
-    assert "monitorRequest.then" in loader
+    assert ".then(corridors =>" in loader
+    assert ".then(monitor =>" in loader
     assert "Promise.all([corridorRequest, monitorRequest])" in loader
     assert "Promise.allSettled" not in loader
     assert "'/api/v1/admin/service-area-corridors'" in loader
