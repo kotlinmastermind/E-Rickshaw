@@ -421,7 +421,10 @@ class CustomerBookingAndOtpUiTest {
             }
         }
 
-        composeRule.waitUntil(45000) { vehicleCategoryFetchCalls.get() > 0 }
+        composeRule.waitUntil(45000) {
+            vehicleCategoryFetchCalls.get() > 0 &&
+                RiderRepository.categories.value.any { it.code == "E_RICKSHAW_STANDARD" }
+        }
         composeRule.waitForIdle()
         assertTrue(
             "Vehicle categories must stay hidden until a destination is selected",
