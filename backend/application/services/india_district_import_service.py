@@ -45,13 +45,6 @@ MAX_DISTRICTS = 1000
 MAX_TOTAL_BOUNDARY_VERTICES = 5_000_000
 MIN_INDIA_DISTRICTS = 700
 SOURCE_LABEL = "Survey of India District Boundary"
-DEFAULT_IMPORT_REASON = (
-    "Owner-authorized India-wide district booking-area import. "
-    "Source: Survey of India District_Boundary, dataset version 2026-11-17. "
-    "Initial tariffs copied uniformly per active vehicle category from the "
-    "most common currently effective city tariff; future changes use Admin "
-    "district fare draft, approval and activation."
-)
 
 # Survey of India spelling / historical labels normalized to the product's
 # canonical two-letter State/UT codes.
@@ -508,7 +501,13 @@ class IndiaDistrictImportService:
                 submitted_at=now,
                 reviewed_by=admin_id,
                 reviewed_at=now,
-                approval_reason=DEFAULT_IMPORT_REASON,
+                approval_reason=(
+                    "Owner-authorized India-wide district booking-area import. "
+                    f"Source: {source_name or SOURCE_LABEL}; dataset version {source_version}. "
+                    "Initial tariffs copied uniformly per active vehicle category from the "
+                    "most common currently effective city tariff; future changes use Admin "
+                    "district fare draft, approval and activation."
+                ),
                 max_trip_distance_km=1000.0,
                 allow_cross_area_trips=True,
                 allow_inter_city_trips=True,
