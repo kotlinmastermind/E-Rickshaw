@@ -38,14 +38,14 @@ def _geojson(*, overlapping=False):
     }
     payload = {
         "type": "FeatureCollection",
-        "metadata": {"source": "Survey of India District Boundary", "source_dataset_version": "2026-11-17"},
+        "metadata": {"source": "Survey of India District Boundary", "source_dataset_version": "USER_PROVIDED_ARCHIVE_2026-12-09"},
         "features": [
             {
                 "type": "Feature",
                 "properties": {
                     "state_lgd_code": "10", "district_lgd_code": "220",
                     "state_name": "BIHAR", "district_name": "VAISHALI",
-                    "source": "Survey of India District Boundary", "source_dataset_version": "2026-11-17",
+                    "source": "Survey of India District Boundary", "source_dataset_version": "USER_PROVIDED_ARCHIVE_2026-12-09",
                 },
                 "geometry": first,
             },
@@ -54,7 +54,7 @@ def _geojson(*, overlapping=False):
                 "properties": {
                     "state_lgd_code": "10", "district_lgd_code": "230",
                     "state_name": "BIHAR", "district_name": "PATNA",
-                    "source": "Survey of India District Boundary", "source_dataset_version": "2026-11-17",
+                    "source": "Survey of India District Boundary", "source_dataset_version": "USER_PROVIDED_ARCHIVE_2026-12-09",
                 },
                 "geometry": second,
             },
@@ -92,6 +92,7 @@ async def test_owner_import_creates_areas_directory_and_uniform_category_tariffs
     assert all(zone.is_active and zone.workflow_status == "ACTIVE" for zone in zones)
     assert all(zone.allow_inter_state_trips for zone in zones)
     assert all(zone.max_trip_distance_km == 1000.0 for zone in zones)
+    assert all("dataset version USER_PROVIDED_ARCHIVE_2026-12-09" in zone.approval_reason for zone in zones)
 
     tariffs = (await db_session.execute(select(FareRule).where(FareRule.district_code.in_(["LGD_10_220", "LGD_10_230"])))).scalars().all()
     assert len(tariffs) == 2 * len(
