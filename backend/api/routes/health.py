@@ -122,7 +122,7 @@ async def operational_metrics(admin=Depends(get_current_admin), db: AsyncSession
         "blockers": ["PAYMENT_DIAGNOSTICS_UNAVAILABLE"],
     }
     try:
-        from backend.domain.models import Payment, PaymentWebhookInbox, PaymentReconciliationAnomaly
+        from backend.domain.models import Payment, PaymentEvent, PaymentWebhookInbox, PaymentReconciliationAnomaly
         from backend.integrations.payments.provider import get_payment_provider
 
         provider = get_payment_provider()
@@ -135,7 +135,12 @@ async def operational_metrics(admin=Depends(get_current_admin), db: AsyncSession
                 func.count(PaymentWebhookInbox.id).filter(PaymentWebhookInbox.status == "PROCESSED"),
                 func.count(PaymentWebhookInbox.id).filter(PaymentWebhookInbox.status == "FAILED"),
                 func.count(PaymentWebhookInbox.id).filter(
-                    PaymentWebhookInbox.status.in_(("RECEIVED", "PROCESSING"))
+                    PaymentWebhookInbox.status.in_((
+                        "RECEIVED",
+                        "PROCESSING",
+                        "UNMATCHED_PAYMENT",
+                        "RECONCILIATION_REQUIRED",
+                    ))
                 ),
                 func.max(PaymentWebhookInbox.received_at),
             ).where(PaymentWebhookInbox.received_at >= webhook_cutoff)
@@ -152,7 +157,9 @@ async def operational_metrics(admin=Depends(get_current_admin), db: AsyncSession
             )
         )).scalar_one()
         last_capture = (await db.execute(
-            select(func.max(Payment.updated_at)).where(Payment.status == "CAPTURED")
+            select(func.max(PaymentEvent.recorded_at)).where(
+                PaymentEvent.event_type == "PAYMENT_CAPTURED"
+            )
         )).scalar_one()
         credentials_ok = bool(
             (getattr(provider, "key_id", "") or "").strip()
@@ -176,7 +183,7 @@ async def operational_metrics(admin=Depends(get_current_admin), db: AsyncSession
         if int(stale_payments or 0) > 0:
             payment_blockers.append("STALE_UNSETTLED_PAYMENTS_REMAIN")
         payment_operations = {
-            "status": "BLOCKED" if payment_blockers else "CONFIGURED",
+            "status": "BLOCKED" if payment_blockers else "CONFIGURED_UNVERIFIED",
             "provider": "RAZORPAY",
             "mode": provider_mode.upper(),
             "provider_credentials_configured": credentials_ok,
