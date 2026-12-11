@@ -286,3 +286,93 @@ async def test_admin_import_status_poll_does_not_load_uploaded_payload():
     assert response["attempts"] == 1
     assert response["result"] is None
     assert response["error"] is None
+
+
+@pytest.mark.asyncio
+async def test_admin_latest_import_status_is_scoped_and_does_not_load_uploaded_payload():
+    from datetime import datetime, timezone
+    from types import SimpleNamespace
+
+    from backend.api.routes.admin import get_latest_india_district_import_status
+
+    class FakeResult:
+        def __init__(self, row):
+            self.row = row
+
+        def mappings(self):
+            return self
+
+        def one_or_none(self):
+            return self.row
+
+    class FakeSession:
+        def __init__(self, row):
+            self.row = row
+            self.statement = None
+
+        async def execute(self, statement):
+            self.statement = statement
+            return FakeResult(self.row)
+
+    now = datetime.now(timezone.utc)
+    row = {
+        "id": "latest-status-test-job",
+        "status": "COMPLETED",
+        "attempts": 2,
+        "source_filename": "india-districts.geojson.gz",
+        "created_at": now,
+        "started_at": now,
+        "completed_at": now,
+        "result_json": '{"districts_imported":779}',
+        "error_message": None,
+    }
+    db = FakeSession(row)
+    response = await get_latest_india_district_import_status(
+        admin=SimpleNamespace(id="admin-owner-1"),
+        db=db,
+    )
+
+    selected_columns = {column.key for column in db.statement.selected_columns}
+    assert "payload_gzip" not in selected_columns
+    assert selected_columns == {
+        "id",
+        "status",
+        "attempts",
+        "source_filename",
+        "created_at",
+        "started_at",
+        "completed_at",
+        "result_json",
+        "error_message",
+    }
+    assert "submitted_by" in str(db.statement.whereclause)
+    assert db.statement._limit_clause.value == 1
+    assert response["job"]["job_id"] == "latest-status-test-job"
+    assert response["job"]["status"] == "COMPLETED"
+    assert response["job"]["result"] == {"districts_imported": 779}
+    assert response["job"]["status_url"].endswith("/latest-status-test-job")
+
+
+@pytest.mark.asyncio
+async def test_admin_latest_import_status_returns_empty_when_no_job_exists():
+    from types import SimpleNamespace
+
+    from backend.api.routes.admin import get_latest_india_district_import_status
+
+    class FakeResult:
+        def mappings(self):
+            return self
+
+        def one_or_none(self):
+            return None
+
+    class FakeSession:
+        async def execute(self, statement):
+            self.statement = statement
+            return FakeResult()
+
+    response = await get_latest_india_district_import_status(
+        admin=SimpleNamespace(id="admin-without-import"),
+        db=FakeSession(),
+    )
+    assert response == {"job": None}
