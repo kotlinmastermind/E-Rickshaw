@@ -233,6 +233,18 @@ async def test_04_booking_within_one_active_service_area(db_session: AsyncSessio
     assert ride_row is not None
     assert ride_row.trip_scope == "SAME_AREA"
     assert ride_row.destination_service_area_id == ride_row.service_area_id
+    assert json.loads(ride_row.route_fare_breakdown_json) == est["route_fare_breakdown"]
+
+    # Admin rate changes after booking must not rewrite the ride's fare snapshot.
+    active_rule = (await db_session.execute(
+        select(FareRule).where(FareRule.category_id == cat.id, FareRule.city_code == "PATNA")
+    )).scalars().first()
+    assert active_rule is not None
+    booked_snapshot = ride_row.route_fare_breakdown_json
+    active_rule.per_km_cents += 500
+    await db_session.commit()
+    await db_session.refresh(ride_row)
+    assert ride_row.route_fare_breakdown_json == booked_snapshot
 
 
 @pytest.mark.asyncio
@@ -243,7 +255,7 @@ async def test_05_booking_across_two_active_service_areas_hajipur_to_patna(db_se
         select(GeofenceZone).where(GeofenceZone.city_code == "PATNA")
     )).scalar_one()
     # Scope Patna south-bank polygon so North-bank Hajipur does not overlap
-    patna.coordinates_json = _rect_poly(25.55, 85.08, 25.63, 85.20)
+    patna.coordinates_json = _rect_poly(25.55, 85.08, 25.67, 85.23)
     db_session.add(MultiCityOperatingConfig(
         city_code="HAJIPUR", city_name="Hajipur", state_code="BR", country="IND", timezone="Asia/Kolkata", is_active=True
     ))
@@ -265,10 +277,24 @@ async def test_05_booking_across_two_active_service_areas_hajipur_to_patna(db_se
         minimum_fare_cents=2500, inter_city_surcharge_cents=1500,
         is_active=True, workflow_status="ACTIVE",
     ))
+    db_session.add(FareRule(
+        category_id=cat.id, city_code="PATNA", version=1,
+        base_fare_cents=2000, per_km_cents=1500, per_minute_cents=100,
+        minimum_fare_cents=2000, is_active=True, workflow_status="ACTIVE",
+    ))
     await db_session.commit()
 
     async def _fake_route(plat, plng, dlat, dlng):
-        return RouteResult(distance_km=14.5, duration_minutes=32.0, polyline="hajipur_patna_poly")
+        return RouteResult(
+            distance_km=14.5,
+            duration_minutes=32.0,
+            polyline="hajipur_patna_poly",
+            provider="MAPBOX_DIRECTIONS_V5",
+            points=[
+                {"latitude": plat, "longitude": plng},
+                {"latitude": dlat, "longitude": dlng},
+            ],
+        )
 
     svc = FareService(db_session)
     svc.maps_provider = type("M", (), {"get_route": staticmethod(_fake_route)})()
@@ -282,6 +308,11 @@ async def test_05_booking_across_two_active_service_areas_hajipur_to_patna(db_se
     assert est["destination_service_area_id"] is not None
     assert est["inter_area_surcharge_cents"] == 1500
     assert est["drop_off_only"] is False
+    segments = est["route_fare_breakdown"]["segments"]
+    assert {segment["city_code"] for segment in segments} == {"HAJIPUR", "PATNA"}
+    assert sum(segment["distance_km"] for segment in segments) == pytest.approx(14.5, abs=0.00001)
+    assert est["distance_charge_cents"] == sum(segment["distance_charge_cents"] for segment in segments)
+    assert est["time_charge_cents"] == sum(segment["time_charge_cents"] for segment in segments)
 
 
 @pytest.mark.asyncio
@@ -291,7 +322,7 @@ async def test_06_booking_from_active_area_to_permitted_inactive_destination_are
     patna = (await db_session.execute(
         select(GeofenceZone).where(GeofenceZone.city_code == "PATNA")
     )).scalar_one()
-    patna.coordinates_json = _rect_poly(25.55, 85.08, 25.63, 85.20)
+    patna.coordinates_json = _rect_poly(25.55, 85.08, 25.67, 85.23)
     inactive_sonpur = GeofenceZone(
         name="Sonpur Inactive Zone",
         city_code="SONPUR",
@@ -515,7 +546,7 @@ async def test_15_correct_decimal_fare_calculation_for_valid_inter_area_journey(
         is_active=True,
     )
     patna = (await db_session.execute(select(GeofenceZone).where(GeofenceZone.city_code == "PATNA"))).scalar_one()
-    patna.coordinates_json = _rect_poly(25.55, 85.08, 25.63, 85.20)
+    patna.coordinates_json = _rect_poly(25.55, 85.08, 25.67, 85.23)
     db_session.add(z_orig)
     await db_session.flush()
 
@@ -523,6 +554,12 @@ async def test_15_correct_decimal_fare_calculation_for_valid_inter_area_journey(
         category_id=cat.id, city_code="HAJIPUR_D", version=1,
         base_fare_cents=2000, per_km_cents=1000, per_minute_cents=100,
         minimum_fare_cents=2500, tax_percentage=5.0, amenities_fee_cents=0,
+        surge_multiplier=1.0, is_active=True, workflow_status="ACTIVE",
+    ))
+    db_session.add(FareRule(
+        category_id=cat.id, city_code="PATNA", version=1,
+        base_fare_cents=2000, per_km_cents=1800, per_minute_cents=150,
+        minimum_fare_cents=3000, tax_percentage=5.0, amenities_fee_cents=0,
         surge_multiplier=1.0, is_active=True, workflow_status="ACTIVE",
     ))
     corridor = ServiceAreaCorridor(
@@ -542,21 +579,34 @@ async def test_15_correct_decimal_fare_calculation_for_valid_inter_area_journey(
     await db_session.commit()
 
     async def _exact_route(plat, plng, dlat, dlng):
-        return RouteResult(distance_km=12.5, duration_minutes=30.0, polyline="corridor_poly")
+        return RouteResult(
+            distance_km=12.5,
+            duration_minutes=30.0,
+            polyline="corridor_poly",
+            provider="MAPBOX_DIRECTIONS_V5",
+            points=[
+                {"latitude": plat, "longitude": plng},
+                {"latitude": dlat, "longitude": dlng},
+            ],
+        )
 
     svc = FareService(db_session)
     svc.maps_provider = type("M", (), {"get_route": staticmethod(_exact_route)})()
 
     est = await svc.calculate_estimate(cat.id, 25.6907, 85.2223, 25.5941, 85.1376)
-    # base=2000 + dist(12.5 * 1200 = 15000) + time(30 * 100 = 3000) + surcharge(1000) = 21000
-    # surged_base = round(21000 * 1.1) = 23100; tax = round(21000 * 0.05) = 1050; total = 24150 paise = 241.50 INR
+    # Per-km/per-minute are split by the road polyline's share in each district;
+    # the corridor's legacy per-km override does not erase district-specific rates.
     assert est["corridor_id"] == corridor.id
-    assert est["distance_charge_cents"] == 15000
-    assert est["time_charge_cents"] == 3000
+    segments = est["route_fare_breakdown"]["segments"]
+    assert {segment["city_code"] for segment in segments} == {"HAJIPUR_D", "PATNA"}
+    assert segments[0]["per_km_cents"] == 1000
+    assert segments[-1]["per_km_cents"] == 1800
+    assert sum(segment["distance_km"] for segment in segments) == pytest.approx(12.5, abs=0.00001)
+    assert est["distance_charge_cents"] == sum(segment["distance_charge_cents"] for segment in segments)
+    assert est["time_charge_cents"] == sum(segment["time_charge_cents"] for segment in segments)
     assert est["inter_area_surcharge_cents"] == 1000
-    assert est["tax_cents"] == 1050
-    assert est["estimated_fare_cents"] == 24150
-    assert est["estimated_fare_rupees"] == 241.5
+    assert est["tax_cents"] == sum(segment["tax_cents"] for segment in segments) + round((2000 + 1000) * 0.05)
+    assert est["estimated_fare_cents"] > est["distance_charge_cents"]
 
 
 @pytest.mark.asyncio

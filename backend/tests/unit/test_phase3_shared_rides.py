@@ -1,9 +1,13 @@
+import json
 import pytest
 import asyncio
 import uuid
 from datetime import datetime, timezone, timedelta
 from backend.application.services.pool_service import PoolService
-from backend.domain.models import PooledTrip, PooledBooking, PooledTripStop, FareRule, VehicleCategory, User, CustomerProfile
+from backend.domain.models import (
+    PooledTrip, PooledBooking, PooledTripStop, FareRule, FareEstimate,
+    VehicleCategory, User, CustomerProfile,
+)
 from backend.infrastructure.database.session import async_session_maker
 
 
@@ -48,6 +52,12 @@ async def test_shared_fare_estimate_and_savings_calculation():
         assert est_1["shared_fare_cents"] < est_1["solo_fare_cents"]
         assert est_1["savings_cents"] > 0
         assert est_1["shared_discount_percentage"] == 25.0
+        assert est_1["fare_allocation"]["route_fare_breakdown"]["calculation_model"] == "DISTRICT_ROUTE_SEGMENTS_V1"
+        assert est_1["fare_allocation"]["route_fare_breakdown"]["shared_fare_cents"] == est_1["shared_fare_cents"]
+        stored_estimate = await session.get(FareEstimate, est_1["estimate_id"])
+        assert stored_estimate is not None
+        assert stored_estimate.estimated_fare_cents == est_1["shared_fare_cents"]
+        assert '"seats_requested":1' in stored_estimate.route_fare_breakdown_json
 
         # Calculate shared estimate for 2 seats
         est_2 = await service.calculate_shared_fare_estimate(
@@ -103,6 +113,13 @@ async def test_atomic_seat_reservation_and_overbooking_prevention():
         shared_trip = await session.get(PooledTrip, booking1["pooled_trip_id"])
         assert shared_ride.service_area_id is not None
         assert shared_trip.service_area_id == shared_ride.service_area_id
+        assert json.loads(shared_ride.route_fare_breakdown_json)["calculation_model"] == "DISTRICT_ROUTE_SEGMENTS_V1"
+        booked_route_snapshot = shared_ride.route_fare_breakdown_json
+        pickup_rule = await session.get(FareRule, shared_ride.fare_rule_id)
+        pickup_rule.per_km_cents += 100
+        await session.commit()
+        await session.refresh(shared_ride)
+        assert shared_ride.route_fare_breakdown_json == booked_route_snapshot
         assert booking1["total_trip_reserved_seats"] == 3
         pool_id = booking1["pooled_trip_id"]
 

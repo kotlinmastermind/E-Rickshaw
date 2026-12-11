@@ -24,6 +24,7 @@ from backend.application.services.geofence_geometry import (
     geometry_to_geojson,
     parse_stored_geometry,
     validate_boundary_input,
+    MAX_STORED_BOUNDARY_VERTICES,
 )
 
 
@@ -750,6 +751,7 @@ class AdminGovernanceService:
             ver_stmt = ver_stmt.where(
                 FareRule.service_area_id.is_(None),
                 FareRule.city_code == city_code,
+                FareRule.district_code == district_code if district_code else FareRule.district_code.is_(None),
             )
         else:
             ver_stmt = ver_stmt.where(
@@ -858,6 +860,10 @@ class AdminGovernanceService:
             cur_stmt = cur_stmt.where(
                 FareRule.service_area_id.is_(None),
                 func.upper(FareRule.city_code) == rule.city_code.upper(),
+                (
+                    func.upper(FareRule.district_code) == rule.district_code.upper()
+                    if rule.district_code else FareRule.district_code.is_(None)
+                ),
             )
         elif rule.district_code is not None:
             cur_stmt = cur_stmt.where(
@@ -1392,14 +1398,14 @@ class AdminGovernanceService:
     @staticmethod
     def _validate_geometry_input(raw: Any):
         try:
-            return validate_boundary_input(raw)
+            return validate_boundary_input(raw, max_vertices=MAX_STORED_BOUNDARY_VERTICES)
         except (KeyError, TypeError, ValueError) as exc:
             raise HTTPException(422, str(exc)) from exc
 
     @classmethod
     def _parse_zone_coordinates(cls, coordinates_json: str) -> Any:
         raw = json.loads(coordinates_json)
-        normalized, _geometry = validate_boundary_input(raw)
+        normalized, _geometry = validate_boundary_input(raw, max_vertices=MAX_STORED_BOUNDARY_VERTICES)
         return normalized
 
     @classmethod
@@ -1446,21 +1452,107 @@ class AdminGovernanceService:
                 "Cannot deactivate an operational service area while active pooled trips are open or in progress.",
             )
 
-    async def list_geofences(self) -> List[Dict[str, Any]]:
-        rows = (await self.db.execute(
-            select(GeofenceZone).order_by(GeofenceZone.created_at.desc(), GeofenceZone.name.asc())
-        )).scalars().all()
+    async def list_geofences(
+        self,
+        *,
+        include_geometry: bool = True,
+        state_code: Optional[str] = None,
+        city_code: Optional[str] = None,
+        zone_type: Optional[str] = None,
+        limit: int = 1000,
+        offset: int = 0,
+    ) -> List[Dict[str, Any]]:
+        """Return a light national directory; geometry is fetched on demand.
+
+        Hundreds of district polygons contain millions of vertices. Returning
+        every geometry to the Admin SPA on every refresh is unnecessary and can
+        exhaust mobile browsers and Render's small API instance.
+        """
+        stmt = select(GeofenceZone)
+        if state_code:
+            stmt = stmt.where(func.upper(GeofenceZone.state_code) == state_code.strip().upper())
+        if city_code:
+            stmt = stmt.where(func.upper(GeofenceZone.city_code) == city_code.strip().upper())
+        if zone_type:
+            stmt = stmt.where(func.upper(GeofenceZone.zone_type) == zone_type.strip().upper())
+        stmt = (
+            stmt.order_by(GeofenceZone.state_code.asc(), GeofenceZone.name.asc(), GeofenceZone.id.asc())
+            .offset(max(0, offset))
+            .limit(min(1000, max(1, limit)))
+        )
+        if include_geometry:
+            zones = (await self.db.execute(stmt)).scalars().all()
+        else:
+            # Do not select coordinates_json for national SERVICE_AREA rows.
+            # The full district geometry payload is loaded only by the detail API.
+            from types import SimpleNamespace
+            meta_stmt = select(
+                GeofenceZone.id,
+                GeofenceZone.name,
+                GeofenceZone.zone_type,
+                GeofenceZone.city_code,
+                GeofenceZone.state_code,
+                GeofenceZone.is_active,
+                GeofenceZone.workflow_status,
+                GeofenceZone.submitted_by,
+                GeofenceZone.submitted_at,
+                GeofenceZone.reviewed_by,
+                GeofenceZone.reviewed_at,
+                GeofenceZone.approval_reason,
+                GeofenceZone.surge_multiplier,
+                GeofenceZone.max_trip_distance_km,
+                GeofenceZone.allow_cross_area_trips,
+                GeofenceZone.allow_inter_city_trips,
+                GeofenceZone.allow_inter_state_trips,
+                GeofenceZone.outside_destination_policy,
+                GeofenceZone.max_outside_drop_distance_km,
+            )
+            if state_code:
+                meta_stmt = meta_stmt.where(func.upper(GeofenceZone.state_code) == state_code.strip().upper())
+            if city_code:
+                meta_stmt = meta_stmt.where(func.upper(GeofenceZone.city_code) == city_code.strip().upper())
+            if zone_type:
+                meta_stmt = meta_stmt.where(func.upper(GeofenceZone.zone_type) == zone_type.strip().upper())
+            metadata_rows = (await self.db.execute(
+                meta_stmt.order_by(GeofenceZone.state_code.asc(), GeofenceZone.name.asc(), GeofenceZone.id.asc())
+                .offset(max(0, offset))
+                .limit(min(1000, max(1, limit)))
+            )).all()
+            zones = [SimpleNamespace(**dict(row._mapping)) for row in metadata_rows]
+
+            # Keep the prior fail-closed behavior for active restricted/surge
+            # geofences without fetching the hundreds of district JSON blobs.
+            restricted_stmt = select(GeofenceZone).where(
+                GeofenceZone.is_active.is_(True),
+                GeofenceZone.zone_type != "SERVICE_AREA",
+            )
+            if state_code:
+                restricted_stmt = restricted_stmt.where(func.upper(GeofenceZone.state_code) == state_code.strip().upper())
+            if city_code:
+                restricted_stmt = restricted_stmt.where(func.upper(GeofenceZone.city_code) == city_code.strip().upper())
+            if zone_type:
+                restricted_stmt = restricted_stmt.where(func.upper(GeofenceZone.zone_type) == zone_type.strip().upper())
+            restricted_zones = (await self.db.execute(restricted_stmt)).scalars().all()
+            for restricted_zone in restricted_zones:
+                self._require_valid_zone_coordinates(restricted_zone)
+
         items: List[Dict[str, Any]] = []
-        for z in rows:
+        for z in zones:
             geometry = None
-            try:
-                raw = json.loads(z.coordinates_json)
-                coordinates, parsed_geometry = validate_boundary_input(raw)
-                geometry = geometry_to_geojson(parsed_geometry)
-            except (KeyError, TypeError, ValueError, json.JSONDecodeError):
-                if z.is_active:
-                    self._require_valid_zone_coordinates(z)
-                coordinates = []
+            coordinates: Any = []
+            if include_geometry:
+                try:
+                    raw = json.loads(z.coordinates_json)
+                    normalized, parsed_geometry = validate_boundary_input(
+                        raw,
+                        max_vertices=50_000,
+                    )
+                    coordinates = normalized
+                    geometry = geometry_to_geojson(parsed_geometry)
+                except (KeyError, TypeError, ValueError, json.JSONDecodeError):
+                    if z.is_active:
+                        self._require_valid_zone_coordinates(z)
+                    coordinates = []
             items.append({
                 "id": z.id,
                 "name": z.name,
@@ -1491,6 +1583,41 @@ class AdminGovernanceService:
             })
         return items
 
+    async def get_geofence_detail(self, zone_id: str) -> Dict[str, Any]:
+        zone = await self.db.get(GeofenceZone, zone_id)
+        if not zone:
+            raise HTTPException(404, "Geofence zone not found.")
+        try:
+            coordinates = json.loads(zone.coordinates_json)
+            normalized, parsed_geometry = validate_boundary_input(coordinates, max_vertices=50_000)
+            geometry = geometry_to_geojson(parsed_geometry)
+        except (KeyError, TypeError, ValueError, json.JSONDecodeError) as exc:
+            raise HTTPException(503, "Geofence geometry is invalid and cannot be edited or previewed.") from exc
+        return {
+            "id": zone.id,
+            "name": zone.name,
+            "zone_type": zone.zone_type,
+            "city_code": zone.city_code,
+            "state_code": zone.state_code,
+            "coordinates": normalized,
+            "geometry": geometry,
+            "geometry_type": geometry.get("type"),
+            "is_active": zone.is_active,
+            "workflow_status": zone.workflow_status,
+            "submitted_by": zone.submitted_by,
+            "submitted_at": zone.submitted_at.isoformat() if zone.submitted_at else None,
+            "reviewed_by": zone.reviewed_by,
+            "reviewed_at": zone.reviewed_at.isoformat() if zone.reviewed_at else None,
+            "approval_reason": zone.approval_reason,
+            "surge_multiplier": zone.surge_multiplier,
+            "max_trip_distance_km": float(zone.max_trip_distance_km or 50.0),
+            "allow_cross_area_trips": bool(zone.allow_cross_area_trips),
+            "allow_inter_city_trips": bool(zone.allow_inter_city_trips),
+            "allow_inter_state_trips": bool(zone.allow_inter_state_trips),
+            "outside_destination_policy": zone.outside_destination_policy or "DENY",
+            "max_outside_drop_distance_km": zone.max_outside_drop_distance_km,
+        }
+
     @staticmethod
     def _orientation(a: Dict[str, float], b: Dict[str, float], c: Dict[str, float]) -> float:
         return (b["lng"] - a["lng"]) * (c["lat"] - a["lat"]) - (b["lat"] - a["lat"]) * (c["lng"] - a["lng"])
@@ -1500,7 +1627,7 @@ class AdminGovernanceService:
         def geometry(value: Any):
             if hasattr(value, "geom_type"):
                 return value
-            return validate_boundary_input(value)[1]
+            return validate_boundary_input(value, max_vertices=MAX_STORED_BOUNDARY_VERTICES)[1]
 
         # Shared borders have zero intersection area and are valid; only a
         # positive-area overlap blocks operational service-area activation.
@@ -1520,7 +1647,9 @@ class AdminGovernanceService:
 
     async def _active_service_area_overlaps(self, coordinates: Any, zone_id: Optional[str] = None) -> List[str]:
         candidate_geometry = (
-            coordinates if hasattr(coordinates, "geom_type") else validate_boundary_input(coordinates)[1]
+            coordinates if hasattr(coordinates, "geom_type") else validate_boundary_input(
+                coordinates, max_vertices=MAX_STORED_BOUNDARY_VERTICES
+            )[1]
         )
         stmt = select(GeofenceZone).where(
             GeofenceZone.zone_type == "SERVICE_AREA",

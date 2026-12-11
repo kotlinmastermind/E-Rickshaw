@@ -356,6 +356,7 @@ class RideService:
             estimated_distance_km=estimate.distance_km,
             estimated_duration_minutes=estimate.estimated_duration_minutes,
             estimated_fare_cents=estimate.estimated_fare_cents,
+            route_fare_breakdown_json=estimate.route_fare_breakdown_json,
             final_fare_cents=max(0, estimate.estimated_fare_cents - discount_cents),
             payment_method=payment_method,
             is_scheduled=is_scheduled,

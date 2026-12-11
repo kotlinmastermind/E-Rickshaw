@@ -1,0 +1,124 @@
+import gzip
+import io
+import json
+import uuid
+
+import pytest
+from sqlalchemy import delete, select
+
+from backend.application.services.india_district_import_service import IndiaDistrictImportService
+from backend.domain.models import (
+    AuditLog,
+    FareRule,
+    GeofenceZone,
+    GeofenceZoneAudit,
+    MultiCityOperatingConfig,
+    User,
+    VehicleCategory,
+)
+
+
+def _geojson(*, overlapping=False):
+    first = {
+        "type": "Polygon",
+        "coordinates": [[
+            [85.0, 25.0], [85.5, 25.0], [85.5, 25.5], [85.0, 25.5], [85.0, 25.0]
+        ]],
+    }
+    second_min = 85.4 if overlapping else 85.5
+    second = {
+        "type": "Polygon",
+        "coordinates": [[
+            [second_min, 25.0], [86.0, 25.0], [86.0, 25.5], [second_min, 25.5], [second_min, 25.0]
+        ]],
+    }
+    payload = {
+        "type": "FeatureCollection",
+        "metadata": {"source": "Survey of India District Boundary", "source_dataset_version": "2026-11-17"},
+        "features": [
+            {
+                "type": "Feature",
+                "properties": {
+                    "state_lgd_code": "10", "district_lgd_code": "220",
+                    "state_name": "BIHAR", "district_name": "VAISHALI",
+                    "source": "Survey of India District Boundary", "source_dataset_version": "2026-11-17",
+                },
+                "geometry": first,
+            },
+            {
+                "type": "Feature",
+                "properties": {
+                    "state_lgd_code": "10", "district_lgd_code": "230",
+                    "state_name": "BIHAR", "district_name": "PATNA",
+                    "source": "Survey of India District Boundary", "source_dataset_version": "2026-11-17",
+                },
+                "geometry": second,
+            },
+        ],
+    }
+    return gzip.compress(json.dumps(payload, separators=(",", ":")).encode())
+
+
+@pytest.mark.asyncio
+async def test_owner_import_creates_areas_directory_and_uniform_category_tariffs_atomically(db_session):
+    # The shared fixture seeds synthetic non-national operational polygons.
+    await db_session.execute(delete(GeofenceZone).where(GeofenceZone.zone_type == "SERVICE_AREA"))
+    await db_session.flush()
+    admin = User(
+        id=str(uuid.uuid4()), phone_number="+919911223344", full_name="Import Admin",
+        role="admin", is_active=True, is_verified=True,
+    )
+    db_session.add(admin)
+    await db_session.flush()
+
+    compressed = _geojson()
+    service = IndiaDistrictImportService(db_session, minimum_districts=2, minimum_state_count=1)
+    result = await service.import_geojson_gzip(io.BytesIO(compressed), admin.id)
+
+    assert result["status"] == "IMPORTED"
+    assert result["districts_imported"] == 2
+    assert result["service_areas_activated"] == 2
+    assert result["boundary_vertices"] == 10
+    assert result["default_district_fare_rules_created"] == 2 * len(
+        (await db_session.execute(select(VehicleCategory).where(VehicleCategory.is_active.is_(True)))).scalars().all()
+    )
+
+    zones = (await db_session.execute(select(GeofenceZone).where(GeofenceZone.zone_type == "SERVICE_AREA"))).scalars().all()
+    assert len(zones) == 2
+    assert all(zone.is_active and zone.workflow_status == "ACTIVE" for zone in zones)
+    assert all(zone.allow_inter_state_trips for zone in zones)
+    assert all(zone.max_trip_distance_km == 1000.0 for zone in zones)
+
+    tariffs = (await db_session.execute(select(FareRule).where(FareRule.district_code.in_(["LGD_10_220", "LGD_10_230"])))).scalars().all()
+    assert len(tariffs) == 2 * len(
+        (await db_session.execute(select(VehicleCategory).where(VehicleCategory.is_active.is_(True)))).scalars().all()
+    )
+    assert set(result["starting_tariffs"]) == {
+        category.code for category in (await db_session.execute(
+            select(VehicleCategory).where(VehicleCategory.is_active.is_(True))
+        )).scalars().all()
+    }
+    assert len({(rule.category_id, rule.base_fare_cents, rule.per_km_cents, rule.per_minute_cents, rule.minimum_fare_cents) for rule in tariffs}) == len(
+        {rule.category_id for rule in tariffs}
+    )
+
+    second = await service.import_geojson_gzip(compressed, admin.id)
+    assert second["status"] == "ALREADY_IMPORTED"
+    assert int((await db_session.execute(select(GeofenceZone.id).where(GeofenceZone.zone_type == "SERVICE_AREA"))).scalars().all().__len__()) == 2
+
+
+@pytest.mark.asyncio
+async def test_owner_import_rejects_overlapping_districts_without_partial_records(db_session):
+    await db_session.execute(delete(GeofenceZone).where(GeofenceZone.zone_type == "SERVICE_AREA"))
+    admin = User(
+        id=str(uuid.uuid4()), phone_number="+919911223345", full_name="Import Admin 2",
+        role="admin", is_active=True, is_verified=True,
+    )
+    db_session.add(admin)
+    await db_session.flush()
+
+    service = IndiaDistrictImportService(db_session, minimum_districts=2, minimum_state_count=1)
+    with pytest.raises(Exception) as exc:
+        await service.import_geojson_gzip(_geojson(overlapping=True), admin.id)
+    assert "overlap" in str(exc.value).lower()
+    assert int((await db_session.execute(select(GeofenceZone.id).where(GeofenceZone.zone_type == "SERVICE_AREA"))).scalars().all().__len__()) == 0

@@ -95,7 +95,7 @@ class FareService:
         district_code: Optional[str] = None,
         service_area_id: Optional[str] = None,
     ) -> FareRule:
-        """Resolve the most specific effective tariff: area > city > district > explicit universal."""
+        """Resolve the most specific effective tariff: area > district > city > universal."""
         category = await self.resolve_active_category(category_id)
         now = datetime.now(timezone.utc)
         base_filters = [
@@ -123,14 +123,17 @@ class FareService:
             ).order_by(*ordering)
             rule = (await self.db.execute(area_stmt)).scalars().first()
 
-        # Area rules are intentionally excluded from broader city/district fallback.
-        if rule is None and clean_city:
-            city_stmt = select(FareRule).where(
+        # An explicit city+district override is more specific than the
+        # district baseline. The district baseline then overrides legacy
+        # city-only rules, so the national defaults work for every locality.
+        if rule is None and clean_city and clean_district:
+            scoped_city_stmt = select(FareRule).where(
                 *base_filters,
                 FareRule.service_area_id.is_(None),
                 FareRule.city_code == clean_city,
+                FareRule.district_code == clean_district,
             ).order_by(*ordering)
-            rule = (await self.db.execute(city_stmt)).scalars().first()
+            rule = (await self.db.execute(scoped_city_stmt)).scalars().first()
 
         if rule is None and clean_district:
             district_stmt = select(FareRule).where(
@@ -140,6 +143,15 @@ class FareService:
                 FareRule.district_code == clean_district,
             ).order_by(*ordering)
             rule = (await self.db.execute(district_stmt)).scalars().first()
+
+        if rule is None and clean_city:
+            city_stmt = select(FareRule).where(
+                *base_filters,
+                FareRule.service_area_id.is_(None),
+                FareRule.city_code == clean_city,
+                FareRule.district_code.is_(None),
+            ).order_by(*ordering)
+            rule = (await self.db.execute(city_stmt)).scalars().first()
 
         if rule is None:
             universal_stmt = select(FareRule).where(
@@ -207,17 +219,10 @@ class FareService:
             requested_city_code=city_code,
         )
         resolved_city = preliminary.origin_city_code
-        resolved_district = await self.resolve_district_code(resolved_city)
         category = await self.resolve_active_category(category_id)
-        rule = await self.get_active_rule_for_category(
-            category.id,
-            city_code=resolved_city,
-            district_code=resolved_district,
-            service_area_id=preliminary.origin_zone.id,
-        )
         route = await self.maps_provider.get_route(pickup_lat, pickup_lng, dest_lat, dest_lng)
 
-        # Re-validate with actual driving route distance against corridor/area distance caps
+        # Re-validate with actual driving route distance against corridor/area distance caps.
         serviceability = await area_service.evaluate_route_serviceability(
             pickup_lat=pickup_lat,
             pickup_lng=pickup_lng,
@@ -227,44 +232,155 @@ class FareService:
             actual_route_distance_km=route.distance_km,
         )
 
-        # Precise Decimal billing in minor currency units (paise/cents)
-        effective_per_km = (
-            Decimal(serviceability.per_km_override_cents)
-            if serviceability.per_km_override_cents is not None
-            else Decimal(rule.per_km_cents)
-        )
-        distance_charge = _round_cents(Decimal(str(route.distance_km)) * effective_per_km)
-        time_charge = _round_cents(Decimal(str(route.duration_minutes)) * Decimal(rule.per_minute_cents))
-        amenities_fee = rule.amenities_fee_cents if rule.amenities_fee_cents is not None else 0
+        from backend.application.services.route_area_index import get_route_area_index
+        area_index = await get_route_area_index(self.db)
+        route_points = getattr(route, "points", None)
+        route_provider = getattr(route, "provider", "GEODESIC_DIRECT_ESTIMATE")
+        if not isinstance(route_points, list) or len(route_points) < 2:
+            # A straight pickup-to-destination segment is acceptable only when
+            # both endpoints and the entire estimate resolve to one district.
+            # It is never used to price a cross-district route.
+            if serviceability.trip_scope == "SAME_AREA":
+                route_points = [
+                    {"latitude": pickup_lat, "longitude": pickup_lng},
+                    {"latitude": dest_lat, "longitude": dest_lng},
+                ]
+            else:
+                raise HTTPException(
+                    status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                    detail="The maps provider did not return road-route geometry. Accurate district-wise fare calculation is unavailable.",
+                )
+        if serviceability.trip_scope in {"CROSS_AREA", "INTER_CITY", "INTER_STATE"} and route_provider not in {
+            "OSRM_WORLDWIDE_DRIVING", "MAPBOX_DIRECTIONS_V5"
+        }:
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Cross-district fare calculation requires a verified road route. Approximate routing is not accepted for district tariff splitting.",
+            )
 
-        # Inter-area / inter-city / inter-state / outside-drop surcharge
+        route_segments = area_index.split_route(
+            points=route_points,
+            route_distance_km=route.distance_km,
+            duration_minutes=route.duration_minutes,
+        )
+        if not route_segments:
+            raise HTTPException(status_code=409, detail="No district booking-area segments were found along the road route.")
+
+        # Resolve the tariff at the district/service-area scope of every road
+        # segment. Charge each segment only for its route kilometres and
+        # proportional route minutes; base/minimum/amenities are trip-level.
+        segment_rules: list[tuple[dict[str, Any], FareRule]] = []
+        for segment in route_segments:
+            segment_rule = await self.get_active_rule_for_category(
+                category.id,
+                city_code=segment["city_code"],
+                district_code=segment.get("district_code"),
+                service_area_id=segment["service_area_id"],
+            )
+            segment_rules.append((segment, segment_rule))
+
+        pickup_segment_rule = next(
+            (
+                (segment, rule)
+                for segment, rule in segment_rules
+                if segment["service_area_id"] == preliminary.origin_zone.id
+            ),
+            None,
+        )
+        if pickup_segment_rule is None:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="The road-route geometry does not include the pickup district segment. Fare calculation is blocked rather than using another district's base fare.",
+            )
+        pickup_segment, pickup_rule = pickup_segment_rule
+        if serviceability.destination_zone is not None and not any(
+            segment["service_area_id"] == serviceability.destination_zone.id
+            for segment, _ in segment_rules
+        ):
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="The road-route geometry does not include the destination district segment. Fare calculation is blocked.",
+            )
+        segment_breakdown: list[dict[str, Any]] = []
+        distance_charge = 0
+        time_charge = 0
+        tax_charge = 0
+        weighted_surge_multiplier = 1.0
+        pickup_global_surge = await self.get_surge_multiplier(category.id, pickup_lat, pickup_lng)
+        for segment, segment_rule in segment_rules:
+            segment_distance = Decimal(str(segment["distance_km"]))
+            segment_duration = Decimal(str(segment["duration_minutes"]))
+            segment_distance_charge = _round_cents(segment_distance * Decimal(segment_rule.per_km_cents))
+            segment_time_charge = _round_cents(segment_duration * Decimal(segment_rule.per_minute_cents))
+            segment_surge = max(float(segment_rule.surge_multiplier or 1.0), pickup_global_surge)
+            weighted_surge_multiplier += (segment_surge - 1.0) * float(segment_distance / Decimal(str(route.distance_km)))
+            distance_charge += segment_distance_charge
+            time_charge += segment_time_charge
+            segment_tax_base = segment_distance_charge + segment_time_charge
+            segment_tax = _round_cents(
+                Decimal(segment_tax_base) * Decimal(str(segment_rule.tax_percentage or 0.0)) / Decimal("100")
+            )
+            tax_charge += segment_tax
+            segment_breakdown.append({
+                "service_area_id": segment["service_area_id"],
+                "service_area_name": segment["service_area_name"],
+                "city_code": segment["city_code"],
+                "district_code": segment.get("district_code"),
+                "district_name": segment.get("district_name"),
+                "state_code": segment["state_code"],
+                "distance_km": round(float(segment_distance), 6),
+                "duration_minutes": round(float(segment_duration), 4),
+                "fare_rule_id": segment_rule.id,
+                "fare_rule_version": segment_rule.version,
+                "per_km_cents": segment_rule.per_km_cents,
+                "per_minute_cents": segment_rule.per_minute_cents,
+                "distance_charge_cents": segment_distance_charge,
+                "time_charge_cents": segment_time_charge,
+                "tax_cents": segment_tax,
+                "surge_multiplier": segment_surge,
+            })
+
+        amenities_fee = pickup_rule.amenities_fee_cents if pickup_rule.amenities_fee_cents is not None else 0
         scope_surcharge = 0
         if serviceability.corridor_surcharge_cents > 0:
             scope_surcharge = serviceability.corridor_surcharge_cents
         elif serviceability.trip_scope == "CROSS_AREA":
-            scope_surcharge = int(getattr(rule, "inter_area_surcharge_cents", 0) or 0)
+            scope_surcharge = int(getattr(pickup_rule, "inter_area_surcharge_cents", 0) or 0)
         elif serviceability.trip_scope == "INTER_CITY":
-            scope_surcharge = int(getattr(rule, "inter_city_surcharge_cents", 0) or 0)
+            scope_surcharge = int(getattr(pickup_rule, "inter_city_surcharge_cents", 0) or 0)
         elif serviceability.trip_scope == "INTER_STATE":
-            scope_surcharge = int(getattr(rule, "inter_state_surcharge_cents", 0) or 0)
+            scope_surcharge = int(getattr(pickup_rule, "inter_state_surcharge_cents", 0) or 0)
         elif serviceability.trip_scope == "DROP_OUTSIDE_COVERAGE":
-            scope_surcharge = int(getattr(rule, "outside_area_surcharge_cents", 0) or 0)
+            scope_surcharge = int(getattr(pickup_rule, "outside_area_surcharge_cents", 0) or 0)
 
-        subtotal = rule.base_fare_cents + distance_charge + time_charge + amenities_fee + scope_surcharge
-        
-        # Minimum fare guard, surge multiplier & corridor multiplier
-        calculated_fare = max(subtotal, rule.minimum_fare_cents)
-        surge_mult = max(rule.surge_multiplier or 1.0, await self.get_surge_multiplier(category.id, pickup_lat, pickup_lng))
+        subtotal = pickup_rule.base_fare_cents + amenities_fee + scope_surcharge + distance_charge + time_charge
+        # Apply one trip minimum, using the highest of the crossed district floors.
+        trip_minimum_fare = max(rule.minimum_fare_cents for _, rule in segment_rules)
+        calculated_fare = max(subtotal, trip_minimum_fare)
+        pickup_surge = max(float(pickup_rule.surge_multiplier or 1.0), pickup_global_surge)
+        surge_mult = max(pickup_surge, weighted_surge_multiplier)
         corridor_mult = Decimal(str(serviceability.corridor_fare_multiplier or 1.0))
         effective_multiplier = Decimal(str(surge_mult)) * corridor_mult
-
-        tax_pct = Decimal(str(rule.tax_percentage if rule.tax_percentage is not None else 0.0))
         surged_base_cents = _round_cents(Decimal(calculated_fare) * effective_multiplier)
-        tax_charge = _round_cents(Decimal(calculated_fare) * (tax_pct / Decimal("100")))
+        pickup_fixed_tax_base = pickup_rule.base_fare_cents + amenities_fee + scope_surcharge
+        pickup_fixed_tax = _round_cents(
+            Decimal(pickup_fixed_tax_base) * Decimal(str(pickup_rule.tax_percentage or 0.0)) / Decimal("100")
+        )
+        tax_charge += pickup_fixed_tax
+        minimum_top_up_cents = max(0, trip_minimum_fare - subtotal)
+        minimum_tax_percentage = max(float(rule.tax_percentage or 0.0) for _, rule in segment_rules)
+        minimum_top_up_tax_cents = _round_cents(
+            Decimal(minimum_top_up_cents) * Decimal(str(minimum_tax_percentage)) / Decimal("100")
+        )
+        tax_charge += minimum_top_up_tax_cents
         total_fare_cents = surged_base_cents + tax_charge
 
-        # Feature 81: Fare Cap protection
-        fare_cap = getattr(rule, "fare_cap_cents", None)
+        applicable_caps = [
+            int(rule.fare_cap_cents)
+            for _, rule in segment_rules
+            if rule.fare_cap_cents is not None and int(rule.fare_cap_cents) > 0
+        ]
+        fare_cap = min(applicable_caps) if applicable_caps else None
         is_capped = False
         cap_discount_cents = 0
         if fare_cap and total_fare_cents > fare_cap:
@@ -272,11 +388,32 @@ class FareService:
             total_fare_cents = fare_cap
             is_capped = True
 
-        # Feature 77: Confidence interval & estimate range
         confidence_level = "HIGH" if surge_mult == 1.0 else ("MEDIUM" if surge_mult < 1.5 else "LOW")
         confidence_percentage = 95 if confidence_level == "HIGH" else (85 if confidence_level == "MEDIUM" else 75)
-        fare_min_cents = max(rule.minimum_fare_cents, _round_cents(Decimal(total_fare_cents) * Decimal("0.94")))
+        fare_min_cents = max(trip_minimum_fare, _round_cents(Decimal(total_fare_cents) * Decimal("0.94")))
         fare_max_cents = _round_cents(Decimal(total_fare_cents) * Decimal("1.08"))
+        route_breakdown = {
+            "calculation_model": "DISTRICT_ROUTE_SEGMENTS_V1",
+            "route_provider": route_provider,
+            "route_distance_km": round(float(route.distance_km), 6),
+            "route_duration_minutes": round(float(route.duration_minutes), 4),
+            "pickup_service_area_id": preliminary.origin_zone.id,
+            "pickup_fare_rule_id": pickup_rule.id,
+            "segments": segment_breakdown,
+            "pickup_base_fare_cents": pickup_rule.base_fare_cents,
+            "pickup_amenities_fee_cents": amenities_fee,
+            "shared_discount_percentage": float(pickup_rule.shared_discount_percentage or 0.0),
+            "cross_area_surcharge_cents": scope_surcharge,
+            "minimum_fare_cents": trip_minimum_fare,
+            "minimum_fare_top_up_cents": minimum_top_up_cents,
+            "minimum_fare_top_up_tax_cents": minimum_top_up_tax_cents,
+            "fare_cap_cents": fare_cap,
+            "distance_charge_cents": distance_charge,
+            "time_charge_cents": time_charge,
+            "tax_cents": tax_charge,
+            "estimated_fare_cents": total_fare_cents,
+        }
+        route_breakdown_json = json.dumps(route_breakdown, ensure_ascii=False, separators=(",", ":"))
 
         # Persist the canonical database category ID, never a client-supplied code/alias.
         real_category_id = category.id
@@ -285,7 +422,8 @@ class FareService:
         expires_at = datetime.now(timezone.utc) + timedelta(minutes=15)
         estimate = FareEstimate(
             category_id=real_category_id,
-            fare_rule_id=rule.id,
+            fare_rule_id=pickup_rule.id,
+            route_fare_breakdown_json=route_breakdown_json,
             pickup_latitude=pickup_lat,
             pickup_longitude=pickup_lng,
             destination_latitude=dest_lat,
@@ -294,7 +432,7 @@ class FareService:
             estimated_duration_minutes=route.duration_minutes,
             estimated_fare_cents=total_fare_cents,
             surge_multiplier=surge_mult,
-            base_fare_cents=rule.base_fare_cents,
+            base_fare_cents=pickup_rule.base_fare_cents,
             distance_charge_cents=distance_charge,
             time_charge_cents=time_charge,
             tax_cents=tax_charge,
@@ -316,14 +454,16 @@ class FareService:
 
         return {
             "estimate_id": estimate.id,
-            "fare_rule_id": rule.id,
-            "fare_rule_version": rule.version,
+            "fare_rule_id": pickup_rule.id,
+            "fare_rule_version": pickup_rule.version,
+            "shared_discount_percentage": float(pickup_rule.shared_discount_percentage or 0.0),
+            "route_fare_breakdown": route_breakdown,
             "category_id": real_category_id,
             "city_code": resolved_city,
             "distance_km": round(route.distance_km, 2),
             "estimated_duration_minutes": round(route.duration_minutes, 1),
-            "base_fare_cents": rule.base_fare_cents,
-            "base_fare_rupees": round(rule.base_fare_cents / 100, 2),
+            "base_fare_cents": pickup_rule.base_fare_cents,
+            "base_fare_rupees": round(pickup_rule.base_fare_cents / 100, 2),
             "distance_charge_cents": distance_charge,
             "distance_charge_rupees": round(distance_charge / 100, 2),
             "time_charge_cents": time_charge,
@@ -357,8 +497,8 @@ class FareService:
             "max_trip_distance_km": serviceability.max_trip_distance_km,
             "inter_area_surcharge_cents": scope_surcharge,
             "inter_area_surcharge_rupees": round(scope_surcharge / 100, 2),
-            "rule_effective_from": rule.effective_from.isoformat() if rule.effective_from else None,
-            "rule_effective_until": rule.effective_until.isoformat() if rule.effective_until else None,
+            "rule_effective_from": pickup_rule.effective_from.isoformat() if pickup_rule.effective_from else None,
+            "rule_effective_until": pickup_rule.effective_until.isoformat() if pickup_rule.effective_until else None,
             "expires_at": expires_at.isoformat(),
             "seconds_remaining": seconds_remaining,
             "route_polyline": route.polyline
