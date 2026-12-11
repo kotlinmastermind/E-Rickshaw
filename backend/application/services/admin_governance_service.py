@@ -2069,7 +2069,7 @@ class AdminGovernanceService:
         from backend.domain.models import DriverAvailability, DriverServiceAreaAssignment, DriverServiceAreaRequest
 
         # The monitor never displays polygon geometry. Project only its dashboard fields:
-        # loading full GeoJSON district boundaries here can pull hundreds of MB into this request.
+        # loading full GeoJSON district boundaries here adds a large payload the panel never uses.
         zones = (await self.db.execute(
             select(
                 GeofenceZone.id,
