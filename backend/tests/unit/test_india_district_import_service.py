@@ -11,11 +11,13 @@ from sqlalchemy import delete, select, text
 
 from backend.application.services.india_district_import_service import IndiaDistrictImportService
 from backend.application.services import india_district_import_service as import_service_module
+from backend.application.services import india_district_import_job_service as import_job_service_module
 from backend.domain.models import (
     AuditLog,
     FareRule,
     GeofenceZone,
     GeofenceZoneAudit,
+    IndiaDistrictImportJob,
     MultiCityOperatingConfig,
     User,
     VehicleCategory,
@@ -176,3 +178,48 @@ async def test_heavy_district_geojson_validation_runs_off_event_loop(monkeypatch
     assert not task.done()
     assert worker_thread_ids and worker_thread_ids[0] != loop_thread_id
     assert await task == ([], 0, None, None)
+
+
+@pytest.mark.asyncio
+async def test_durable_india_district_import_job_persists_payload_and_status(db_session):
+    admin = User(
+        id=str(uuid.uuid4()), phone_number="+919911223399", full_name="Queued Import Admin",
+        role="admin", is_active=True, is_verified=True,
+    )
+    db_session.add(admin)
+    await db_session.flush()
+    job = IndiaDistrictImportJob(
+        id=str(uuid.uuid4()), submitted_by=admin.id, source_filename="india-districts.geojson.gz",
+        payload_gzip=gzip.compress(b"durable-job-test"), status="QUEUED", attempts=0,
+    )
+    db_session.add(job)
+    await db_session.commit()
+    persisted = await db_session.get(IndiaDistrictImportJob, job.id)
+    assert persisted is not None
+    assert persisted.status == "QUEUED"
+    assert gzip.decompress(persisted.payload_gzip) == b"durable-job-test"
+
+
+@pytest.mark.asyncio
+async def test_durable_import_worker_claims_queued_job_with_lease(db_session):
+    admin = User(
+        id=str(uuid.uuid4()), phone_number="+919911223398", full_name="Worker Claim Admin",
+        role="admin", is_active=True, is_verified=True,
+    )
+    job = IndiaDistrictImportJob(
+        id=str(uuid.uuid4()), submitted_by=admin.id, source_filename="india-districts.geojson.gz",
+        payload_gzip=gzip.compress(b"claim-test"), status="QUEUED", attempts=0,
+    )
+    db_session.add_all([admin, job])
+    await db_session.commit()
+
+    claimed = await import_job_service_module._claim_next_job()
+    assert claimed is not None
+    assert claimed["id"] == job.id
+    assert claimed["admin_id"] == admin.id
+    assert gzip.decompress(claimed["payload"]) == b"claim-test"
+    persisted = await db_session.get(IndiaDistrictImportJob, job.id)
+    await db_session.refresh(persisted)
+    assert persisted.status == "PROCESSING"
+    assert persisted.attempts == 1
+    assert persisted.lease_expires_at is not None

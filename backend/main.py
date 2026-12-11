@@ -35,6 +35,7 @@ from backend.application.services.sla_escalation_service import SlaEscalationSer
 from backend.application.services.driver_incentive_service import DriverIncentiveService
 from backend.application.services.payment_reconciliation_service import run_payment_reconciliation_loop
 from backend.application.services.smart_dispatch_service import run_dispatch_expiry_reaper_loop
+from backend.application.services.india_district_import_job_service import run_india_district_import_worker_loop
 
 # 2. Worker loops add karein:
 async def _run_sla_escalation_worker():
@@ -253,6 +254,7 @@ async def lifespan(app: FastAPI):
                 asyncio.create_task(run_payment_reconciliation_loop(), name="payment-reconciliation"),
                 asyncio.create_task(_run_driver_incentives_worker(), name="driver-incentives"),
                 asyncio.create_task(run_dispatch_expiry_reaper_loop(), name="dispatch-expiry-reaper"),
+                asyncio.create_task(run_india_district_import_worker_loop(), name="india-district-import-worker"),
             ]
     try:
         yield
