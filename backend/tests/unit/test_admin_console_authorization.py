@@ -82,3 +82,28 @@ def test_admin_geofence_panels_render_independently_with_bounded_api_retries():
     assert "fetchAdminJsonWithRetry(" in restore
     assert "'/api/v1/admin/geofences/import/india-districts/latest'" in restore
     assert "headers['Authorization'] = 'Bearer ' + STATE.adminToken" in restore
+
+def test_geofence_corridor_and_supply_panels_have_unique_ids_in_geofences_tab():
+    html_path = Path(__file__).parents[2] / "static" / "admin" / "index.html"
+    html = html_path.read_text(encoding="utf-8")
+    geofence_start = html.index('<section id="section-geofences"')
+    geofence_end = html.index("</section>", geofence_start)
+    geofence_section = html[geofence_start:geofence_end]
+
+    expected_unique_ids = (
+        "corridor-name",
+        "corridor-type",
+        "corridor-origin-city",
+        "corridor-dest-city",
+        "corridor-max-km",
+        "corridor-surcharge",
+        "corridor-allow-inactive",
+        "corridors-list-body",
+        "coverage-monitor-body",
+    )
+    for element_id in expected_unique_ids:
+        marker = f'id="{element_id}"'
+        assert html.count(marker) == 1
+        assert marker in geofence_section
+
+    assert html.count("<!-- Pan-India Cross-Area Corridors & Supply Monitor -->") == 1
