@@ -1,12 +1,16 @@
+import asyncio
 import gzip
 import io
 import json
+import threading
+import time
 import uuid
 
 import pytest
 from sqlalchemy import delete, select
 
 from backend.application.services.india_district_import_service import IndiaDistrictImportService
+from backend.application.services import india_district_import_service as import_service_module
 from backend.domain.models import (
     AuditLog,
     FareRule,
@@ -122,3 +126,35 @@ async def test_owner_import_rejects_overlapping_districts_without_partial_record
         await service.import_geojson_gzip(_geojson(overlapping=True), admin.id)
     assert "overlap" in str(exc.value).lower()
     assert int((await db_session.execute(select(GeofenceZone.id).where(GeofenceZone.zone_type == "SERVICE_AREA"))).scalars().all().__len__()) == 0
+
+
+@pytest.mark.asyncio
+async def test_heavy_district_geojson_validation_runs_off_event_loop(monkeypatch):
+    loop_thread_id = threading.get_ident()
+    worker_thread_ids = []
+    worker_started = threading.Event()
+
+    def slow_parser(_stream, _minimum_districts, _minimum_state_count):
+        worker_thread_ids.append(threading.get_ident())
+        worker_started.set()
+        time.sleep(0.2)
+        return [], 0, None, None
+
+    monkeypatch.setattr(
+        import_service_module,
+        "_parse_and_validate_district_geojson",
+        slow_parser,
+    )
+
+    task = asyncio.create_task(
+        import_service_module._parse_and_validate_district_geojson_off_thread(
+            io.BytesIO(b""), 2, 1
+        )
+    )
+    # This continuation must run while the simulated CPU-heavy parser is still
+    # active; an inline call would block the event loop until the sleep ends.
+    await asyncio.sleep(0.02)
+    assert worker_started.is_set()
+    assert not task.done()
+    assert worker_thread_ids and worker_thread_ids[0] != loop_thread_id
+    assert await task == ([], 0, None, None)
