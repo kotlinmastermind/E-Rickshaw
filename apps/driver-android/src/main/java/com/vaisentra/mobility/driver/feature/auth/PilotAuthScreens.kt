@@ -366,7 +366,7 @@ fun PilotSignupScreen(onNavigate: (String) -> Unit) {
                                         )
                                     }
                                     Text(
-                                        text = "Capacity: ${cat.capacity} Seats • Code: ${cat.code}",
+                                        text = "Capacity: ${cat.capacity} ${if (cat.capacity == 1) "Seat" else "Seats"} • Code: ${cat.code}",
                                         color = PilotElectricCyan,
                                         fontSize = 11.sp,
                                         fontWeight = FontWeight.SemiBold

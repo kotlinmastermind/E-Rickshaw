@@ -6075,7 +6075,7 @@
                             ${mediaHtml}
                             <div class="flex flex-col items-end gap-1">
                                 ${statusBadge}
-                                <span class="text-[10px] font-mono text-slate-400">${escHtml(String(cat.capacity || 4))} Seats${cat.is_electric ? ' • EV' : ''}</span>
+                                <span class="text-[10px] font-mono text-slate-400">${escHtml(String(cat.capacity || 4))} ${Number(cat.capacity || 4) === 1 ? 'Seat' : 'Seats'}${cat.is_electric ? ' • EV' : ''}</span>
                             </div>
                         </div>
                         <h4 class="text-sm font-bold text-white">${escHtml(cat.name || '')}</h4>
