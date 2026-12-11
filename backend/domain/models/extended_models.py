@@ -3,7 +3,7 @@ import secrets
 from datetime import datetime, timezone, date
 from typing import Optional, List
 from sqlalchemy import (
-    String, Integer, Float, Boolean, DateTime, Date, ForeignKey, Text, Index, UniqueConstraint, text
+    String, Integer, Float, Boolean, DateTime, Date, ForeignKey, Text, Index, UniqueConstraint, LargeBinary, text
 )
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 from backend.infrastructure.database.session import Base
@@ -1312,3 +1312,21 @@ class ServiceAreaCorridor(Base):
     created_by: Mapped[Optional[str]] = mapped_column(String(36), ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utc_now)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utc_now, onupdate=utc_now)
+
+
+class IndiaDistrictImportJob(Base):
+    __tablename__ = "india_district_import_jobs"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=generate_uuid)
+    submitted_by: Mapped[str] = mapped_column(String(36), nullable=False, index=True)
+    source_filename: Mapped[str] = mapped_column(String(255), nullable=False)
+    payload_gzip: Mapped[Optional[bytes]] = mapped_column(LargeBinary, nullable=True)
+    status: Mapped[str] = mapped_column(String(20), nullable=False, default="QUEUED", index=True)
+    attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
+    started_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    completed_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    lease_expires_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True, index=True)
+    result_json: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    error_message: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
