@@ -6,6 +6,7 @@ import os
 import time
 import uuid
 from typing import Optional
+from urllib.parse import unquote
 from fastapi import FastAPI, Request, status, WebSocket, Query
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
@@ -271,6 +272,50 @@ app = FastAPI(
     description="Production-grade API for VAISENTRA MOBILITY.",
     lifespan=lifespan
 )
+
+
+_SENSITIVE_PATH_COMPONENTS = {
+    ".git", ".hg", ".svn", ".bzr", ".ssh", ".aws",
+    ".htaccess", ".htpasswd", "id_rsa", "id_ed25519",
+    "authorized_keys", "known_hosts",
+}
+_SENSITIVE_FILE_SUFFIXES = (".pem", ".key", ".p12", ".pfx", ".jks", ".keystore")
+
+
+def _is_sensitive_file_path(path: str) -> bool:
+    """Identify secret, VCS, SSH and private-key paths before SPA fallback routing."""
+    decoded = path or ""
+    # Decode repeatedly to handle encoded dotfile names without changing the routed URL.
+    for _ in range(2):
+        next_value = unquote(decoded)
+        if next_value == decoded:
+            break
+        decoded = next_value
+
+    components = [part.casefold() for part in decoded.replace("\\", "/").split("/") if part]
+    for component in components:
+        if (
+            component == ".env"
+            or component.startswith(".env.")
+            or component.startswith(".env-")
+            or component in _SENSITIVE_PATH_COMPONENTS
+            or component.endswith(_SENSITIVE_FILE_SUFFIXES)
+            or component.endswith((".bak", ".old", ".orig", "~"))
+        ):
+            return True
+    return False
+
+
+@app.middleware("http")
+async def reject_sensitive_file_paths(request: Request, call_next):
+    """Never let an unknown-path SPA fallback turn a secret-file probe into HTTP 200."""
+    if _is_sensitive_file_path(request.url.path):
+        return JSONResponse(
+            status_code=404,
+            content={"detail": "Not Found"},
+            headers={"Cache-Control": "no-store"},
+        )
+    return await call_next(request)
 
 # Response compression for payloads >= 1000 bytes
 app.add_middleware(GZipMiddleware, minimum_size=1000)
