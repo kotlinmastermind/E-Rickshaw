@@ -8,6 +8,7 @@ import json
 import os
 import uuid
 from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -19,6 +20,7 @@ from backend.application.services.admin_governance_service import AdminGovernanc
 from backend.application.services.pool_service import PoolService
 from backend.application.services.ride_service import RideService
 from backend.application.services.service_area_service import ServiceAreaService
+from backend.integrations.maps.provider import RouteDetails
 from backend.domain.models import (
     AuditLog,
     Base,
@@ -331,20 +333,43 @@ async def test_postgres_concurrent_pool_creation_vs_service_area_deactivation():
     seed_a = await _seed_area_and_customer(session_factory, lat_base=-18.0, lng_base=118.0)
     seed_b = await _seed_area_and_customer(session_factory, lat_base=-20.0, lng_base=120.0)
 
+    async def _contained_test_route(origin_lat, origin_lng, dest_lat, dest_lng):
+        # This test verifies PostgreSQL row-lock ordering, not live Maps routing.
+        # Keep the synthetic road path inside the test's isolated SERVICE_AREA
+        # instead of depending on an OSRM road detour in a sparse remote region.
+        return RouteDetails(
+            distance_km=4.2,
+            duration_minutes=12.0,
+            polyline="concurrency-test-in-area-route",
+            provider="OSRM_WORLDWIDE_DRIVING",
+            points=[
+                {"latitude": origin_lat, "longitude": origin_lng},
+                {"latitude": dest_lat, "longitude": dest_lng},
+            ],
+        )
+
+    test_maps_provider = SimpleNamespace(
+        get_route=AsyncMock(side_effect=_contained_test_route),
+    )
+
     try:
         # 1. Pool booking acquires FOR SHARE first -> Admin PUT(is_active=False) blocks and fails 409
         events_a: list[str] = []
         pool_ready = asyncio.Event()
 
         async with session_factory() as est_db:
-            est_a = await PoolService(est_db).calculate_shared_fare_estimate(
-                category_id=seed_a["category_id"],
-                pickup_lat=seed_a["pickup_lat"],
-                pickup_lng=seed_a["pickup_lng"],
-                dest_lat=seed_a["dest_lat"],
-                dest_lng=seed_a["dest_lng"],
-                seats_requested=1,
-            )
+            with patch(
+                "backend.application.services.fare_service.get_maps_provider",
+                return_value=test_maps_provider,
+            ):
+                est_a = await PoolService(est_db).calculate_shared_fare_estimate(
+                    category_id=seed_a["category_id"],
+                    pickup_lat=seed_a["pickup_lat"],
+                    pickup_lng=seed_a["pickup_lng"],
+                    dest_lat=seed_a["dest_lat"],
+                    dest_lng=seed_a["dest_lng"],
+                    seats_requested=1,
+                )
 
         async def _pool_first():
             async with session_factory() as s_pool:
@@ -409,14 +434,18 @@ async def test_postgres_concurrent_pool_creation_vs_service_area_deactivation():
 
         # 2. Admin DELETE acquires FOR UPDATE first while pool booking is mid-flight -> pool fails cleanly
         async with session_factory() as est_db:
-            est_b = await PoolService(est_db).calculate_shared_fare_estimate(
-                category_id=seed_b["category_id"],
-                pickup_lat=seed_b["pickup_lat"],
-                pickup_lng=seed_b["pickup_lng"],
-                dest_lat=seed_b["dest_lat"],
-                dest_lng=seed_b["dest_lng"],
-                seats_requested=1,
-            )
+            with patch(
+                "backend.application.services.fare_service.get_maps_provider",
+                return_value=test_maps_provider,
+            ):
+                est_b = await PoolService(est_db).calculate_shared_fare_estimate(
+                    category_id=seed_b["category_id"],
+                    pickup_lat=seed_b["pickup_lat"],
+                    pickup_lng=seed_b["pickup_lng"],
+                    dest_lat=seed_b["dest_lat"],
+                    dest_lng=seed_b["dest_lng"],
+                    seats_requested=1,
+                )
 
         events_b: list[str] = []
         admin_locked = asyncio.Event()
