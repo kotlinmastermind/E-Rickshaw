@@ -93,7 +93,9 @@ async def _process_one_job() -> bool:
     except Exception as exc:
         detail = exc.detail if isinstance(exc, HTTPException) else str(exc)
         logger.exception("India district import job %s failed (attempt %s)", job["id"], job["attempts"])
-        await _finish_job(job["id"], error=str(detail or "District import failed."), attempts=job["attempts"])
+        # Client/data validation failures are deterministic; retry only transient server/infrastructure errors.
+        attempts = MAX_ATTEMPTS if isinstance(exc, HTTPException) and 400 <= exc.status_code < 500 else job["attempts"]
+        await _finish_job(job["id"], error=str(detail or "District import failed."), attempts=attempts)
     finally:
         heartbeat.cancel()
         try:
