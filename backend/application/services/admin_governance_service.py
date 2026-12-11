@@ -1455,7 +1455,7 @@ class AdminGovernanceService:
     async def list_geofences(
         self,
         *,
-        include_geometry: bool = True,
+        include_geometry: bool = False,
         state_code: Optional[str] = None,
         city_code: Optional[str] = None,
         zone_type: Optional[str] = None,
@@ -1464,10 +1464,17 @@ class AdminGovernanceService:
     ) -> List[Dict[str, Any]]:
         """Return a light national directory; geometry is fetched on demand.
 
-        Hundreds of district polygons contain millions of vertices. Returning
-        every geometry to the Admin SPA on every refresh is unnecessary and can
-        exhaust mobile browsers and Render's small API instance.
+        Hundreds of district polygons contain millions of vertices. The
+        national directory is metadata-only by default. Geometry is loaded
+        separately for a selected zone; bulk geometry requests are capped so a
+        dashboard refresh cannot hydrate the entire India polygon dataset.
         """
+        if include_geometry and limit > 25:
+            raise HTTPException(
+                422,
+                "Bulk geofence geometry is limited to 25 zones per request. "
+                "Use metadata listing and fetch /geofences/{zone_id} for selected geometry.",
+            )
         stmt = select(GeofenceZone)
         if state_code:
             stmt = stmt.where(func.upper(GeofenceZone.state_code) == state_code.strip().upper())
@@ -2067,6 +2074,8 @@ class AdminGovernanceService:
     async def coverage_monitor(self, min_online_drivers: int = 2) -> Dict[str, Any]:
         """Monitor live approved driver density and identify service areas with insufficient supply."""
         from backend.domain.models import DriverAvailability, DriverServiceAreaAssignment, DriverServiceAreaRequest
+        heartbeat_freshness_seconds = 120
+        heartbeat_cutoff = datetime.now(timezone.utc) - timedelta(seconds=heartbeat_freshness_seconds)
 
         # The monitor never displays polygon geometry. Project only its dashboard fields:
         # loading full GeoJSON district boundaries here adds a large payload the panel never uses.
@@ -2093,24 +2102,33 @@ class AdminGovernanceService:
                     func.count(func.distinct(DriverServiceAreaAssignment.driver_id)),
                 )
                 .join(DriverProfile, DriverProfile.id == DriverServiceAreaAssignment.driver_id)
+                .join(User, User.id == DriverProfile.user_id)
                 .where(
                     DriverServiceAreaAssignment.is_active.is_(True),
                     DriverProfile.approval_status == "APPROVED",
+                    User.is_active.is_(True),
                     DriverServiceAreaAssignment.service_area_id.in_(service_area_ids),
                 )
                 .group_by(DriverServiceAreaAssignment.service_area_id)
             )).all()
+            # This is a live supply indicator, not the final dispatch decision:
+            # the dispatcher still verifies Redis/H3 freshness, GPS, safety,
+            # vehicle category and polygon inclusion before sending an offer.
             online_rows = (await self.db.execute(
                 select(
                     DriverServiceAreaAssignment.service_area_id,
                     func.count(func.distinct(DriverServiceAreaAssignment.driver_id)),
                 )
                 .join(DriverProfile, DriverProfile.id == DriverServiceAreaAssignment.driver_id)
+                .join(User, User.id == DriverProfile.user_id)
                 .join(DriverAvailability, DriverAvailability.driver_id == DriverProfile.id)
                 .where(
                     DriverServiceAreaAssignment.is_active.is_(True),
                     DriverProfile.approval_status == "APPROVED",
+                    User.is_active.is_(True),
                     DriverAvailability.is_online.is_(True),
+                    DriverAvailability.is_busy.is_(False),
+                    DriverAvailability.last_heartbeat >= heartbeat_cutoff,
                     DriverServiceAreaAssignment.service_area_id.in_(service_area_ids),
                 )
                 .group_by(DriverServiceAreaAssignment.service_area_id)
@@ -2158,6 +2176,7 @@ class AdminGovernanceService:
 
         return {
             "service_areas": areas_report,
+            "online_driver_freshness_seconds": heartbeat_freshness_seconds,
             "insufficient_supply_areas": insufficient_areas,
             "insufficient_supply_count": len(insufficient_areas),
             "pending_area_requests_by_district": [

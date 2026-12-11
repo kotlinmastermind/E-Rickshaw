@@ -14,7 +14,7 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 from fastapi import HTTPException
-from sqlalchemy import select
+from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from backend.application.services.payment_service import PaymentService
@@ -42,6 +42,41 @@ pytestmark = pytest.mark.skipif(
     not POSTGRES_TEST_URL or not POSTGRES_TEST_URL.startswith("postgresql"),
     reason="BLOCKED: POSTGRES_TEST_DATABASE_URL is not configured; PostgreSQL concurrency integration tests not executed.",
 )
+
+
+@pytest.mark.asyncio
+async def test_postgres_launch_hardening_migration_pins_search_path_and_adds_indexes():
+    """The production migration pins the immutable trigger and installs its hot-path indexes."""
+    engine = create_async_engine(POSTGRES_TEST_URL, echo=False)
+    try:
+        async with engine.connect() as conn:
+            trigger_config = (
+                await conn.execute(text("""
+                    SELECT p.proconfig
+                    FROM pg_proc p
+                    JOIN pg_namespace n ON n.oid = p.pronamespace
+                    WHERE n.nspname = 'public'
+                      AND p.proname = 'prevent_ride_commission_snapshot_mutation'
+                """))
+            ).scalar_one_or_none()
+            assert trigger_config is not None
+            assert "search_path=pg_catalog" in [
+                str(value).replace(" ", "") for value in trigger_config
+            ]
+
+            indexes = (
+                await conn.execute(text("""
+                    SELECT
+                        to_regclass('public.ix_payments_customer_id') IS NOT NULL,
+                        to_regclass('public.ix_payments_driver_id') IS NOT NULL,
+                        to_regclass('public.ix_geofence_zones_type_state_name_id') IS NOT NULL,
+                        to_regclass('public.ix_payment_webhook_inbox_event_digest') IS NULL,
+                        to_regclass('public.ix_ride_commission_snapshots_ride_id') IS NULL
+                """))
+            ).one()
+            assert all(bool(value) for value in indexes)
+    finally:
+        await engine.dispose()
 
 
 @pytest.mark.asyncio

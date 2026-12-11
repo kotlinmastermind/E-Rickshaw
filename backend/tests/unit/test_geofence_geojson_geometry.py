@@ -222,10 +222,22 @@ async def test_admin_saves_multipolygon_service_area_as_draft_without_flattening
     assert result["geometry_type"] == "MultiPolygon"
     assert result["geometry"]["type"] == "MultiPolygon"
 
+    # National directory calls stay metadata-only; selected geometry is
+    # explicitly fetched in a small, bounded page or via the detail endpoint.
     listed = await service.list_geofences()
     item = next(zone for zone in listed if zone["id"] == result["id"])
-    assert item["coordinates"]["type"] == "MultiPolygon"
-    assert item["geometry"]["type"] == "MultiPolygon"
+    assert item["coordinates"] == []
+    assert item["geometry"] is None
+
+    detailed = await service.list_geofences(include_geometry=True, limit=25)
+    detailed_item = next(zone for zone in detailed if zone["id"] == result["id"])
+    assert detailed_item["coordinates"]["type"] == "MultiPolygon"
+    assert detailed_item["geometry"]["type"] == "MultiPolygon"
+
+    from fastapi import HTTPException
+    with pytest.raises(HTTPException) as too_many:
+        await service.list_geofences(include_geometry=True, limit=26)
+    assert too_many.value.status_code == 422
 
 
 @pytest.mark.asyncio
