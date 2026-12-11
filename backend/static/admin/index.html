@@ -4204,9 +4204,33 @@
             });
         }
 
-        function focusGeofenceOnMap(zone) {
-            if (!zone) return;
+        async function focusGeofenceOnMap(zone) {
+            if (!zone || !zone.id) return;
             switchTab('map');
+
+            // The national directory intentionally omits large polygon payloads.
+            // Fetch only the selected boundary when the operator requests a map preview.
+            if (!_extractZoneGeometry(zone)) {
+                try {
+                    const headers = {};
+                    if (STATE.adminToken) headers.Authorization = 'Bearer ' + STATE.adminToken;
+                    const response = await fetch(
+                        '/api/v1/admin/geofences/' + encodeURIComponent(zone.id),
+                        { credentials: 'same-origin', headers, cache: 'no-store' }
+                    );
+                    const payload = await response.json().catch(() => ({}));
+                    if (!response.ok) {
+                        throw new Error(payload.detail || 'Could not load the selected service-area boundary.');
+                    }
+                    zone = { ...zone, ...payload };
+                    const index = (STATE.geofences || []).findIndex((item) => String(item.id) === String(zone.id));
+                    if (index >= 0) STATE.geofences[index] = zone;
+                } catch (error) {
+                    showToast(error.message || 'Unable to load the selected boundary', 'error');
+                    return;
+                }
+            }
+
             renderGeofencePolygons();
             const geometry = _extractZoneGeometry(zone);
             if (geometry && STATE.map && STATE.mapReady && typeof mapboxgl !== 'undefined') {

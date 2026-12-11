@@ -83,6 +83,21 @@ def test_admin_geofence_panels_render_independently_with_bounded_api_retries():
     assert "'/api/v1/admin/geofences/import/india-districts/latest'" in restore
     assert "headers['Authorization'] = 'Bearer ' + STATE.adminToken" in restore
 
+def test_admin_map_lazy_loads_selected_geofence_geometry():
+    html_path = Path(__file__).parents[2] / "static" / "admin" / "index.html"
+    html = html_path.read_text(encoding="utf-8")
+
+    focus_start = html.index("async function focusGeofenceOnMap(zone)")
+    focus_end = html.index("function initCommandMapSearch()", focus_start)
+    focus = html[focus_start:focus_end]
+
+    assert "'/api/v1/admin/geofences/' + encodeURIComponent(zone.id)" in focus
+    assert "await fetch(" in focus
+    assert "if (!_extractZoneGeometry(zone))" in focus
+    assert "STATE.geofences[index] = zone" in focus
+    assert focus.index("await fetch(") < focus.index("renderGeofencePolygons();")
+
+
 def test_geofence_corridor_and_supply_panels_have_unique_ids_in_geofences_tab():
     html_path = Path(__file__).parents[2] / "static" / "admin" / "index.html"
     html = html_path.read_text(encoding="utf-8")
