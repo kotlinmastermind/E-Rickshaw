@@ -139,3 +139,29 @@ async def test_admin_console_does_not_advertise_unverified_live_state():
     assert "data-toggle-zone-id=" in html
     assert "toggleServiceAreaStatus(z.id)" in html
     assert "const updatedZone = (STATE.geofences || []).find(item => item.id === zoneId);" in html
+
+@pytest.mark.asyncio
+async def test_sensitive_files_never_fall_through_to_admin_spa():
+    transport = ASGITransport(app=app)
+    paths = [
+        "/.env",
+        "/.env.production",
+        "/.env.backup",
+        "/%2eenv",
+        "/%252eenv",
+        "/.git/config",
+        "/backend/.env",
+        "/admin/.env",
+        "/admin/.git/config",
+        "/.ssh/id_rsa",
+        "/private/credentials.pem",
+    ]
+    async with AsyncClient(transport=transport, base_url="http://test") as client:
+        for path in paths:
+            response = await client.get(path)
+            assert response.status_code == 404, path
+            assert "application/json" in response.headers.get("content-type", ""), path
+            assert response.json() == {"detail": "Not Found"}, path
+            assert "<!DOCTYPE html>" not in response.text, path
+            assert response.headers.get("cache-control") == "no-store", path
+
