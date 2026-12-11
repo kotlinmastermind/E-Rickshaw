@@ -1171,6 +1171,12 @@ class AudioRecordingAuditLog(Base):
 
 class SupportTicketEscalationLog(Base):
     __tablename__ = "support_ticket_escalation_logs"
+    __table_args__ = (
+        UniqueConstraint(
+            "idempotency_key",
+            name="support_ticket_escalation_logs_idempotency_key_key",
+        ),
+    )
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=generate_uuid)
     ticket_id: Mapped[str] = mapped_column(String(36), ForeignKey("support_tickets.id", ondelete="CASCADE"), nullable=False, index=True)
@@ -1180,7 +1186,7 @@ class SupportTicketEscalationLog(Base):
     from_squad: Mapped[str] = mapped_column(String(50), nullable=False)
     to_squad: Mapped[str] = mapped_column(String(50), nullable=False)
     escalation_reason: Mapped[str] = mapped_column(Text, nullable=False)
-    idempotency_key: Mapped[str] = mapped_column(String(128), unique=True, nullable=False)
+    idempotency_key: Mapped[str] = mapped_column(String(128), nullable=False)
     escalated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
 
 class CustomerKycDocument(Base):

@@ -83,6 +83,14 @@ def test_alembic_upgrade_downgrade_cycle(monkeypatch):
         geofence_indexes = {ix["name"] for ix in inspector.get_indexes("geofence_zones")}
         assert "ix_geofence_zones_type_state_name_id" in geofence_indexes
 
+        escalation_unique_constraints = {
+            item["name"]: tuple(item["column_names"])
+            for item in inspector.get_unique_constraints("support_ticket_escalation_logs")
+        }
+        assert escalation_unique_constraints.get(
+            "support_ticket_escalation_logs_idempotency_key_key"
+        ) == ("idempotency_key",)
+
         expected_indexes = {
             "driver_locations": {"ix_driver_locations_driver_recorded"},
             "ride_assignments": {"ix_ride_assignments_status_expires", "ix_ride_assignments_ride_status_expires"},
