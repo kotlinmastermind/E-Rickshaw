@@ -59,7 +59,7 @@ DISTRICT_DISPLAY_NAME_OVERRIDES_PATH = (
 )
 DISTRICT_DISPLAY_NAME_OVERRIDES_PROVENANCE = {
     "source_archive_sha256": "1712d555e8dfcc6fc976deaecf3754a41b46171d14a2fba1368e197110ee9bf3",
-    "source_geojson_gz_sha256": "3133935c1ada328ab3f398234aca1cb75792dd8febad1eb4c38c6fe4879ae802",
+    "source_geojson_gz_sha256": "b98b4dc0d0a14c9b93d25a46556fc036b7ed939c54a749e0dc65f3137ed86d47",
 }
 
 
