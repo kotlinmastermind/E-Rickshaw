@@ -792,6 +792,8 @@ fun MapHomeScreen(onNavigate: (String) -> Unit) {
             modifier = Modifier
                 .fillMaxWidth()
                 .align(Alignment.BottomCenter)
+                // Keep the primary trip action above Android's gesture/three-button navigation area.
+                .navigationBarsPadding()
                 .clip(RoundedCornerShape(topStart = 26.dp, topEnd = 26.dp))
                 .background(SurfaceElevated.copy(alpha = 0.96f))
                 .border(1.dp, BorderSubtle, RoundedCornerShape(topStart = 26.dp, topEnd = 26.dp))
