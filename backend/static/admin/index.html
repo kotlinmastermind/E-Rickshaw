@@ -1697,7 +1697,7 @@
                         class="px-3 py-1.5 rounded-xl bg-surface border border-border text-xs text-slate-300 hover:text-cyan-glow">
                         India Operations
                     </button>
-                    <button onclick="loadGeofencesData(); loadSurgeRulesData();"
+                    <button onclick="loadGeofencesData(); loadSurgeRulesData(); restoreLatestIndiaDistrictImportStatus();"
                         class="px-3 py-1.5 rounded-xl bg-card border border-border text-xs text-slate-300 hover:text-cyan-glow flex items-center gap-1.5 transition-all">
                         <i data-lucide="refresh-cw" class="w-3.5 h-3.5"></i> Refresh Zones
                     </button>
@@ -3775,6 +3775,7 @@
                 });
                 loadGeofencesData();
                 loadSurgeRulesData();
+                restoreLatestIndiaDistrictImportStatus();
             } else if (tabId === 'tariffs') {
                 ensureOperatingCitiesLoaded().then(() => {
                     populateOperatingCitySelectors();
@@ -8842,6 +8843,111 @@
             document.getElementById('geo-name')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
         }
 
+        let _indiaDistrictStatusPollJobId = null;
+        let _indiaDistrictStatusPollPromise = null;
+        let _indiaDistrictStatusRestorePromise = null;
+
+        function renderIndiaDistrictImportStatus(state) {
+            const statusEl = document.getElementById('india-districts-import-status');
+            if (!statusEl || !state) return;
+
+            const jobId = state.job_id || 'unknown';
+            const status = String(state.status || 'UNKNOWN').toUpperCase();
+            if (status === 'PROCESSING') {
+                statusEl.textContent = 'Import job ' + jobId + ' is processing (attempt ' + (state.attempts || 0) + '). Existing booking areas and fares remain protected.';
+            } else if (status === 'QUEUED') {
+                statusEl.textContent = 'Import job ' + jobId + ' is queued and will resume automatically if the service restarts.';
+            } else if (status === 'FAILED') {
+                statusEl.textContent = state.error || ('District import failed. Job ID: ' + jobId);
+            } else if (status === 'COMPLETED') {
+                const payload = state.result || {};
+                statusEl.textContent = payload.status === 'ALREADY_IMPORTED'
+                    ? 'This exact district dataset was already imported; no records were changed.'
+                    : 'Imported ' + (payload.districts_imported ?? '—') + ' districts across ' + (payload.states_and_union_territories ?? '—') + ' States/UTs; activated ' + (payload.service_areas_activated ?? '—') + ' booking areas and created ' + (payload.default_district_fare_rules_created ?? '—') + ' district/category tariff rows.';
+            } else {
+                statusEl.textContent = 'Import job ' + jobId + ': ' + status + '.';
+            }
+        }
+
+        async function pollIndiaDistrictImportJob(job) {
+            const jobId = job?.job_id;
+            const statusUrl = job?.status_url;
+            if (!jobId || !statusUrl) throw new Error('District import status reference is incomplete.');
+
+            if (_indiaDistrictStatusPollPromise && _indiaDistrictStatusPollJobId === jobId) {
+                return _indiaDistrictStatusPollPromise;
+            }
+
+            const pollPromise = (async () => {
+                for (let attempt = 0; attempt < 360; attempt++) {
+                    await new Promise(resolve => setTimeout(resolve, 5000));
+                    const poll = await fetch(statusUrl, { cache: 'no-store' });
+                    const state = await poll.json().catch(() => ({}));
+                    if (!poll.ok) {
+                        throw new Error(state.detail || ('Could not read import status (HTTP ' + poll.status + '). Job ID: ' + jobId));
+                    }
+                    renderIndiaDistrictImportStatus(state);
+                    if (['COMPLETED', 'FAILED'].includes(String(state.status || '').toUpperCase())) return state;
+                }
+                throw new Error('Import is still running. Job ID: ' + jobId + '. Reopen this panel and refresh the import status before submitting another file.');
+            })();
+
+            _indiaDistrictStatusPollJobId = jobId;
+            _indiaDistrictStatusPollPromise = pollPromise;
+            try {
+                return await pollPromise;
+            } finally {
+                if (_indiaDistrictStatusPollJobId === jobId) {
+                    _indiaDistrictStatusPollJobId = null;
+                    _indiaDistrictStatusPollPromise = null;
+                }
+            }
+        }
+
+        async function restoreLatestIndiaDistrictImportStatus() {
+            if (!STATE.adminToken) return;
+            if (_indiaDistrictStatusRestorePromise) return _indiaDistrictStatusRestorePromise;
+
+            _indiaDistrictStatusRestorePromise = (async () => {
+                const statusEl = document.getElementById('india-districts-import-status');
+                if (!statusEl) return;
+                try {
+                    const response = await fetch('/api/v1/admin/geofences/import/india-districts/latest', {
+                        cache: 'no-store'
+                    });
+                    const body = await response.json().catch(() => ({}));
+                    if (!response.ok) {
+                        throw new Error(body.detail || ('Could not restore district import status (HTTP ' + response.status + ').'));
+                    }
+                    const job = body.job;
+                    if (!job) {
+                        statusEl.textContent = 'No district import job was found for this administrator. Existing active booking areas remain unchanged.';
+                        return;
+                    }
+
+                    renderIndiaDistrictImportStatus(job);
+                    const state = String(job.status || '').toUpperCase();
+                    if (state === 'QUEUED' || state === 'PROCESSING') {
+                        const finalState = await pollIndiaDistrictImportJob(job);
+                        if (finalState?.status === 'COMPLETED') {
+                            await loadGeofencesData();
+                            await loadOperatingCities();
+                            await loadFareWorkflowRules();
+                        }
+                    }
+                } catch (error) {
+                    statusEl.textContent = error.message || 'Unable to restore the latest district import status.';
+                    console.warn('Unable to restore district import status:', error);
+                }
+            })();
+
+            try {
+                await _indiaDistrictStatusRestorePromise;
+            } finally {
+                _indiaDistrictStatusRestorePromise = null;
+            }
+        }
+
         async function importIndiaDistrictAreas() {
             const fileInput = document.getElementById('india-districts-file');
             const statusEl = document.getElementById('india-districts-import-status');
@@ -8876,20 +8982,7 @@
                     }
                 }
                 if (statusEl) statusEl.textContent = 'Import job ' + queued.job_id + ' accepted or already active. Checking durable job status…';
-                let finalState = null;
-                for (let attempt = 0; attempt < 360; attempt++) {
-                    await new Promise(resolve => setTimeout(resolve, 5000));
-                    const poll = await fetch(queued.status_url, { headers, cache: 'no-store' });
-                    const state = await poll.json().catch(() => ({}));
-                    if (!poll.ok) throw new Error(state.detail || ('Could not read import status (HTTP ' + poll.status + '). Job ID: ' + queued.job_id));
-                    if (statusEl) statusEl.textContent = state.status === 'PROCESSING'
-                        ? 'Import job ' + queued.job_id + ' is processing (attempt ' + state.attempts + '). Existing booking areas and fares remain protected.'
-                        : state.status === 'QUEUED'
-                            ? 'Import job ' + queued.job_id + ' is queued and will resume automatically if the service restarts.'
-                            : 'Import job ' + queued.job_id + ': ' + state.status + '.';
-                    if (['COMPLETED', 'FAILED'].includes(state.status)) { finalState = state; break; }
-                }
-                if (!finalState) throw new Error('Import is still running. Job ID: ' + queued.job_id + '. Reopen this panel and check the import status before submitting another file.');
+                const finalState = await pollIndiaDistrictImportJob(queued);
                 if (finalState.status === 'FAILED') throw new Error(finalState.error || ('District import failed. Job ID: ' + queued.job_id));
                 const payload = finalState.result || {};
                 if (statusEl) {
