@@ -126,6 +126,10 @@ def upgrade() -> None:
             sa.ForeignKeyConstraint(["ticket_id"], ["support_tickets.id"], ondelete="CASCADE"),
             sa.ForeignKeyConstraint(["policy_id"], ["support_escalation_policies.id"]),
             sa.PrimaryKeyConstraint("id"),
+            sa.UniqueConstraint(
+                "idempotency_key",
+                name="support_ticket_escalation_logs_idempotency_key_key",
+            ),
         )
         existing_tables.add("support_ticket_escalation_logs")
         inspector = sa.inspect(bind)

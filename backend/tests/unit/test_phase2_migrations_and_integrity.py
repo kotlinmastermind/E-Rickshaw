@@ -90,6 +90,10 @@ def test_alembic_upgrade_downgrade_cycle(monkeypatch):
         assert escalation_unique_constraints.get(
             "support_ticket_escalation_logs_idempotency_key_key"
         ) == ("idempotency_key",)
+        escalation_indexes = {
+            item["name"] for item in inspector.get_indexes("support_ticket_escalation_logs")
+        }
+        assert "ix_support_ticket_escalation_logs_idempotency_key" not in escalation_indexes
 
         expected_indexes = {
             "driver_locations": {"ix_driver_locations_driver_recorded"},
@@ -154,6 +158,17 @@ def test_alembic_upgrade_downgrade_cycle(monkeypatch):
         inspector = inspect(engine)
         assert "verified_places" in set(inspector.get_table_names())
         assert "support_ticket_escalation_logs" in set(inspector.get_table_names())
+        escalation_constraints = {
+            item["name"]: tuple(item["column_names"])
+            for item in inspector.get_unique_constraints("support_ticket_escalation_logs")
+        }
+        assert escalation_constraints.get(
+            "support_ticket_escalation_logs_idempotency_key_key"
+        ) == ("idempotency_key",)
+        escalation_indexes = {
+            item["name"] for item in inspector.get_indexes("support_ticket_escalation_logs")
+        }
+        assert "ix_support_ticket_escalation_logs_idempotency_key" not in escalation_indexes
         engine.dispose()
         command.check(cfg)
 

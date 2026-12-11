@@ -4,6 +4,7 @@ Revision ID: 20261212_02
 Revises: 20261212_01
 """
 from alembic import op
+import sqlalchemy as sa
 
 revision = "20261212_02"
 down_revision = "20261212_01"
@@ -41,10 +42,24 @@ def upgrade() -> None:
         "ix_driver_training_modules_module_code",
         "ix_payment_webhook_inbox_event_digest",
         "ix_ride_commission_snapshots_ride_id",
-        "ix_support_ticket_escalation_logs_idempotency_key",
         "ix_escalation_logs_ticket",
     ):
         op.execute(f"DROP INDEX IF EXISTS {schema}{index_name}")
+
+    # Keep the unique idempotency index when it is the only uniqueness guard.
+    # Some older fallback schemas created that index without a table constraint.
+    if "support_ticket_escalation_logs" in set(sa.inspect(bind).get_table_names()):
+        unique_constraints = sa.inspect(bind).get_unique_constraints(
+            "support_ticket_escalation_logs"
+        )
+        has_idempotency_constraint = any(
+            set(constraint.get("column_names") or []) == {"idempotency_key"}
+            for constraint in unique_constraints
+        )
+        if has_idempotency_constraint:
+            op.execute(
+                f"DROP INDEX IF EXISTS {schema}ix_support_ticket_escalation_logs_idempotency_key"
+            )
 
     # Production FK coverage for driver/customer payment lookups.
     op.execute(f"""
