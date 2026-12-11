@@ -2068,38 +2068,58 @@ class AdminGovernanceService:
         """Monitor live approved driver density and identify service areas with insufficient supply."""
         from backend.domain.models import DriverAvailability, DriverServiceAreaAssignment, DriverServiceAreaRequest
 
+        # The monitor never displays polygon geometry. Project only its dashboard fields:
+        # loading full GeoJSON district boundaries here can pull hundreds of MB into this request.
         zones = (await self.db.execute(
-            select(GeofenceZone).where(GeofenceZone.zone_type == "SERVICE_AREA").order_by(GeofenceZone.name.asc())
-        )).scalars().all()
-
-        assigned_rows = (await self.db.execute(
             select(
-                DriverServiceAreaAssignment.service_area_id,
-                func.count(func.distinct(DriverServiceAreaAssignment.driver_id)),
+                GeofenceZone.id,
+                GeofenceZone.name,
+                GeofenceZone.city_code,
+                GeofenceZone.state_code,
+                GeofenceZone.is_active,
+                GeofenceZone.max_trip_distance_km,
+                GeofenceZone.outside_destination_policy,
             )
-            .join(DriverProfile, DriverProfile.id == DriverServiceAreaAssignment.driver_id)
-            .where(
-                DriverServiceAreaAssignment.is_active.is_(True),
-                DriverProfile.approval_status == "APPROVED",
-            )
-            .group_by(DriverServiceAreaAssignment.service_area_id)
+            .where(GeofenceZone.zone_type == "SERVICE_AREA")
+            .order_by(GeofenceZone.name.asc())
         )).all()
+        service_area_ids = [zone.id for zone in zones]
+
+        # Restrict the driver aggregations to the service areas included in this response.
+        if service_area_ids:
+            assigned_rows = (await self.db.execute(
+                select(
+                    DriverServiceAreaAssignment.service_area_id,
+                    func.count(func.distinct(DriverServiceAreaAssignment.driver_id)),
+                )
+                .join(DriverProfile, DriverProfile.id == DriverServiceAreaAssignment.driver_id)
+                .where(
+                    DriverServiceAreaAssignment.is_active.is_(True),
+                    DriverProfile.approval_status == "APPROVED",
+                    DriverServiceAreaAssignment.service_area_id.in_(service_area_ids),
+                )
+                .group_by(DriverServiceAreaAssignment.service_area_id)
+            )).all()
+            online_rows = (await self.db.execute(
+                select(
+                    DriverServiceAreaAssignment.service_area_id,
+                    func.count(func.distinct(DriverServiceAreaAssignment.driver_id)),
+                )
+                .join(DriverProfile, DriverProfile.id == DriverServiceAreaAssignment.driver_id)
+                .join(DriverAvailability, DriverAvailability.driver_id == DriverProfile.id)
+                .where(
+                    DriverServiceAreaAssignment.is_active.is_(True),
+                    DriverProfile.approval_status == "APPROVED",
+                    DriverAvailability.is_online.is_(True),
+                    DriverServiceAreaAssignment.service_area_id.in_(service_area_ids),
+                )
+                .group_by(DriverServiceAreaAssignment.service_area_id)
+            )).all()
+        else:
+            assigned_rows = []
+            online_rows = []
+
         assigned_map = {sa_id: int(cnt) for sa_id, cnt in assigned_rows}
-
-        online_rows = (await self.db.execute(
-            select(
-                DriverServiceAreaAssignment.service_area_id,
-                func.count(func.distinct(DriverServiceAreaAssignment.driver_id)),
-            )
-            .join(DriverProfile, DriverProfile.id == DriverServiceAreaAssignment.driver_id)
-            .join(DriverAvailability, DriverAvailability.driver_id == DriverProfile.id)
-            .where(
-                DriverServiceAreaAssignment.is_active.is_(True),
-                DriverProfile.approval_status == "APPROVED",
-                DriverAvailability.is_online.is_(True),
-            )
-            .group_by(DriverServiceAreaAssignment.service_area_id)
-        )).all()
         online_map = {sa_id: int(cnt) for sa_id, cnt in online_rows}
 
         req_rows = (await self.db.execute(
@@ -2116,21 +2136,21 @@ class AdminGovernanceService:
 
         areas_report = []
         insufficient_areas = []
-        for z in zones:
-            approved_count = assigned_map.get(z.id, 0)
-            online_count = online_map.get(z.id, 0)
-            low_supply = bool(z.is_active and online_count < min_online_drivers)
+        for zone in zones:
+            approved_count = assigned_map.get(zone.id, 0)
+            online_count = online_map.get(zone.id, 0)
+            low_supply = bool(zone.is_active and online_count < min_online_drivers)
             entry = {
-                "service_area_id": z.id,
-                "name": z.name,
-                "city_code": z.city_code,
-                "state_code": getattr(z, "state_code", None),
-                "is_active": bool(z.is_active),
+                "service_area_id": zone.id,
+                "name": zone.name,
+                "city_code": zone.city_code,
+                "state_code": zone.state_code,
+                "is_active": bool(zone.is_active),
                 "approved_driver_count": approved_count,
                 "online_driver_count": online_count,
                 "insufficient_supply": low_supply,
-                "max_trip_distance_km": float(getattr(z, "max_trip_distance_km", 50.0) or 50.0),
-                "outside_destination_policy": getattr(z, "outside_destination_policy", "DENY") or "DENY",
+                "max_trip_distance_km": float(zone.max_trip_distance_km or 50.0),
+                "outside_destination_policy": zone.outside_destination_policy or "DENY",
             }
             areas_report.append(entry)
             if low_supply:
