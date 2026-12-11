@@ -2050,6 +2050,54 @@ async def import_india_district_booking_areas(
     }
 
 
+def _serialize_india_district_import_status(job):
+    result = json.loads(job["result_json"]) if job["result_json"] else None
+    return {
+        "job_id": job["id"],
+        "status": job["status"],
+        "attempts": int(job["attempts"] or 0),
+        "source_filename": job["source_filename"],
+        "created_at": job["created_at"].isoformat() if job["created_at"] else None,
+        "started_at": job["started_at"].isoformat() if job["started_at"] else None,
+        "completed_at": job["completed_at"].isoformat() if job["completed_at"] else None,
+        "result": result,
+        "error": job["error_message"] if job["status"] == "FAILED" else None,
+    }
+
+
+@router.get("/geofences/import/india-districts/latest")
+async def get_latest_india_district_import_status(
+    admin: User = Depends(get_current_admin),
+    db: AsyncSession = Depends(get_db),
+):
+    """Restore the latest district-import status for the authenticated administrator."""
+    from backend.domain.models import IndiaDistrictImportJob
+
+    # Keep this query owner-scoped and exclude the potentially 60 MiB upload payload.
+    job = (await db.execute(
+        select(
+            IndiaDistrictImportJob.id,
+            IndiaDistrictImportJob.status,
+            IndiaDistrictImportJob.attempts,
+            IndiaDistrictImportJob.source_filename,
+            IndiaDistrictImportJob.created_at,
+            IndiaDistrictImportJob.started_at,
+            IndiaDistrictImportJob.completed_at,
+            IndiaDistrictImportJob.result_json,
+            IndiaDistrictImportJob.error_message,
+        )
+        .where(IndiaDistrictImportJob.submitted_by == admin.id)
+        .order_by(IndiaDistrictImportJob.created_at.desc())
+        .limit(1)
+    )).mappings().one_or_none()
+    if job is None:
+        return {"job": None}
+
+    payload = _serialize_india_district_import_status(job)
+    payload["status_url"] = f"/api/v1/admin/geofences/import/india-districts/{job['id']}"
+    return {"job": payload}
+
+
 @router.get("/geofences/import/india-districts/{job_id}")
 async def get_india_district_import_status(
     job_id: str,
@@ -2074,18 +2122,8 @@ async def get_india_district_import_status(
     )).mappings().one_or_none()
     if job is None:
         raise HTTPException(404, "District import job not found.")
-    result = json.loads(job["result_json"]) if job["result_json"] else None
-    return {
-        "job_id": job["id"],
-        "status": job["status"],
-        "attempts": int(job["attempts"] or 0),
-        "source_filename": job["source_filename"],
-        "created_at": job["created_at"].isoformat() if job["created_at"] else None,
-        "started_at": job["started_at"].isoformat() if job["started_at"] else None,
-        "completed_at": job["completed_at"].isoformat() if job["completed_at"] else None,
-        "result": result,
-        "error": job["error_message"] if job["status"] == "FAILED" else None,
-    }
+    return _serialize_india_district_import_status(job)
+
 
 @router.get("/geofences")
 async def list_geofences(
