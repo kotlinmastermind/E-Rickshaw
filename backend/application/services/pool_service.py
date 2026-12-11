@@ -36,8 +36,9 @@ class PoolService:
         seats_requested: int = 1
     ) -> Dict[str, Any]:
         """
-        Calculates deterministic shared ride fare estimate with explicit pooling discount
-        and seat multiplier. Persists FareEstimate for auditable validation.
+        Calculates shared fares from the same district-segment solo estimate
+        used by private bookings. The shared discount is applied once after the
+        route has been priced with every traversed district's tariff.
         """
         if seats_requested < 1 or seats_requested > 4:
             raise HTTPException(
@@ -48,69 +49,62 @@ class PoolService:
         category = await self.db.get(VehicleCategory, category_id)
         if not category or not category.is_active:
             raise HTTPException(status_code=404, detail="Shared-ride vehicle category is unavailable.")
-        from backend.application.services.service_area_service import ServiceAreaService
-        service_area = await ServiceAreaService(self.db).resolve_route(pickup_lat, pickup_lng, dest_lat, dest_lng)
         if seats_requested > category.capacity:
             raise HTTPException(status_code=400, detail=f"This vehicle category supports up to {category.capacity} passengers.")
 
-        rule = await self.fare_service.get_active_rule_for_category(
-            category_id,
-            city_code=service_area.city_code,
-            service_area_id=service_area.id,
+        # The canonical FareService resolves operational coverage, verified road
+        # routing, district tariff precedence, tax, fare caps and route snapshots.
+        solo_estimate = await self.fare_service.calculate_estimate(
+            category_id=category_id,
+            pickup_lat=pickup_lat,
+            pickup_lng=pickup_lng,
+            dest_lat=dest_lat,
+            dest_lng=dest_lng,
         )
-        route = await self.maps_provider.get_route(pickup_lat, pickup_lng, dest_lat, dest_lng)
-
-        # Baseline private solo calculation in minor units (paise/cents)
-        distance_charge = round(route.distance_km * rule.per_km_cents)
-        time_charge = round(route.duration_minutes * rule.per_minute_cents)
-        solo_subtotal = rule.base_fare_cents + distance_charge + time_charge
-        solo_before_surge = max(solo_subtotal, rule.minimum_fare_cents)
-        surge_multiplier = max(rule.surge_multiplier or 1.0, await self.fare_service.get_surge_multiplier(category_id, pickup_lat, pickup_lng))
-        solo_fare_cents = round(solo_before_surge * surge_multiplier)
-
-        # Shared discount: default 25% discount off solo fare
-        discount_pct = getattr(rule, "shared_discount_percentage", 25.0)
-        discount_factor = max(0.0, 1.0 - (discount_pct / 100.0))
-
-        # Additional seat pricing: 1st seat at discounted rate, subsequent seats at 70% rate
+        solo_fare_cents = int(solo_estimate["estimated_fare_cents"])
+        route_breakdown = dict(solo_estimate["route_fare_breakdown"])
+        discount_pct = float(solo_estimate.get("shared_discount_percentage") or 0.0)
+        discount_factor = max(0.0, 1.0 - discount_pct / 100.0)
         seat_multiplier = 1.0 + (seats_requested - 1) * 0.70
         base_shared_cents = round(solo_fare_cents * discount_factor * seat_multiplier)
-
-        # Ensure minimum fare guard is satisfied per booking
-        final_shared_fare_cents = max(base_shared_cents, rule.minimum_fare_cents)
+        minimum_fare_cents = int(route_breakdown.get("minimum_fare_cents") or 0)
+        final_shared_fare_cents = max(base_shared_cents, minimum_fare_cents)
         savings_cents = max(0, (solo_fare_cents * seats_requested) - final_shared_fare_cents)
 
-        expires_at = datetime.now(timezone.utc) + timedelta(minutes=15)
-        estimate = FareEstimate(
-            category_id=category_id,
-            fare_rule_id=rule.id,
-            pickup_latitude=pickup_lat,
-            pickup_longitude=pickup_lng,
-            destination_latitude=dest_lat,
-            destination_longitude=dest_lng,
-            distance_km=route.distance_km,
-            estimated_duration_minutes=route.duration_minutes,
-            estimated_fare_cents=final_shared_fare_cents,
-            surge_multiplier=surge_multiplier,
-            expires_at=expires_at
+        # Keep one canonical estimate row and update it to the shared payable
+        # amount; the immutable route breakdown retains the solo route charge
+        # and adds the shared allocation used to settle this estimate.
+        estimate_id = solo_estimate["estimate_id"]
+        estimate = await self.db.get(FareEstimate, estimate_id)
+        if not estimate:
+            raise HTTPException(status_code=409, detail="The canonical solo fare estimate could not be loaded for shared pricing.")
+        route_breakdown["solo_estimated_fare_cents"] = solo_fare_cents
+        route_breakdown["shared_discount_percentage"] = discount_pct
+        route_breakdown["seats_requested"] = seats_requested
+        route_breakdown["seat_multiplier"] = seat_multiplier
+        route_breakdown["shared_fare_cents"] = final_shared_fare_cents
+        route_breakdown["shared_savings_cents"] = savings_cents
+        route_breakdown["estimated_fare_cents"] = final_shared_fare_cents
+        estimate.estimated_fare_cents = final_shared_fare_cents
+        estimate.route_fare_breakdown_json = json.dumps(
+            route_breakdown, ensure_ascii=False, separators=(",", ":")
         )
-        self.db.add(estimate)
         await self.db.commit()
         await self.db.refresh(estimate)
 
         return {
             "estimate_id": estimate.id,
-            "fare_rule_id": rule.id,
-            "pricing_policy_version": rule.version,
+            "fare_rule_id": solo_estimate["fare_rule_id"],
+            "pricing_policy_version": solo_estimate["fare_rule_version"],
             "category_id": category_id,
             "is_shared": True,
             "seats_requested": seats_requested,
-            "distance_km": round(route.distance_km, 2),
-            "estimated_duration_minutes": round(route.duration_minutes, 1),
+            "distance_km": solo_estimate["distance_km"],
+            "estimated_duration_minutes": solo_estimate["estimated_duration_minutes"],
             "solo_fare_cents": solo_fare_cents,
             "shared_fare_cents": final_shared_fare_cents,
             "shared_discount_percentage": discount_pct,
-            "surge_multiplier": surge_multiplier,
+            "surge_multiplier": solo_estimate["surge_multiplier"],
             "savings_cents": savings_cents,
             "guest_savings_cents": savings_cents,
             "total_payable_cents": final_shared_fare_cents,
@@ -122,10 +116,11 @@ class PoolService:
                 "seat_multiplier": seat_multiplier,
                 "shared_fare_cents": final_shared_fare_cents,
                 "savings_cents": savings_cents,
+                "route_fare_breakdown": route_breakdown,
             },
             "currency": "INR",
-            "expires_at": expires_at.isoformat(),
-            "route_polyline": route.polyline
+            "expires_at": estimate.expires_at.isoformat(),
+            "route_polyline": solo_estimate["route_polyline"],
         }
 
     async def find_route_matches(
@@ -375,13 +370,30 @@ class PoolService:
                 detail=f"Capacity exceeded: Requested {seats_reserved} seats but only {pooled_trip.max_seats - pooled_trip.reserved_seats} available."
             )
 
-        # Fare allocation calculations (exact minor units / cents)
+        # Allocate the canonical route snapshot; never recompute cross-district
+        # distance/time from the pickup district's rate alone.
         total_fare_cents = estimate.estimated_fare_cents
-        solo_subtotal = fare_rule.base_fare_cents + round(estimate.distance_km * fare_rule.per_km_cents) + round(estimate.estimated_duration_minutes * fare_rule.per_minute_cents)
-        solo_per_seat_cents = round(max(solo_subtotal, fare_rule.minimum_fare_cents) * estimate.surge_multiplier)
-        savings_cents = max(0, solo_per_seat_cents * seats_reserved - total_fare_cents)
-        discount_factor = max(0.0, 1.0 - (getattr(fare_rule, "shared_discount_percentage", 25.0) / 100.0))
-        base_split_cents = round(fare_rule.base_fare_cents * discount_factor)
+        route_fare_breakdown = (
+            json.loads(estimate.route_fare_breakdown_json)
+            if estimate.route_fare_breakdown_json else {}
+        )
+        solo_fare_cents = int(
+            route_fare_breakdown.get("solo_estimated_fare_cents")
+            or total_fare_cents
+        )
+        solo_per_seat_cents = solo_fare_cents
+        savings_cents = max(0, solo_fare_cents * seats_reserved - total_fare_cents)
+        discount_percentage = float(
+            route_fare_breakdown.get(
+                "shared_discount_percentage",
+                getattr(fare_rule, "shared_discount_percentage", 25.0),
+            )
+        )
+        discount_factor = max(0.0, 1.0 - discount_percentage / 100.0)
+        pickup_base_fare_cents = int(
+            route_fare_breakdown.get("pickup_base_fare_cents", fare_rule.base_fare_cents)
+        )
+        base_split_cents = round(pickup_base_fare_cents * discount_factor)
         distance_time_cents = max(0, total_fare_cents - base_split_cents)
 
         from backend.application.services.commission_service import CommissionService
@@ -414,6 +426,7 @@ class PoolService:
             estimated_distance_km=estimate.distance_km,
             estimated_duration_minutes=estimate.estimated_duration_minutes,
             estimated_fare_cents=total_fare_cents,
+            route_fare_breakdown_json=estimate.route_fare_breakdown_json,
             final_fare_cents=total_fare_cents,
             payment_method=customer.preferred_payment_method,
             is_shared=True,

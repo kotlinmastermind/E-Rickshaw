@@ -7,7 +7,7 @@ evaluated separately from per-area activation and cross-area / corridor policies
 from dataclasses import dataclass
 import json
 import math
-from typing import Optional
+from typing import Optional, Any
 
 from fastapi import HTTPException, status
 from sqlalchemy import func, select
@@ -33,8 +33,8 @@ INDIA_MAX_LNG = 97.5
 
 @dataclass
 class RouteServiceability:
-    origin_zone: GeofenceZone
-    destination_zone: Optional[GeofenceZone]
+    origin_zone: Any
+    destination_zone: Optional[Any]
     corridor: Optional[ServiceAreaCorridor]
     trip_scope: str  # SAME_AREA, CROSS_AREA, INTER_CITY, INTER_STATE, DROP_OUTSIDE_COVERAGE
     drop_off_only: bool
@@ -48,6 +48,8 @@ class RouteServiceability:
     corridor_surcharge_cents: int = 0
     corridor_fare_multiplier: float = 1.0
     per_km_override_cents: Optional[int] = None
+    origin_geometry: Any = None
+    destination_geometry: Any = None
 
 
 class ServiceAreaService:
@@ -171,22 +173,8 @@ class ServiceAreaService:
         except (TypeError, ValueError):
             raise HTTPException(status_code=400, detail="Valid pickup and destination coordinates are required.")
 
-        all_service_zones = (await self.db.execute(
-            select(GeofenceZone).where(
-                GeofenceZone.zone_type == "SERVICE_AREA",
-            ).order_by(GeofenceZone.id)
-        )).scalars().all()
-        active_zones = [z for z in all_service_zones if z.is_active]
-        inactive_zones = [z for z in all_service_zones if not z.is_active]
-        for zone in active_zones:
-            if str(getattr(zone, "workflow_status", "") or "").strip().upper() != "ACTIVE":
-                raise HTTPException(
-                    status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-                    detail=(
-                        f"Active service area '{zone.name}' has inconsistent approval state; "
-                        "booking and dispatch are blocked until its lifecycle is reconciled."
-                    ),
-                )
+        from backend.application.services.route_area_index import get_route_area_index
+        area_index = await get_route_area_index(self.db)
 
         restricted_zones = (await self.db.execute(
             select(GeofenceZone).where(
@@ -209,24 +197,10 @@ class ServiceAreaService:
         if any(AdminAdvancedService.is_point_in_polygon(d_lat, d_lng, poly) for poly in restricted_polygons):
             raise HTTPException(status_code=400, detail="Destination is inside an active restricted zone.")
 
-        origin_matches: list[GeofenceZone] = []
-        dest_active_matches: list[GeofenceZone] = []
-        for zone in active_zones:
-            polygon = self._polygon(zone)
-            if polygon is None:
-                raise HTTPException(
-                    status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-                    detail=f"Active service area '{zone.name}' has invalid polygon data; booking and dispatch are blocked.",
-                )
-            if not zone.city_code or not zone.city_code.strip():
-                raise HTTPException(
-                    status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-                    detail=f"Active service area '{zone.name}' has no city code; booking and dispatch are blocked.",
-                )
-            if AdminAdvancedService.is_point_in_polygon(p_lat, p_lng, polygon):
-                origin_matches.append(zone)
-            if AdminAdvancedService.is_point_in_polygon(d_lat, d_lng, polygon):
-                dest_active_matches.append(zone)
+        origin_area_matches = area_index.active_matches(p_lat, p_lng)
+        dest_area_matches = area_index.active_matches(d_lat, d_lng)
+        origin_matches = [area.zone for area in origin_area_matches]
+        dest_active_matches = [area.zone for area in dest_area_matches]
 
         same_configured_active_area = (
             len(origin_matches) == 1
@@ -271,13 +245,13 @@ class ServiceAreaService:
         )
 
         dest_active_zone = dest_active_matches[0] if dest_active_matches else None
-        dest_inactive_zone: Optional[GeofenceZone] = None
-        if dest_active_zone is None:
-            for izone in inactive_zones:
-                ipoly = self._polygon(izone)
-                if ipoly and AdminAdvancedService.is_point_in_polygon(d_lat, d_lng, ipoly):
-                    dest_inactive_zone = izone
-                    break
+        inactive_matches = area_index.inactive_matches(d_lat, d_lng) if dest_active_zone is None else []
+        dest_inactive_zone: Optional[Any] = inactive_matches[0].zone if inactive_matches else None
+        destination_area_geometry = (
+            dest_area_matches[0].geometry if dest_area_matches
+            else (inactive_matches[0].geometry if inactive_matches else None)
+        )
+        origin_area_geometry = origin_area_matches[0].geometry if origin_area_matches else None
 
         straight_km = self.haversine_km(p_lat, p_lng, d_lat, d_lng)
         check_distance_km = max(straight_km, float(actual_route_distance_km)) if actual_route_distance_km is not None else straight_km
@@ -396,6 +370,8 @@ class ServiceAreaService:
             corridor_surcharge_cents=int(matched_corridor.inter_area_surcharge_cents) if matched_corridor else 0,
             corridor_fare_multiplier=float(matched_corridor.fare_multiplier or 1.0) if matched_corridor else 1.0,
             per_km_override_cents=matched_corridor.per_km_override_cents if matched_corridor else None,
+            origin_geometry=origin_area_geometry,
+            destination_geometry=destination_area_geometry,
         )
 
     async def resolve_route(
@@ -407,7 +383,7 @@ class ServiceAreaService:
         requested_city_code: Optional[str] = None,
         lock_for_booking: bool = False,
         actual_route_distance_km: Optional[float] = None,
-    ) -> GeofenceZone:
+    ) -> Any:
         resolution = await self.evaluate_route_serviceability(
             pickup_lat=pickup_lat,
             pickup_lng=pickup_lng,
@@ -438,15 +414,21 @@ class ServiceAreaService:
             if rpoly and AdminAdvancedService.is_point_in_polygon(latitude, longitude, rpoly):
                 raise HTTPException(status_code=400, detail="Intermediate stop cannot fall inside an active restricted zone.")
 
-        origin_poly = self._polygon(serviceability.origin_zone)
+        origin_poly = serviceability.origin_geometry
+        if origin_poly is None:
+            origin_poly = self._polygon(serviceability.origin_zone)
         if origin_poly and AdminAdvancedService.is_point_in_polygon(latitude, longitude, origin_poly):
             return
         if serviceability.destination_zone is not None:
-            dest_poly = self._polygon(serviceability.destination_zone)
+            dest_poly = serviceability.destination_geometry
+            if dest_poly is None:
+                dest_poly = self._polygon(serviceability.destination_zone)
             if dest_poly and AdminAdvancedService.is_point_in_polygon(latitude, longitude, dest_poly):
                 return
         if serviceability.drop_off_only:
-            origin_geometry = self._polygon(serviceability.origin_zone)
+            origin_geometry = serviceability.origin_geometry
+            if origin_geometry is None:
+                origin_geometry = self._polygon(serviceability.origin_zone)
             if origin_geometry is None:
                 raise HTTPException(status_code=503, detail="Origin service-area geometry is invalid; stop validation is blocked.")
             anchor = origin_geometry.representative_point()
@@ -463,33 +445,13 @@ class ServiceAreaService:
             detail="Intermediate stops must lie within the permitted service areas or corridor limits and outside restricted zones.",
         )
 
-    async def resolve_point(self, latitude: float, longitude: float) -> GeofenceZone:
-        zones = (await self.db.execute(
-            select(GeofenceZone).where(
-                GeofenceZone.is_active.is_(True),
-                GeofenceZone.zone_type == "SERVICE_AREA",
-            ).order_by(GeofenceZone.id)
-        )).scalars().all()
-        matches = []
-        for zone in zones:
-            polygon = self._polygon(zone)
-            if polygon is None:
-                raise HTTPException(
-                    status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-                    detail=f"Active service area '{zone.name}' has invalid polygon data; location checks are blocked.",
-                )
-            if not zone.city_code or not zone.city_code.strip():
-                raise HTTPException(
-                    status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-                    detail=f"Active service area '{zone.name}' has no city code; location checks are blocked.",
-                )
-            if AdminAdvancedService.is_point_in_polygon(latitude, longitude, polygon):
-                matches.append(zone)
+    async def resolve_point(self, latitude: float, longitude: float) -> Any:
+        from backend.application.services.route_area_index import get_route_area_index
+        area_index = await get_route_area_index(self.db)
+        matches = area_index.active_matches(latitude, longitude)
         if not matches:
             raise HTTPException(status_code=400, detail="Location is outside every active operational service area.")
-        if len(matches) > 1:
-            raise HTTPException(status_code=409, detail="Location falls inside overlapping active service areas.")
-        zone = matches[0]
+        zone = matches[0].zone
         if not await self.is_driver_inside(zone.id, latitude, longitude):
             raise HTTPException(status_code=400, detail="Location is inside a restricted zone or outside the active service boundary.")
         return zone

@@ -459,7 +459,9 @@ class FareEstimate(Base):
     confidence_percentage: Mapped[int] = mapped_column(Integer, default=95)
     is_capped: Mapped[bool] = mapped_column(Boolean, default=False)
     cap_discount_cents: Mapped[int] = mapped_column(Integer, default=0)
-    
+    # Immutable district-by-district tariff snapshot used to audit the estimate.
+    route_fare_breakdown_json: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
 
@@ -547,6 +549,8 @@ class Ride(Base):
     estimated_duration_minutes: Mapped[float] = mapped_column(Float, nullable=False)
     actual_duration_minutes: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
     estimated_fare_cents: Mapped[int] = mapped_column(Integer, nullable=False)
+    # Immutable district-by-district fare snapshot copied from FareEstimate.
+    route_fare_breakdown_json: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     final_fare_cents: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
     payment_method: Mapped[str] = mapped_column(String(20), default="UPI")  # UPI, CASH, WALLET
     

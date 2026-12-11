@@ -2,7 +2,7 @@ import uuid
 import json
 from typing import Annotated, Optional, List, Dict, Any, Literal
 from datetime import datetime, timezone, timedelta
-from fastapi import APIRouter, Depends, Query, HTTPException, status, Request
+from fastapi import APIRouter, Depends, Query, HTTPException, status, Request, File, UploadFile
 from pydantic import BaseModel, Field, ConfigDict, model_validator
 from sqlalchemy import select, desc, func, or_, and_, update
 from sqlalchemy.exc import IntegrityError
@@ -663,22 +663,72 @@ async def _build_operating_city_metrics(db: AsyncSession, city_codes: List[str])
     fare_counts: Dict[str, int] = {}
     category_counts: Dict[str, int] = {}
     if normalized_codes:
-        service_zones = (await db.execute(
-            select(GeofenceZone).where(
-                func.upper(GeofenceZone.city_code).in_(normalized_codes),
-                GeofenceZone.zone_type == "SERVICE_AREA",
-                GeofenceZone.is_active.is_(True),
+        # Reuse the process-cached validated spatial index on healthy
+        # production data. Booking still fails closed if the index detects an
+        # invalid lifecycle, geometry or overlap. Admin readiness must instead
+        # explain the affected city as NOT READY, not fail the whole directory.
+        from backend.application.services.route_area_index import get_route_area_index
+        try:
+            area_index = await get_route_area_index(db)
+            for area in area_index.active:
+                code = area.city_code.strip().upper()
+                if code in normalized_codes:
+                    valid_service_counts[code] = valid_service_counts.get(code, 0) + 1
+        except HTTPException as index_error:
+            if index_error.status_code != 503:
+                raise
+            from shapely.strtree import STRtree
+            from backend.application.services.geofence_geometry import parse_stored_geometry
+            zone_rows = await db.stream(
+                select(
+                    GeofenceZone.id,
+                    GeofenceZone.name,
+                    GeofenceZone.city_code,
+                    GeofenceZone.workflow_status,
+                    GeofenceZone.coordinates_json,
+                ).where(
+                    func.upper(GeofenceZone.city_code).in_(normalized_codes),
+                    GeofenceZone.zone_type == "SERVICE_AREA",
+                    GeofenceZone.is_active.is_(True),
+                )
             )
-        )).scalars().all()
-        for zone in service_zones:
-            code = (zone.city_code or "").strip().upper()
-            try:
-                if str(getattr(zone, "workflow_status", "") or "").strip().upper() != "ACTIVE":
-                    raise ValueError("Active service-area polygon has an inconsistent approval lifecycle")
-                AdminGovernanceService._parse_zone_coordinates(zone.coordinates_json)
-                valid_service_counts[code] = valid_service_counts.get(code, 0) + 1
-            except (KeyError, TypeError, ValueError, json.JSONDecodeError):
-                invalid_service_counts[code] = invalid_service_counts.get(code, 0) + 1
+            parsed_areas = []
+            invalid_codes: Dict[str, int] = {}
+            async for zone in zone_rows:
+                code = (zone.city_code or "").strip().upper()
+                if str(zone.workflow_status or "").strip().upper() != "ACTIVE":
+                    invalid_codes[code] = invalid_codes.get(code, 0) + 1
+                    continue
+                try:
+                    geometry = parse_stored_geometry(zone.coordinates_json)
+                except (KeyError, TypeError, ValueError, json.JSONDecodeError):
+                    invalid_codes[code] = invalid_codes.get(code, 0) + 1
+                    continue
+                parsed_areas.append((zone.id, code, geometry))
+
+            # Attribute positive-area overlaps to both affected cities so
+            # Admin can show a precise NOT READY status while booking remains
+            # globally fail-closed until the topology is reconciled.
+            overlapping_ids = set()
+            if parsed_areas:
+                geometries = [item[2] for item in parsed_areas]
+                tree = STRtree(geometries)
+                for index, geometry in enumerate(geometries):
+                    for raw_other in tree.query(geometry, predicate="intersects"):
+                        other = int(raw_other)
+                        if other <= index:
+                            continue
+                        if geometry.intersection(geometries[other]).area > 1e-12:
+                            overlapping_ids.update((index, other))
+            for index, (_zone_id, code, _geometry) in enumerate(parsed_areas):
+                if index in overlapping_ids:
+                    invalid_codes[code] = invalid_codes.get(code, 0) + 1
+                else:
+                    valid_service_counts[code] = valid_service_counts.get(code, 0) + 1
+            invalid_service_counts.update({
+                code: invalid_service_counts.get(code, 0) + count
+                for code, count in invalid_codes.items()
+            })
         directory = (
             select(
                 func.upper(MultiCityOperatingConfig.city_code).label("city_code"),
@@ -1943,12 +1993,61 @@ async def deactivate_geofence(
     return await AdminGovernanceService(db).delete_geofence(admin.id, zone_id)
 
 
+@router.post("/geofences/import/india-districts")
+async def import_india_district_booking_areas(
+    file: UploadFile = File(...),
+    admin: User = Depends(get_current_admin),
+    db: AsyncSession = Depends(get_db),
+):
+    """Owner-authorized atomic import of the validated India district dataset."""
+    filename = (file.filename or "").lower()
+    if not (filename.endswith(".geojson.gz") or filename.endswith(".json.gz") or filename.endswith(".gz")):
+        raise HTTPException(415, "Upload the compressed India District GeoJSON.GZ file.")
+    from backend.application.services.india_district_import_service import (
+        IndiaDistrictImportService,
+        MAX_COMPRESSED_BYTES,
+    )
+    if file.size is not None and file.size > MAX_COMPRESSED_BYTES:
+        await file.close()
+        raise HTTPException(413, "Compressed India district file exceeds the 60 MiB upload limit.")
+    await file.seek(0)
+    # Pass Starlette's spooled temporary file directly; do not duplicate a
+    # 40+ MiB GIS upload into another in-memory bytes object on Render.
+    result = await IndiaDistrictImportService(db).import_geojson_gzip(file.file, admin.id)
+    await file.close()
+    from backend.application.services.route_area_index import invalidate_route_area_index_cache
+    invalidate_route_area_index_cache()
+    return result
+
+
 @router.get("/geofences")
 async def list_geofences(
+    include_geometry: bool = Query(False),
+    state_code: Optional[str] = Query(None, min_length=2, max_length=8),
+    city_code: Optional[str] = Query(None, min_length=2, max_length=32),
+    zone_type: Optional[str] = Query(None, min_length=3, max_length=32),
+    limit: int = Query(1000, ge=1, le=1000),
+    offset: int = Query(0, ge=0),
     admin: User = Depends(get_current_admin),
-    db: AsyncSession = Depends(get_db)
+    db: AsyncSession = Depends(get_db),
 ):
-    return await AdminGovernanceService(db).list_geofences()
+    return await AdminGovernanceService(db).list_geofences(
+        include_geometry=include_geometry,
+        state_code=state_code,
+        city_code=city_code,
+        zone_type=zone_type,
+        limit=limit,
+        offset=offset,
+    )
+
+
+@router.get("/geofences/{zone_id}")
+async def get_geofence_detail(
+    zone_id: str,
+    admin: User = Depends(get_current_admin),
+    db: AsyncSession = Depends(get_db),
+):
+    return await AdminGovernanceService(db).get_geofence_detail(zone_id)
 
 
 @router.get("/service-area-corridors")

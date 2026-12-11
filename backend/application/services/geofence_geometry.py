@@ -8,6 +8,7 @@ from shapely.geometry import Point, Polygon, shape, mapping
 from shapely.geometry.base import BaseGeometry
 
 MAX_BOUNDARY_VERTICES = 10_000
+MAX_STORED_BOUNDARY_VERTICES = 50_000
 MIN_PLANAR_AREA = 1e-12
 OVERLAP_AREA_EPSILON = 1e-12
 
@@ -26,7 +27,7 @@ def _finite_lon_lat(position: Any) -> list[float]:
     return [lng, lat]
 
 
-def _validate_geojson_rings(geometry_type: str, coordinates: Any) -> int:
+def _validate_geojson_rings(geometry_type: str, coordinates: Any, max_vertices: int = MAX_BOUNDARY_VERTICES) -> int:
     if geometry_type == "Polygon":
         polygons = [coordinates]
     elif geometry_type == "MultiPolygon":
@@ -50,22 +51,22 @@ def _validate_geojson_rings(geometry_type: str, coordinates: Any) -> int:
             if len({(p[0], p[1]) for p in positions[:-1]}) < 3:
                 raise ValueError("Every GeoJSON linear ring requires at least 3 distinct vertices.")
             total_vertices += len(positions)
-            if total_vertices > MAX_BOUNDARY_VERTICES:
+            if total_vertices > max_vertices:
                 raise ValueError(
-                    f"Boundary exceeds the {MAX_BOUNDARY_VERTICES:,}-vertex limit across exterior and interior rings."
+                    f"Boundary exceeds the {max_vertices:,}-vertex limit across exterior and interior rings."
                 )
     return total_vertices
 
 
-def validate_boundary_input(raw: Any) -> tuple[Any, BaseGeometry]:
+def validate_boundary_input(raw: Any, max_vertices: int = MAX_BOUNDARY_VERTICES) -> tuple[Any, BaseGeometry]:
     """Validate legacy [{lat,lng}, ...] rings or GeoJSON Polygon/MultiPolygon.
 
     Legacy lists remain byte-compatible with existing API clients. GeoJSON
     preserves disconnected polygon parts and interior rings without repair.
     """
     if isinstance(raw, list):
-        if len(raw) < 3 or len(raw) > MAX_BOUNDARY_VERTICES:
-            raise ValueError("A service boundary requires 3 to 10000 vertices.")
+        if len(raw) < 3 or len(raw) > max_vertices:
+            raise ValueError(f"A service boundary requires 3 to {max_vertices} vertices.")
         points: list[dict[str, float]] = []
         for point in raw:
             if isinstance(point, dict):
@@ -97,7 +98,7 @@ def validate_boundary_input(raw: Any) -> tuple[Any, BaseGeometry]:
     coordinates = raw.get("coordinates")
     if geometry_type not in {"Polygon", "MultiPolygon"}:
         raise ValueError("Boundary geometry must be a GeoJSON Polygon or MultiPolygon.")
-    _validate_geojson_rings(geometry_type, coordinates)
+    _validate_geojson_rings(geometry_type, coordinates, max_vertices=max_vertices)
     try:
         geometry = shape({"type": geometry_type, "coordinates": coordinates})
     except Exception as exc:
@@ -113,7 +114,7 @@ def parse_stored_geometry(coordinates_json: str) -> BaseGeometry:
         raw = json.loads(coordinates_json)
     except (TypeError, json.JSONDecodeError) as exc:
         raise ValueError("Stored boundary JSON is invalid.") from exc
-    _, geometry = validate_boundary_input(raw)
+    _, geometry = validate_boundary_input(raw, max_vertices=MAX_STORED_BOUNDARY_VERTICES)
     return geometry
 
 

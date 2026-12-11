@@ -1886,6 +1886,29 @@
                 </div>
             </div>
 
+            <!-- Owner-authorized India-wide district service-area import -->
+            <div class="glass-card p-5 rounded-2xl border border-cyan-glow/30 space-y-3">
+                <div>
+                    <h3 class="text-sm font-bold text-white">India-wide District Booking Areas</h3>
+                    <p class="text-xs text-slate-400 mt-1">
+                        Import the validated Survey of India District_Boundary GeoJSON.GZ. Every uniquely identified district becomes an active booking area and receives the same starting tariff per active vehicle category. District-level fare changes remain editable below through the normal Admin review workflow.
+                    </p>
+                </div>
+                <div class="flex flex-col md:flex-row gap-3 md:items-center">
+                    <input type="file" id="india-districts-file" accept=".geojson.gz,.json.gz,.gz"
+                        class="flex-1 bg-card border border-border rounded-xl px-3 py-2 text-xs text-slate-200">
+                    <button type="button" id="india-districts-import-btn" onclick="importIndiaDistrictAreas()"
+                        class="px-4 py-2.5 rounded-xl bg-cyan-glow text-black font-extrabold text-xs hover:opacity-90">
+                        Import &amp; Activate District Areas
+                    </button>
+                </div>
+                <p id="india-districts-import-status" role="status" aria-live="polite"
+                    class="text-[11px] text-slate-400">No district dataset uploaded.</p>
+                <p class="text-[10px] text-slate-500">
+                    This bulk import is audited and owner-authorized. It will not overwrite an existing manual SERVICE_AREA configuration or a previous import with a different source file.
+                </p>
+            </div>
+
             <!-- Active Geofence Zones Table -->
             <div class="glass-card rounded-2xl overflow-hidden border border-border shadow-xl">
                 <div class="p-4 border-b border-border flex justify-between items-center">
@@ -8778,6 +8801,19 @@
             onGeoTypeChange();
         }
 
+        async function loadAndEditGeofenceZone(zoneId) {
+            const headers = {};
+            if (STATE.adminToken) headers['Authorization'] = 'Bearer ' + STATE.adminToken;
+            try {
+                const response = await fetch('/api/v1/admin/geofences/' + encodeURIComponent(zoneId), { headers });
+                const payload = await response.json().catch(() => ({}));
+                if (!response.ok) throw new Error(payload.detail || 'Could not load district geometry.');
+                editGeofenceZone(payload);
+            } catch (error) {
+                showToast(error.message || 'Unable to load geofence geometry', 'error');
+            }
+        }
+
         function editGeofenceZone(zone) {
             if (!zone) return;
             ACTIVE_EDIT_GEOFENCE_ID = zone.id;
@@ -8804,6 +8840,49 @@
             document.getElementById('geo-coords').value = JSON.stringify(coordsObj, null, 2);
             hideGeofenceOverlapPreview();
             document.getElementById('geo-name')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        }
+
+        async function importIndiaDistrictAreas() {
+            const fileInput = document.getElementById('india-districts-file');
+            const statusEl = document.getElementById('india-districts-import-status');
+            const button = document.getElementById('india-districts-import-btn');
+            const file = fileInput?.files?.[0];
+            if (!file) {
+                showToast('Select the India district GeoJSON.GZ file first.', 'error');
+                return;
+            }
+            if (file.size > 60 * 1024 * 1024) {
+                showToast('The compressed district file must be 60 MiB or smaller.', 'error');
+                return;
+            }
+            const form = new FormData();
+            form.append('file', file, file.name);
+            const headers = {};
+            if (STATE.adminToken) headers['Authorization'] = 'Bearer ' + STATE.adminToken;
+            if (button) button.disabled = true;
+            if (statusEl) statusEl.textContent = 'Uploading and validating ' + file.name + ' (' + (file.size / 1048576).toFixed(1) + ' MiB). Existing booking areas and fares will not be overwritten.';
+            try {
+                const response = await fetch('/api/v1/admin/geofences/import/india-districts', {
+                    method: 'POST', headers, body: form
+                });
+                const payload = await response.json().catch(() => ({}));
+                if (!response.ok) throw new Error(payload.detail || ('District import failed (HTTP ' + response.status + ').'));
+                if (statusEl) {
+                    statusEl.textContent = payload.status === 'ALREADY_IMPORTED'
+                        ? 'This exact district dataset was already imported; no records were changed.'
+                        : 'Imported ' + payload.districts_imported + ' districts across ' + payload.states_and_union_territories + ' States/UTs; activated ' + payload.service_areas_activated + ' booking areas and created ' + payload.default_district_fare_rules_created + ' district/category tariff rows. Starting tariffs: ' + Object.entries(payload.starting_tariffs || {}).map(([code, rate]) => code + ' ₹' + rate.base_fare_rupees + ' base, ₹' + rate.per_km_rupees + '/km, ₹' + rate.per_minute_rupees + '/min, minimum ₹' + rate.minimum_fare_rupees).join(' | ');
+                }
+                showToast(payload.status === 'ALREADY_IMPORTED' ? 'District dataset already imported' : 'India district booking areas imported');
+                await loadGeofencesData();
+                await loadOperatingCities();
+                await loadFareWorkflowRules();
+                if (fileInput) fileInput.value = '';
+            } catch (error) {
+                if (statusEl) statusEl.textContent = error.message || 'District import failed. No partial import should be applied.';
+                showToast(error.message || 'District import failed', 'error');
+            } finally {
+                if (button) button.disabled = false;
+            }
         }
 
         async function loadGeofencesData() {
@@ -9054,10 +9133,10 @@
             list.forEach(z => {
                 const tr = document.createElement('tr');
                 tr.className = 'hover:bg-surface/50 transition-colors';
-                let coordsCount = 0;
+                let coordsCount = 'On demand';
                 try {
                     const geometry = _extractZoneGeometry(z);
-                    coordsCount = geometry ? _countGeometryVertices(geometry.coordinates) : 0;
+                    if (geometry) coordsCount = _countGeometryVertices(geometry.coordinates);
                 } catch (e) { }
 
                 const safeZoneName = escHtml(z.name || '');
@@ -9088,7 +9167,7 @@
                     <td class="py-3 px-4 text-cyan-glow font-mono text-xs">${safeZoneType}</td>
                     <td class="py-3 px-4 font-mono text-xs text-slate-200">${safeCityCode}</td>
                     <td class="py-3 px-4 font-mono font-bold text-amber-glow">${(z.surge_multiplier || 1.0).toFixed(1)}x</td>
-                    <td class="py-3 px-4 font-mono text-slate-300">${coordsCount} Vertices</td>
+                    <td class="py-3 px-4 font-mono text-slate-300">${typeof coordsCount === "number" ? coordsCount + " Vertices" : coordsCount}</td>
                     <td class="py-3 px-4">
                         <span class="px-2 py-0.5 rounded-md ${z.is_active ? 'bg-emerald-dim text-emerald-glow' : 'bg-crimson-dim text-crimson-glow'} font-mono text-[10px] font-bold">
                             ${escHtml(workflowStatus)}
@@ -9110,7 +9189,7 @@
                     editControl.title = 'Only DRAFT service areas can be edited.';
                     editControl.classList.add('opacity-40', 'cursor-not-allowed');
                 }
-                if (editControl && !editControl.disabled) editControl.addEventListener('click', () => editGeofenceZone(z));
+                if (editControl && !editControl.disabled) editControl.addEventListener('click', () => loadAndEditGeofenceZone(z.id));
                 const toggleControl = tr.querySelector('[data-toggle-zone-id]');
                 if (toggleControl) toggleControl.addEventListener('click', () => toggleServiceAreaStatus(z.id));
                 tr.querySelector('[data-submit-zone-id]')?.addEventListener('click', () => submitServiceAreaForReview(z.id));
@@ -9118,8 +9197,17 @@
                 tr.querySelector('[data-activate-zone-id]')?.addEventListener('click', () => activateServiceArea(z.id));
                 const previewControl = tr.querySelector('[data-preview-zone-name]');
                 if (previewControl) {
-                    previewControl.addEventListener('click', () => {
-                        focusGeofenceOnMap(z);
+                    previewControl.addEventListener('click', async () => {
+                        const headers = {};
+                        if (STATE.adminToken) headers['Authorization'] = 'Bearer ' + STATE.adminToken;
+                        try {
+                            const response = await fetch('/api/v1/admin/geofences/' + encodeURIComponent(z.id), { headers });
+                            const payload = await response.json().catch(() => ({}));
+                            if (!response.ok) throw new Error(payload.detail || 'Could not load district geometry.');
+                            focusGeofenceOnMap(payload);
+                        } catch (error) {
+                            showToast(error.message || 'Unable to load district map', 'error');
+                        }
                     });
                 }
                 tbody.appendChild(tr);
