@@ -376,3 +376,48 @@ async def test_admin_latest_import_status_returns_empty_when_no_job_exists():
         db=FakeSession(),
     )
     assert response == {"job": None}
+
+
+def test_verified_survey_of_india_romaniSED_display_names_are_applied_by_lgd_code():
+    overrides = import_service_module.DISTRICT_DISPLAY_NAME_OVERRIDES
+
+    assert len(overrides) == 60
+    assert len(set(overrides)) == 60
+    assert import_service_module._canonical_district_display_name("02", "024", "K>NGRA") == "Kangra"
+    assert import_service_module._canonical_district_display_name("29", "558", "B\\dar") == "Bidar"
+    assert import_service_module._canonical_district_display_name("19", "334", "B|RBH@M") == "Birbhum"
+
+    # Do not apply the source's conflicting ROMANISED values to AP district rows.
+    assert import_service_module._canonical_district_display_name("28", "549", "Prakasam") == "Prakasam"
+    assert import_service_module._canonical_district_display_name("28", "791", "Polavaram") == "Polavaram"
+
+    # A source-name mismatch is not silently rewritten, even for a mapped LGD code.
+    assert import_service_module._canonical_district_display_name("02", "024", "Kangra") == "Kangra"
+    assert import_service_module._canonical_district_display_name("02", "024", "Unexpected Name") == "Unexpected Name"
+
+
+def test_parser_uses_verified_district_display_name_before_creating_operating_records():
+    payload = {
+        "type": "FeatureCollection",
+        "metadata": {"source": "Survey of India District Boundary", "source_dataset_version": "USER_PROVIDED_ARCHIVE_2026-12-09"},
+        "features": [{
+            "type": "Feature",
+            "properties": {
+                "state_lgd_code": "02",
+                "district_lgd_code": "024",
+                "state_name": "HIMACHAL PRADESH",
+                "district_name": "K>NGRA",
+                "source": "Survey of India District Boundary",
+                "source_dataset_version": "USER_PROVIDED_ARCHIVE_2026-12-09",
+            },
+            "geometry": {
+                "type": "Polygon",
+                "coordinates": [[[76.0, 30.0], [76.5, 30.0], [76.5, 30.5], [76.0, 30.5], [76.0, 30.0]]],
+            },
+        }],
+    }
+    compressed = gzip.compress(json.dumps(payload).encode("utf-8"))
+    parsed, _vertices, _source, _version = import_service_module._parse_and_validate_district_geojson(
+        io.BytesIO(compressed), minimum_districts=1, minimum_state_count=1
+    )
+    assert parsed[0]["district_name"] == "Kangra"
