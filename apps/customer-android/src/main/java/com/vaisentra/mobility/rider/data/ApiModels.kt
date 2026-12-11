@@ -588,6 +588,13 @@ data class BookingDraftState(
             pickupSource != PickupSource.UNSET &&
             pickupAddress.isNotBlank()
 
+    val hasValidDestination: Boolean
+        get() = NativeLocationEvaluator.isValidCoordinate(destinationLat, destinationLng) &&
+            destinationAddress.isNotBlank()
+
+    val hasCompleteTrip: Boolean
+        get() = hasValidPickup && hasValidDestination
+
     val isPickupManuallyLocked: Boolean
         get() = (pickupSource == PickupSource.MAP_PIN || pickupSource == PickupSource.SEARCH_RESULT) &&
             NativeLocationEvaluator.isValidCoordinate(pickupLat, pickupLng)

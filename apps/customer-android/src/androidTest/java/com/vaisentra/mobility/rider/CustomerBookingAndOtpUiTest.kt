@@ -72,6 +72,7 @@ class CustomerBookingAndOtpUiTest {
     private val running = AtomicBoolean(false)
     private val otpSendCalls = AtomicInteger(0)
     private val retrieveCalls = AtomicInteger(0)
+    private val vehicleCategoryFetchCalls = AtomicInteger(0)
     private var originalBaseUrl: String = ""
     private var originalMapboxToken: String = ""
 
@@ -87,6 +88,7 @@ class CustomerBookingAndOtpUiTest {
         RiderRepository.clearOtpCooldownStateForTesting()
         otpSendCalls.set(0)
         retrieveCalls.set(0)
+        vehicleCategoryFetchCalls.set(0)
 
         val ss = ServerSocket(0)
         serverSocket = ss
@@ -120,6 +122,11 @@ class CustomerBookingAndOtpUiTest {
                             otpSendCalls.incrementAndGet()
                             """{"status":"OTP_SENT","message":"OTP sent","resend_cooldown_seconds":60}"""
                         }
+                        path.contains("/api/v1/vehicles/categories") -> {
+                            vehicleCategoryFetchCalls.incrementAndGet()
+                            """[{"id":"cat_std","code":"E_RICKSHAW_STANDARD","name":"Standard E-Rickshaw","description":"Standard local passenger vehicle","capacity":4,"is_electric":true,"icon_url":null}]"""
+                        }
+                        path.contains("/api/v1/fares/rules") -> """[]"""
                         path.contains("/api/v1/location/search/suggest") -> {
                             """{"results":[{"id":"vp_aiims_patna","mapbox_id":"mbx_aiims_1","name":"AIIMS Patna","full_address":"All India Institute of Medical Sciences, Phulwari Sharif, Patna 801507","latitude":25.5615,"longitude":85.0441,"place_type":"HOSPITAL","category":"hospital","pincode":"801507","city":"Patna","provider":"verified_places","is_verified":true,"requires_retrieve":true,"distance_km":4.2}],"count":1,"session_token":"test-session"}"""
                         }
@@ -311,6 +318,9 @@ class CustomerBookingAndOtpUiTest {
             composeRule.onAllNodesWithText("Standard E-Rickshaw").fetchSemanticsNodes().isNotEmpty()
         }
         assertEquals(1, retrieveCalls.get())
+        composeRule.onAllNodesWithText("Road distance: 4.8 km", substring = true).onFirst().assertIsDisplayed()
+        composeRule.onAllNodesWithText("Capacity: 4 passengers", substring = true).onFirst().assertIsDisplayed()
+        composeRule.onAllNodesWithText("₹45", substring = true).onFirst().assertIsDisplayed()
 
         val rootBounds = composeRule.onNodeWithTag("fare_matrix_test_root").getUnclippedBoundsInRoot()
         listOf("Standard E-Rickshaw", "Shared E-Rickshaw", "LIVE FARE", "SELECTED", "Apply Promo →").forEach { label ->
@@ -397,6 +407,38 @@ class CustomerBookingAndOtpUiTest {
         assertEquals(403, state.tileHttpCode)
         assertEquals(MapboxErrorKind.FORBIDDEN_403, state.classification?.kind)
         assertEquals(403, state.classification?.httpStatusCode)
+    }
+
+    @Test
+    fun mapHome_hidesVehicleCategoriesUntilPickupAndDestinationAreConfirmed() {
+        RiderRepository.updatePickupLocation(25.6093, 85.1376, "Patna Junction", PickupSource.MAP_PIN)
+        var requestedRoute: String? = null
+        composeRule.setContent {
+            CompositionLocalProvider(LocalInspectionMode provides true) {
+                RiderGoTheme {
+                    MapHomeScreen(onNavigate = { requestedRoute = it })
+                }
+            }
+        }
+
+        composeRule.waitUntil(45000) { vehicleCategoryFetchCalls.get() > 0 }
+        composeRule.waitForIdle()
+        assertTrue(
+            "Vehicle categories must stay hidden until a destination is selected",
+            composeRule.onAllNodesWithText("Standard E-Rickshaw").fetchSemanticsNodes().isEmpty()
+        )
+        composeRule.onNodeWithText("Search Destination").assertIsDisplayed()
+
+        RiderRepository.updateDestination("AIIMS Patna", 25.5615, 85.0441)
+        composeRule.waitUntil(45000) {
+            composeRule.onAllNodesWithText("View Distance & Fares").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithText("View Distance & Fares").assertIsDisplayed().performClick()
+        assertEquals("fare_matrix", requestedRoute)
+        assertTrue(
+            "Map Home must not show unpriced category cards",
+            composeRule.onAllNodesWithText("Standard E-Rickshaw").fetchSemanticsNodes().isEmpty()
+        )
     }
 
     @Test
