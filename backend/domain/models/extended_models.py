@@ -67,7 +67,7 @@ class RideCommissionSnapshot(Base):
     __table_args__ = {"extend_existing": True}
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=generate_uuid)
-    ride_id: Mapped[str] = mapped_column(String(36), ForeignKey("rides.id", ondelete="RESTRICT"), nullable=False, unique=True, index=True)
+    ride_id: Mapped[str] = mapped_column(String(36), ForeignKey("rides.id", ondelete="RESTRICT"), nullable=False, unique=True)
     commission_rule_id: Mapped[Optional[str]] = mapped_column(String(36), ForeignKey("commission_rules.id", ondelete="SET NULL"), nullable=True)
     commission_version: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     commission_percentage: Mapped[float] = mapped_column(Float, nullable=False)
@@ -534,7 +534,7 @@ class PaymentWebhookInbox(Base):
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=generate_uuid)
     provider_name: Mapped[str] = mapped_column(String(32), default="RAZORPAY", nullable=False)
     merchant_account_id: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
-    event_digest: Mapped[str] = mapped_column(String(64), unique=True, index=True, nullable=False)
+    event_digest: Mapped[str] = mapped_column(String(64), unique=True, nullable=False)
     event_type: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
     provider_event_id: Mapped[Optional[str]] = mapped_column(String(128), nullable=True, index=True)
     payload_json: Mapped[str] = mapped_column(Text, nullable=False)
@@ -1180,7 +1180,7 @@ class SupportTicketEscalationLog(Base):
     from_squad: Mapped[str] = mapped_column(String(50), nullable=False)
     to_squad: Mapped[str] = mapped_column(String(50), nullable=False)
     escalation_reason: Mapped[str] = mapped_column(Text, nullable=False)
-    idempotency_key: Mapped[str] = mapped_column(String(128), unique=True, index=True, nullable=False)
+    idempotency_key: Mapped[str] = mapped_column(String(128), unique=True, nullable=False)
     escalated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
 
 class CustomerKycDocument(Base):
