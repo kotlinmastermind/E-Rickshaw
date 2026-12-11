@@ -8860,13 +8860,30 @@
             const headers = {};
             if (STATE.adminToken) headers['Authorization'] = 'Bearer ' + STATE.adminToken;
             if (button) button.disabled = true;
-            if (statusEl) statusEl.textContent = 'Uploading and validating ' + file.name + ' (' + (file.size / 1048576).toFixed(1) + ' MiB). Existing booking areas and fares will not be overwritten.';
+            if (statusEl) statusEl.textContent = 'Uploading ' + file.name + ' (' + (file.size / 1048576).toFixed(1) + ' MiB). The import will continue safely in the background.';
             try {
                 const response = await fetch('/api/v1/admin/geofences/import/india-districts', {
                     method: 'POST', headers, body: form
                 });
-                const payload = await response.json().catch(() => ({}));
-                if (!response.ok) throw new Error(payload.detail || ('District import failed (HTTP ' + response.status + ').'));
+                const queued = await response.json().catch(() => ({}));
+                if (!response.ok) throw new Error(queued.detail || ('District import request failed (HTTP ' + response.status + ').'));
+                if (statusEl) statusEl.textContent = 'Import job ' + queued.job_id + ' accepted. Validating district boundaries and preparing the atomic database import…';
+                let finalState = null;
+                for (let attempt = 0; attempt < 360; attempt++) {
+                    await new Promise(resolve => setTimeout(resolve, 5000));
+                    const poll = await fetch(queued.status_url, { headers, cache: 'no-store' });
+                    const state = await poll.json().catch(() => ({}));
+                    if (!poll.ok) throw new Error(state.detail || ('Could not read import status (HTTP ' + poll.status + '). Job ID: ' + queued.job_id));
+                    if (statusEl) statusEl.textContent = state.status === 'PROCESSING'
+                        ? 'Import job ' + queued.job_id + ' is processing (attempt ' + state.attempts + '). Existing booking areas and fares remain protected.'
+                        : state.status === 'QUEUED'
+                            ? 'Import job ' + queued.job_id + ' is queued and will resume automatically if the service restarts.'
+                            : 'Import job ' + queued.job_id + ': ' + state.status + '.';
+                    if (['COMPLETED', 'FAILED'].includes(state.status)) { finalState = state; break; }
+                }
+                if (!finalState) throw new Error('Import is still running. Job ID: ' + queued.job_id + '. Reopen this panel and check the import status before submitting another file.');
+                if (finalState.status === 'FAILED') throw new Error(finalState.error || ('District import failed. Job ID: ' + queued.job_id));
+                const payload = finalState.result || {};
                 if (statusEl) {
                     statusEl.textContent = payload.status === 'ALREADY_IMPORTED'
                         ? 'This exact district dataset was already imported; no records were changed.'
@@ -8878,7 +8895,7 @@
                 await loadFareWorkflowRules();
                 if (fileInput) fileInput.value = '';
             } catch (error) {
-                if (statusEl) statusEl.textContent = error.message || 'District import failed. No partial import should be applied.';
+                if (statusEl) statusEl.textContent = error.message || 'District import failed. Check the job status before retrying.';
                 showToast(error.message || 'District import failed', 'error');
             } finally {
                 if (button) button.disabled = false;
