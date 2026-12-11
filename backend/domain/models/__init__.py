@@ -243,4 +243,5 @@ __all__ = [
     "CustomerKycDocument",
     "CustomerKycAuditLog",
     "VerifiedPlace",
+    "IndiaDistrictImportJob",
 ]
