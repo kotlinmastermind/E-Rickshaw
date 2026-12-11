@@ -94,6 +94,12 @@ async def test_owner_import_creates_areas_directory_and_uniform_category_tariffs
     assert all(zone.max_trip_distance_km == 1000.0 for zone in zones)
     assert all("dataset version USER_PROVIDED_ARCHIVE_2026-12-09" in zone.approval_reason for zone in zones)
 
+    zone_audits = (await db_session.execute(
+        select(GeofenceZoneAudit).where(GeofenceZoneAudit.zone_id.in_([zone.id for zone in zones]))
+    )).scalars().all()
+    assert len(zone_audits) == 2
+    assert all(audit.action == "OWNER_IMPORT" for audit in zone_audits)
+
     tariffs = (await db_session.execute(select(FareRule).where(FareRule.district_code.in_(["LGD_10_220", "LGD_10_230"])))).scalars().all()
     assert len(tariffs) == 2 * len(
         (await db_session.execute(select(VehicleCategory).where(VehicleCategory.is_active.is_(True)))).scalars().all()
