@@ -565,6 +565,11 @@ class IndiaDistrictImportService:
         self.db.add_all(city_rows_to_add)
         self.db.add_all(zones_to_add)
         self.db.add_all(fares_to_add)
+        # The database enforces geofence_zone_audits.zone_id -> geofence_zones.id,
+        # but the ORM mappings do not declare a relationship/FK for unit-of-work
+        # dependency ordering. Flush the parent zones before adding their audits;
+        # this remains inside the same transaction, so the import is still atomic.
+        await self.db.flush()
         self.db.add_all(audit_rows)
         self.db.add(AuditLog(
             id=str(uuid.uuid4()),
