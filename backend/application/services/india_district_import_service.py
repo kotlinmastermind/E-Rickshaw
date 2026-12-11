@@ -66,8 +66,13 @@ DISTRICT_DISPLAY_NAME_OVERRIDES_PROVENANCE = {
 def _load_district_display_name_overrides() -> dict[tuple[str, str], dict[str, str]]:
     payload = json.loads(DISTRICT_DISPLAY_NAME_OVERRIDES_PATH.read_text(encoding="utf-8"))
     provenance = payload.get("provenance") or {}
-    if provenance.get("source_archive_sha256") != DISTRICT_DISPLAY_NAME_OVERRIDES_PROVENANCE["source_archive_sha256"]:
-        raise RuntimeError("District display-name override archive checksum does not match the pinned Survey of India source.")
+    if (
+        provenance.get("source_archive_sha256")
+        != DISTRICT_DISPLAY_NAME_OVERRIDES_PROVENANCE["source_archive_sha256"]
+        or provenance.get("source_geojson_gz_sha256")
+        != DISTRICT_DISPLAY_NAME_OVERRIDES_PROVENANCE["source_geojson_gz_sha256"]
+    ):
+        raise RuntimeError("District display-name override checksums do not match the pinned Survey of India source.")
     records = payload.get("records")
     if not isinstance(records, list) or len(records) != 60:
         raise RuntimeError("Expected exactly 60 verified Survey of India district display-name overrides.")
