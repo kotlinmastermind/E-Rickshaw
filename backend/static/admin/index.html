@@ -9493,35 +9493,119 @@
             }
         }
 
+        let _corridorCoverageLoadPromise = null;
+
         async function loadCorridorsAndCoverageMonitor() {
-            const headers = {};
-            if (STATE.adminToken) headers['Authorization'] = `Bearer ${STATE.adminToken}`;
-            try {
-                const [corRes, monRes] = await Promise.all([
-                    fetch('/api/v1/admin/service-area-corridors', { headers }),
-                    fetch('/api/v1/admin/service-areas/coverage-monitor', { headers }),
-                ]);
+            if (_corridorCoverageLoadPromise) return _corridorCoverageLoadPromise;
+
+            const loadPromise = (async () => {
+                const headers = {};
+                if (STATE.adminToken) headers['Authorization'] = 'Bearer ' + STATE.adminToken;
                 const corBox = document.getElementById('corridors-list-body');
-                if (corRes.ok && corBox) {
-                    const corridors = await corRes.json();
-                    corBox.innerHTML = corridors.length ? corridors.map(c =>
-                        `<div class="p-2 rounded bg-surface border border-border flex justify-between">` +
-                        `<span>${escHtml(c.name)} (${escHtml(c.corridor_type)}) · ${escHtml(c.origin_city_code || '-')} → ${escHtml(c.destination_city_code || 'OUTSIDE')}</span>` +
-                        `<span class="${c.is_active ? 'text-emerald-glow' : 'text-slate-500'}">${c.is_active ? 'ACTIVE' : 'INACTIVE'}</span></div>`
-                    ).join('') : 'No cross-area corridors configured yet.';
-                }
                 const monBox = document.getElementById('coverage-monitor-body');
-                if (monRes.ok && monBox) {
-                    const mon = await monRes.json();
-                    const lines = (mon.service_areas || []).map(a =>
-                        `<div class="p-2 rounded bg-surface border border-border flex justify-between">` +
-                        `<span>${escHtml(a.name)} (${escHtml(a.city_code || '')})</span>` +
-                        `<span class="${a.insufficient_supply ? 'text-rose-400' : 'text-emerald-glow'}">Online: ${a.online_driver_count} / Approved: ${a.approved_driver_count}</span></div>`
-                    );
-                    monBox.innerHTML = lines.length ? lines.join('') : 'No SERVICE_AREA polygons configured yet.';
+
+                if (corBox) corBox.textContent = 'Loading permitted corridors...';
+                if (monBox) monBox.textContent = 'Loading service-area driver supply...';
+
+                const fetchJson = async (url) => {
+                    const response = await fetch(url, { headers, cache: 'no-store' });
+                    let payload;
+                    try {
+                        payload = await response.json();
+                    } catch (_) {
+                        throw new Error('Invalid JSON response (HTTP ' + response.status + ').');
+                    }
+                    if (!response.ok) {
+                        const detail = typeof payload?.detail === 'string'
+                            ? payload.detail
+                            : (payload?.detail?.message || 'HTTP ' + response.status);
+                        throw new Error(String(detail));
+                    }
+                    return payload;
+                };
+
+                const [corridorResult, monitorResult] = await Promise.allSettled([
+                    fetchJson('/api/v1/admin/service-area-corridors'),
+                    fetchJson('/api/v1/admin/service-areas/coverage-monitor'),
+                ]);
+
+                if (corBox) {
+                    if (corridorResult.status === 'rejected') {
+                        const message = corridorResult.reason?.message || 'Network or response error';
+                        corBox.textContent = 'Corridor data unavailable: ' + message + '. Use Refresh to retry.';
+                        console.warn('Corridor list load failed:', corridorResult.reason);
+                    } else {
+                        try {
+                            const corridors = corridorResult.value;
+                            if (!Array.isArray(corridors)) {
+                                throw new Error('Unexpected API response: expected a corridor array.');
+                            }
+                            const rows = corridors.map(c =>
+                                '<div class="p-2 rounded bg-surface border border-border flex justify-between">' +
+                                '<span>' + escHtml(c.name) + ' (' + escHtml(c.corridor_type) + ') · ' +
+                                escHtml(c.origin_city_code || '-') + ' → ' +
+                                escHtml(c.destination_city_code || 'OUTSIDE') + '</span>' +
+                                '<span class="' + (c.is_active ? 'text-emerald-glow' : 'text-slate-500') + '">' +
+                                (c.is_active ? 'ACTIVE' : 'INACTIVE') + '</span></div>'
+                            );
+                            const updated = new Date().toLocaleTimeString();
+                            corBox.innerHTML = '<div class="text-[10px] text-slate-500 mb-1">' +
+                                corridors.length + ' corridor(s) · Updated ' + escHtml(updated) + '</div>' +
+                                (rows.length ? rows.join('') : 'No cross-area corridors configured yet.');
+                        } catch (error) {
+                            corBox.textContent = 'Corridor data could not be rendered: ' +
+                                (error.message || 'Unexpected response') + '. Use Refresh to retry.';
+                            console.warn('Corridor list rendering failed:', error);
+                        }
+                    }
                 }
-            } catch (err) {
-                console.warn('Coverage monitor load skipped:', err);
+
+                if (monBox) {
+                    if (monitorResult.status === 'rejected') {
+                        const message = monitorResult.reason?.message || 'Network or response error';
+                        monBox.textContent = 'Supply monitor unavailable: ' + message + '. Use Refresh to retry.';
+                        console.warn('Service-area supply monitor load failed:', monitorResult.reason);
+                    } else {
+                        try {
+                            const monitor = monitorResult.value;
+                            if (!monitor || !Array.isArray(monitor.service_areas)) {
+                                throw new Error('Unexpected API response: service_areas must be an array.');
+                            }
+                            const areas = monitor.service_areas;
+                            const shortageCount = Number.isFinite(Number(monitor.insufficient_supply_count))
+                                ? Number(monitor.insufficient_supply_count)
+                                : areas.filter(area => area.insufficient_supply).length;
+                            const rows = areas.map(area =>
+                                '<div class="p-2 rounded bg-surface border border-border flex justify-between">' +
+                                '<span>' + escHtml(area.name) + ' (' + escHtml(area.city_code || '') + ')</span>' +
+                                '<span class="' + (area.insufficient_supply ? 'text-rose-400' : 'text-emerald-glow') + '">' +
+                                'Online: ' + escHtml(area.online_driver_count ?? 0) +
+                                ' / Approved: ' + escHtml(area.approved_driver_count ?? 0) + '</span></div>'
+                            );
+                            const updated = new Date().toLocaleTimeString();
+                            const summary = '<div class="text-[10px] text-slate-500 mb-1">' +
+                                areas.length + ' service area(s) monitored · ' + shortageCount +
+                                ' below online-driver threshold · Updated ' + escHtml(updated) + '</div>';
+                            const emptyState = areas.length
+                                ? ''
+                                : '<div class="text-amber-300">Coverage API returned zero SERVICE_AREA rows. Verify service-area configuration.</div>';
+                            monBox.innerHTML = summary + (rows.length ? rows.join('') : emptyState);
+                        } catch (error) {
+                            monBox.textContent = 'Supply monitor data could not be rendered: ' +
+                                (error.message || 'Unexpected response') + '. Use Refresh to retry.';
+                            console.warn('Service-area supply monitor rendering failed:', error);
+                        }
+                    }
+                }
+            })();
+
+            _corridorCoverageLoadPromise = loadPromise;
+            try {
+                await loadPromise;
+            } finally {
+                if (_corridorCoverageLoadPromise === loadPromise) {
+                    _corridorCoverageLoadPromise = null;
+                }
             }
         }
 
