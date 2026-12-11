@@ -7,7 +7,7 @@ import time
 import uuid
 
 import pytest
-from sqlalchemy import delete, select
+from sqlalchemy import delete, select, text
 
 from backend.application.services.india_district_import_service import IndiaDistrictImportService
 from backend.application.services import india_district_import_service as import_service_module
@@ -68,6 +68,17 @@ async def test_owner_import_creates_areas_directory_and_uniform_category_tariffs
     # The shared fixture seeds synthetic non-national operational polygons.
     await db_session.execute(delete(GeofenceZone).where(GeofenceZone.zone_type == "SERVICE_AREA"))
     await db_session.flush()
+    # Mirror the production PostgreSQL FK, which is intentionally not declared
+    # in the legacy ORM mapping. This catches audit-before-zone flush ordering.
+    await db_session.execute(text("""
+        CREATE TRIGGER enforce_geofence_zone_audit_parent_fk
+        BEFORE INSERT ON geofence_zone_audits
+        WHEN NEW.zone_id IS NOT NULL
+          AND NOT EXISTS (SELECT 1 FROM geofence_zones WHERE id = NEW.zone_id)
+        BEGIN
+            SELECT RAISE(ABORT, 'geofence_zone_audits.zone_id foreign key violation');
+        END
+    """))
     admin = User(
         id=str(uuid.uuid4()), phone_number="+919911223344", full_name="Import Admin",
         role="admin", is_active=True, is_verified=True,
@@ -93,6 +104,12 @@ async def test_owner_import_creates_areas_directory_and_uniform_category_tariffs
     assert all(zone.allow_inter_state_trips for zone in zones)
     assert all(zone.max_trip_distance_km == 1000.0 for zone in zones)
     assert all("dataset version USER_PROVIDED_ARCHIVE_2026-12-09" in zone.approval_reason for zone in zones)
+
+    zone_audits = (await db_session.execute(
+        select(GeofenceZoneAudit).where(GeofenceZoneAudit.zone_id.in_([zone.id for zone in zones]))
+    )).scalars().all()
+    assert len(zone_audits) == 2
+    assert all(audit.action == "OWNER_IMPORT" for audit in zone_audits)
 
     tariffs = (await db_session.execute(select(FareRule).where(FareRule.district_code.in_(["LGD_10_220", "LGD_10_230"])))).scalars().all()
     assert len(tariffs) == 2 * len(
