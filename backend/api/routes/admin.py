@@ -2017,12 +2017,16 @@ async def import_india_district_booking_areas(
                             "Compressed India district file is empty or exceeds the 60 MiB upload limit.")
 
     active_job = (await db.execute(
-        select(IndiaDistrictImportJob.id).where(
+        select(IndiaDistrictImportJob).where(
             IndiaDistrictImportJob.status.in_(["QUEUED", "PROCESSING"])
-        ).limit(1)
+        ).order_by(IndiaDistrictImportJob.created_at.desc()).limit(1)
     )).scalar_one_or_none()
     if active_job:
-        raise HTTPException(409, "An India district import is already queued or processing. Check its status before submitting another file.")
+        raise HTTPException(409, detail={
+            "message": "An India district import is already queued or processing.",
+            "job_id": active_job.id,
+            "status_url": f"/api/v1/admin/geofences/import/india-districts/{active_job.id}",
+        })
 
     job_id = str(uuid.uuid4())
     now = datetime.now(timezone.utc)
