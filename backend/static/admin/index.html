@@ -2130,7 +2130,7 @@
             </div>
 
             <!-- System Health Dashboard -->
-            <div class="grid grid-cols-1 sm:grid-cols-3 gap-4">
+            <div class="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
                 <div class="glass-card p-4 rounded-2xl border-l-4 border-l-emerald-glow">
                     <p class="text-xs text-slate-400 font-medium">PostgreSQL Supabase Pooler</p>
                     <p id="sys-db-status" class="text-lg font-bold font-mono text-emerald-glow mt-1">CHECKING...</p>
@@ -2140,6 +2140,12 @@
                     <p class="text-xs text-slate-400 font-medium">Redis Distributed Cache & Locks</p>
                     <p id="sys-redis-status" class="text-lg font-bold font-mono text-cyan-glow mt-1">CHECKING...</p>
                     <p id="sys-redis-latency" class="text-[10px] text-slate-500 mt-0.5">Latency: --</p>
+                </div>
+                <div class="glass-card p-4 rounded-2xl border-l-4 border-l-amber-500">
+                    <p class="text-xs text-slate-400 font-medium">Razorpay Payment Assurance</p>
+                    <p id="sys-payment-status" class="text-lg font-bold font-mono text-amber-400 mt-1">CHECKING...</p>
+                    <p id="sys-payment-meta" class="text-[10px] text-slate-500 mt-0.5">Checking gateway and webhooks...</p>
+                    <p id="sys-payment-activity" class="text-[10px] text-slate-500 mt-0.5">Reconciliation: --</p>
                 </div>
                 <div class="glass-card p-4 rounded-2xl border-l-4 border-l-purple-500">
                     <p class="text-xs text-slate-400 font-medium">Last Point-in-Time Backup</p>
@@ -4204,9 +4210,33 @@
             });
         }
 
-        function focusGeofenceOnMap(zone) {
-            if (!zone) return;
+        async function focusGeofenceOnMap(zone) {
+            if (!zone || !zone.id) return;
             switchTab('map');
+
+            // The national directory intentionally omits large polygon payloads.
+            // Fetch only the selected boundary when the operator requests a map preview.
+            if (!_extractZoneGeometry(zone)) {
+                try {
+                    const headers = {};
+                    if (STATE.adminToken) headers.Authorization = 'Bearer ' + STATE.adminToken;
+                    const response = await fetch(
+                        '/api/v1/admin/geofences/' + encodeURIComponent(zone.id),
+                        { credentials: 'same-origin', headers, cache: 'no-store' }
+                    );
+                    const payload = await response.json().catch(() => ({}));
+                    if (!response.ok) {
+                        throw new Error(payload.detail || 'Could not load the selected service-area boundary.');
+                    }
+                    zone = { ...zone, ...payload };
+                    const index = (STATE.geofences || []).findIndex((item) => String(item.id) === String(zone.id));
+                    if (index >= 0) STATE.geofences[index] = zone;
+                } catch (error) {
+                    showToast(error.message || 'Unable to load the selected boundary', 'error');
+                    return;
+                }
+            }
+
             renderGeofencePolygons();
             const geometry = _extractZoneGeometry(zone);
             if (geometry && STATE.map && STATE.mapReady && typeof mapboxgl !== 'undefined') {
@@ -8625,6 +8655,7 @@
                 renderGeofencePolygons();
                 updateSurgeZoneDropdown();
                 loadCorridorsAndCoverageMonitor();
+                loadDriverAreaRequests();
             } catch (err) {
                 console.error('Error loading geofences:', err);
                 showToast('Network error loading geofences', 'error');
@@ -8638,7 +8669,7 @@
             const serviceAreaSelect = document.getElementById('service-area-driver-zone');
             if (serviceAreaSelect) {
                 serviceAreaSelect.innerHTML = '<option value="">Select active service area</option>';
-                (STATE.geofences || []).filter(z => z.zone_type === 'SERVICE_AREA' && z.is_active).forEach(z => {
+                (STATE.geofences || []).filter(z => z.zone_type === 'SERVICE_AREA' && z.is_active && String(z.workflow_status || '').toUpperCase() === 'ACTIVE').forEach(z => {
                     const serviceOption = document.createElement('option');
                     serviceOption.value = z.id;
                     serviceOption.innerText = `${z.name} (${z.city_code || 'No city code'})`;
@@ -8765,7 +8796,7 @@
                     placeholder.value = '';
                     placeholder.textContent = 'Select active SERVICE_AREA';
                     areaSelect.appendChild(placeholder);
-                    (STATE.geofences || []).filter(zone => zone.zone_type === 'SERVICE_AREA' && zone.is_active && zone.city_code).forEach(zone => {
+                    (STATE.geofences || []).filter(zone => zone.zone_type === 'SERVICE_AREA' && zone.is_active && String(zone.workflow_status || '').toUpperCase() === 'ACTIVE' && zone.city_code).forEach(zone => {
                         const option = document.createElement('option');
                         option.value = zone.id;
                         option.textContent = `${zone.name} · ${zone.city_code}`;
@@ -8988,6 +9019,7 @@
             renderGeofencesTable();
             renderGeofencePolygons();
             updateSurgeZoneDropdown();
+            loadDriverAreaRequests();
         }
 
         async function runGeofenceWorkflowAction(zoneId, action, body) {
@@ -9854,6 +9886,40 @@
                     }
                 }
             } catch (e) { }
+
+            // Payment diagnostics are admin-only and intentionally contain
+            // configuration flags/counters, never gateway credentials or payloads.
+            const elPaymentStatus = document.getElementById('sys-payment-status');
+            const elPaymentMeta = document.getElementById('sys-payment-meta');
+            const elPaymentActivity = document.getElementById('sys-payment-activity');
+            try {
+                const headers = {};
+                if (STATE.adminToken) headers['Authorization'] = 'Bearer ' + STATE.adminToken;
+                const paymentRes = await fetch('/health/metrics', { headers, cache: 'no-store' });
+                const paymentBody = await paymentRes.json().catch(() => ({}));
+                if (!paymentRes.ok) throw new Error(paymentBody.detail || 'Payment diagnostics unavailable');
+                const payment = paymentBody.payments || {};
+                const events = payment.webhook_events_last_24h || {};
+                const status = String(payment.status || 'UNKNOWN').toUpperCase();
+                const displayStatus = status === 'CONFIGURED_UNVERIFIED'
+                    ? 'CONFIGURED • LIVE CHECK REQUIRED'
+                    : status.replaceAll('_', ' ');
+                if (elPaymentStatus) elPaymentStatus.innerText = displayStatus;
+                if (elPaymentMeta) {
+                    elPaymentMeta.innerText = 'Mode: ' + String(payment.mode || 'UNKNOWN') +
+                        ' • Webhooks: ' + Number(events.pending || 0) + ' pending / ' +
+                        Number(events.failed || 0) + ' failed';
+                }
+                if (elPaymentActivity) {
+                    elPaymentActivity.innerText = Number(payment.stale_unsettled_payments || 0) +
+                        ' stale payments • ' + Number(payment.open_reconciliation_anomalies || 0) +
+                        ' open reconciliation anomalies';
+                }
+            } catch (e) {
+                if (elPaymentStatus) elPaymentStatus.innerText = 'UNAVAILABLE';
+                if (elPaymentMeta) elPaymentMeta.innerText = String(e.message || 'Payment diagnostics unavailable');
+                if (elPaymentActivity) elPaymentActivity.innerText = 'Live payment verification required';
+            }
         }
 
         async function loadSafetyCasesData() {

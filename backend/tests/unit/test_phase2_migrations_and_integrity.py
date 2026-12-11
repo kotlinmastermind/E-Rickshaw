@@ -75,6 +75,26 @@ def test_alembic_upgrade_downgrade_cycle(monkeypatch):
         assert "ix_verified_places_type_city" in vp_indexes
         assert "ix_verified_places_h3_verified" in vp_indexes
 
+        # The launch-hardening migration remains portable on SQLite: the
+        # PostgreSQL-only trigger DDL is skipped while portable index DDL runs.
+        payment_indexes = {ix["name"] for ix in inspector.get_indexes("payments")}
+        assert "ix_payments_customer_id" in payment_indexes
+        assert "ix_payments_driver_id" in payment_indexes
+        geofence_indexes = {ix["name"] for ix in inspector.get_indexes("geofence_zones")}
+        assert "ix_geofence_zones_type_state_name_id" in geofence_indexes
+
+        escalation_unique_constraints = {
+            item["name"]: tuple(item["column_names"])
+            for item in inspector.get_unique_constraints("support_ticket_escalation_logs")
+        }
+        assert escalation_unique_constraints.get(
+            "support_ticket_escalation_logs_idempotency_key_key"
+        ) == ("idempotency_key",)
+        escalation_indexes = {
+            item["name"] for item in inspector.get_indexes("support_ticket_escalation_logs")
+        }
+        assert "ix_support_ticket_escalation_logs_idempotency_key" not in escalation_indexes
+
         expected_indexes = {
             "driver_locations": {"ix_driver_locations_driver_recorded"},
             "ride_assignments": {"ix_ride_assignments_status_expires", "ix_ride_assignments_ride_status_expires"},
@@ -138,6 +158,17 @@ def test_alembic_upgrade_downgrade_cycle(monkeypatch):
         inspector = inspect(engine)
         assert "verified_places" in set(inspector.get_table_names())
         assert "support_ticket_escalation_logs" in set(inspector.get_table_names())
+        escalation_constraints = {
+            item["name"]: tuple(item["column_names"])
+            for item in inspector.get_unique_constraints("support_ticket_escalation_logs")
+        }
+        assert escalation_constraints.get(
+            "support_ticket_escalation_logs_idempotency_key_key"
+        ) == ("idempotency_key",)
+        escalation_indexes = {
+            item["name"] for item in inspector.get_indexes("support_ticket_escalation_logs")
+        }
+        assert "ix_support_ticket_escalation_logs_idempotency_key" not in escalation_indexes
         engine.dispose()
         command.check(cfg)
 

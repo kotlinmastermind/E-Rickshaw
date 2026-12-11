@@ -83,6 +83,47 @@ def test_admin_geofence_panels_render_independently_with_bounded_api_retries():
     assert "'/api/v1/admin/geofences/import/india-districts/latest'" in restore
     assert "headers['Authorization'] = 'Bearer ' + STATE.adminToken" in restore
 
+def test_admin_system_health_renders_payment_diagnostics_without_exposing_secrets():
+    html_path = Path(__file__).parents[2] / "static" / "admin" / "index.html"
+    html = html_path.read_text(encoding="utf-8")
+
+    assert "sys-payment-status" in html
+    assert "sys-payment-meta" in html
+    assert "sys-payment-activity" in html
+    assert "fetch('/health/metrics'" in html
+    assert "payment.webhook_events_last_24h" in html
+    assert "payment.open_reconciliation_anomalies" in html
+    assert "payment.stale_unsettled_payments" in html
+    assert "RAZORPAY_KEY_SECRET" not in html
+    assert "RAZORPAY_WEBHOOK_SECRET" not in html
+
+
+def test_admin_driver_area_requests_only_offer_activated_service_areas():
+    html_path = Path(__file__).parents[2] / "static" / "admin" / "index.html"
+    html = html_path.read_text(encoding="utf-8")
+
+    assert "loadDriverAreaRequests();" in html
+    assert "String(zone.workflow_status || '').toUpperCase() === 'ACTIVE'" in html
+    assert "String(z.workflow_status || '').toUpperCase() === 'ACTIVE'" in html
+    assert "'/api/v1/admin/service-area-requests?status=PENDING'" in html
+    assert "/service-area-requests/${encodeURIComponent(requestId)}/approve" in html
+
+
+def test_admin_map_lazy_loads_selected_geofence_geometry():
+    html_path = Path(__file__).parents[2] / "static" / "admin" / "index.html"
+    html = html_path.read_text(encoding="utf-8")
+
+    focus_start = html.index("async function focusGeofenceOnMap(zone)")
+    focus_end = html.index("function initCommandMapSearch()", focus_start)
+    focus = html[focus_start:focus_end]
+
+    assert "'/api/v1/admin/geofences/' + encodeURIComponent(zone.id)" in focus
+    assert "await fetch(" in focus
+    assert "if (!_extractZoneGeometry(zone))" in focus
+    assert "STATE.geofences[index] = zone" in focus
+    assert focus.index("await fetch(") < focus.index("renderGeofencePolygons();")
+
+
 def test_geofence_corridor_and_supply_panels_have_unique_ids_in_geofences_tab():
     html_path = Path(__file__).parents[2] / "static" / "admin" / "index.html"
     html = html_path.read_text(encoding="utf-8")

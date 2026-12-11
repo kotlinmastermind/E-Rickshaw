@@ -238,6 +238,21 @@ async def test_admin_approval_assigns_driver_only_inside_configured_area(db_sess
         db_session,
     )
     driver.approval_status = "APPROVED"
+
+    # An active flag alone must not authorize a driver against a draft or
+    # merely approved (not activated) polygon.
+    area.workflow_status = "APPROVED"
+    with pytest.raises(HTTPException) as inactive_lifecycle:
+        await approve_driver_service_area_request(
+            created["request_id"],
+            DriverServiceAreaRequestApprovalPayload(service_area_id=area.id),
+            admin_user,
+            db_session,
+        )
+    assert inactive_lifecycle.value.status_code == 409
+
+    area.workflow_status = "ACTIVE"
+    await db_session.flush()
     result = await approve_driver_service_area_request(
         created["request_id"],
         DriverServiceAreaRequestApprovalPayload(service_area_id=area.id),

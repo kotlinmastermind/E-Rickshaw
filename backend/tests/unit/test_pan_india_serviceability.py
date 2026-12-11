@@ -1,4 +1,4 @@
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import json
 from types import SimpleNamespace
 import uuid
@@ -637,6 +637,66 @@ async def test_16_isolated_synthetic_same_polygon_area_allowed_while_outside_ind
         await sas.evaluate_route_serviceability(10.0, 65.0, 10.02, 65.02)
     assert exc.value.status_code == 400
     assert "india operational boundaries" in exc.value.detail.lower()
+
+@pytest.mark.asyncio
+async def test_admin_coverage_monitor_excludes_stale_and_busy_drivers(db_session: AsyncSession):
+    zone = GeofenceZone(
+        name="Coverage Freshness Regression Area",
+        city_code="COVERAGE_FRESHNESS_TEST",
+        state_code="BR",
+        zone_type="SERVICE_AREA",
+        coordinates_json=_rect_poly(25.21, 85.11, 25.31, 85.21),
+        is_active=True,
+    )
+    db_session.add(zone)
+    await db_session.flush()
+
+    now = datetime.now(timezone.utc)
+    driver_states = [
+        ("fresh", now, False),
+        ("stale", now - timedelta(minutes=5), False),
+        ("busy", now, True),
+    ]
+    for label, heartbeat, busy in driver_states:
+        suffix = uuid.uuid4().hex[:10]
+        driver_user = User(
+            phone_number=f"+919{uuid.uuid4().int % 1_000_000_000:09d}",
+            full_name=f"Coverage {label}",
+            role="driver",
+            is_active=True,
+            is_verified=True,
+        )
+        db_session.add(driver_user)
+        await db_session.flush()
+        driver = DriverProfile(
+            user_id=driver_user.id,
+            license_number=f"COV-{suffix}",
+            approval_status="APPROVED",
+        )
+        db_session.add(driver)
+        await db_session.flush()
+        db_session.add_all([
+            DriverAvailability(
+                driver_id=driver.id,
+                is_online=True,
+                is_busy=busy,
+                last_heartbeat=heartbeat,
+            ),
+            DriverServiceAreaAssignment(
+                driver_id=driver.id,
+                service_area_id=zone.id,
+                is_active=True,
+            ),
+        ])
+    await db_session.commit()
+
+    report = await AdminGovernanceService(db_session).coverage_monitor(min_online_drivers=2)
+    area = next(item for item in report["service_areas"] if item["service_area_id"] == zone.id)
+    assert area["approved_driver_count"] == 3
+    assert area["online_driver_count"] == 1
+    assert area["insufficient_supply"] is True
+    assert report["online_driver_freshness_seconds"] == 120
+
 
 @pytest.mark.asyncio
 async def test_admin_coverage_monitor_returns_dashboard_contract_and_shortage_alert(db_session: AsyncSession):

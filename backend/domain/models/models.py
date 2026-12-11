@@ -1006,6 +1006,16 @@ class GeofenceZone(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, onupdate=utc_now)
 
+    __table_args__ = (
+        Index(
+            "ix_geofence_zones_type_state_name_id",
+            "zone_type",
+            "state_code",
+            "name",
+            "id",
+        ),
+    )
+
 
 class SavedLocationPin(Base):
     __tablename__ = "saved_location_pins"
