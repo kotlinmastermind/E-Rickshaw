@@ -8,6 +8,7 @@ the normal draft/approve/activate fare workflow.
 """
 from __future__ import annotations
 
+import asyncio
 import gzip
 import hashlib
 import io
@@ -203,101 +204,49 @@ def _effective_tariff_templates(rules: list[FareRule], categories: list[VehicleC
     return templates
 
 
-class IndiaDistrictImportService:
-    def __init__(
-        self,
-        db: AsyncSession,
-        *,
-        minimum_districts: int = MIN_INDIA_DISTRICTS,
-        minimum_state_count: int = 30,
-    ):
-        self.db = db
-        self.minimum_districts = minimum_districts
-        self.minimum_state_count = minimum_state_count
+def _hash_compressed_stream(source_stream: BinaryIO) -> str:
+    """Hash the compressed upload without holding the event loop during disk I/O."""
+    try:
+        source_stream.seek(0)
+        source_digest = hashlib.sha256()
+        compressed_size = 0
+        while True:
+            chunk = source_stream.read(1024 * 1024)
+            if not chunk:
+                break
+            compressed_size += len(chunk)
+            if compressed_size > MAX_COMPRESSED_BYTES:
+                raise HTTPException(413, "Compressed India district file exceeds the 60 MiB upload limit.")
+            source_digest.update(chunk)
+        if compressed_size <= 0:
+            raise HTTPException(400, "The uploaded India district GeoJSON.GZ file is empty.")
+        source_stream.seek(0)
+        return source_digest.hexdigest()
+    except HTTPException:
+        raise
+    except (AttributeError, OSError, ValueError) as exc:
+        raise HTTPException(400, "The uploaded GIS file stream is not readable or seekable.") from exc
 
-    async def import_geojson_gzip(self, compressed: Union[bytes, BinaryIO], admin_id: str) -> dict[str, Any]:
-        """Stream a gzip upload, hashing the compressed bytes without duplicating it in RAM."""
-        if compressed is None:
-            raise HTTPException(400, "Select the India district GeoJSON.GZ file to import.")
-        source_stream: BinaryIO
-        if isinstance(compressed, bytes):
-            source_stream = io.BytesIO(compressed)
-        else:
-            source_stream = compressed
-        try:
-            source_stream.seek(0)
-            source_digest = hashlib.sha256()
-            compressed_size = 0
-            while True:
-                chunk = source_stream.read(1024 * 1024)
-                if not chunk:
-                    break
-                compressed_size += len(chunk)
-                if compressed_size > MAX_COMPRESSED_BYTES:
-                    raise HTTPException(413, "Compressed India district file exceeds the 60 MiB upload limit.")
-                source_digest.update(chunk)
-            if compressed_size <= 0:
-                raise HTTPException(400, "The uploaded India district GeoJSON.GZ file is empty.")
-            source_sha256 = source_digest.hexdigest()
-            source_stream.seek(0)
-        except HTTPException:
-            raise
-        except (AttributeError, OSError, ValueError) as exc:
-            raise HTTPException(400, "The uploaded GIS file stream is not readable or seekable.") from exc
 
-        prior_batch = (await self.db.execute(
-            select(GeofenceZoneAudit.id).where(
-                GeofenceZoneAudit.action == "OWNER_IMPORT",
-                GeofenceZoneAudit.new_state_json.ilike(f'%\"source_sha256\":\"{source_sha256}\"%'),
-            ).limit(1)
-        )).scalar_one_or_none()
-        if prior_batch:
-            return {
-                "status": "ALREADY_IMPORTED",
-                "source_sha256": source_sha256,
-                "message": "This exact district-boundary dataset has already been imported; no records were changed.",
-            }
+def _parse_and_validate_district_geojson(
+    source_stream: BinaryIO,
+    minimum_districts: int,
+    minimum_state_count: int,
+) -> tuple[list[dict[str, Any]], int, Optional[str], Optional[str]]:
+    """CPU-heavy GeoJSON, coordinate, polygon and topology validation.
 
-        existing_service_areas = int((await self.db.execute(
-            select(func.count(GeofenceZone.id)).where(GeofenceZone.zone_type == "SERVICE_AREA")
-        )).scalar_one())
-        if existing_service_areas:
-            raise HTTPException(
-                409,
-                f"Found {existing_service_areas} existing SERVICE_AREA polygons. The national import will not overwrite or overlap manually configured operational boundaries.",
-            )
-
-        categories = (await self.db.execute(
-            select(VehicleCategory).where(VehicleCategory.is_active.is_(True)).order_by(VehicleCategory.sort_order)
-        )).scalars().all()
-        if not categories:
-            raise HTTPException(409, "No active vehicle categories exist; district fare defaults cannot be seeded.")
-        fare_rules = (await self.db.execute(select(FareRule))).scalars().all()
-        templates = _effective_tariff_templates(fare_rules, categories)
-
-        directory_rows = (await self.db.execute(
-            select(MultiCityOperatingConfig).order_by(MultiCityOperatingConfig.state_code, MultiCityOperatingConfig.district_code, MultiCityOperatingConfig.city_code)
-        )).scalars().all()
-        directory_by_state_district: dict[tuple[str, str], list[MultiCityOperatingConfig]] = defaultdict(list)
-        existing_codes = {
-            str(row.city_code or "").strip().upper()
-            for row in directory_rows if row.city_code
-        }
-        for row in directory_rows:
-            if row.state_code and row.district_name:
-                directory_by_state_district[
-                    (row.state_code.strip().upper(), _norm(row.district_name))
-                ].append(row)
-
-        seen_official_ids: set[tuple[str, str]] = set()
-        parsed: list[dict[str, Any]] = []
-        geometries: list[Any] = []
-        total_boundary_vertices = 0
-        source_name: Optional[str] = None
-        source_version: Optional[str] = None
-        excluded_from_source: list[dict[str, str]] = []
-        try:
-            gz = gzip.GzipFile(fileobj=source_stream, mode="rb")
+    This synchronous function is deliberately executed in a worker thread by
+    the async service. It performs no database access and owns no async state.
+    """
+    seen_official_ids: set[tuple[str, str]] = set()
+    parsed: list[dict[str, Any]] = []
+    geometries: list[Any] = []
+    total_boundary_vertices = 0
+    source_name: Optional[str] = None
+    source_version: Optional[str] = None
+    try:
+        source_stream.seek(0)
+        with gzip.GzipFile(fileobj=source_stream, mode="rb") as gz:
             features = ijson.items(gz, "features.item")
             for feature_number, feature in enumerate(features, start=1):
                 if feature_number > MAX_DISTRICTS:
@@ -358,37 +307,136 @@ class IndiaDistrictImportService:
                     raise
                 except (TypeError, ValueError, KeyError) as exc:
                     raise HTTPException(422, f"Invalid geometry or identifier in district feature {feature_number}: {exc}") from exc
-            gz.close()
-        except HTTPException:
-            raise
-        except (OSError, EOFError, UnicodeDecodeError, ValueError) as exc:
-            raise HTTPException(422, f"Could not read the compressed district GeoJSON: {exc}") from exc
+    except HTTPException:
+        raise
+    except (OSError, EOFError, UnicodeDecodeError, ValueError) as exc:
+        raise HTTPException(422, f"Could not read the compressed district GeoJSON: {exc}") from exc
 
-        if len(parsed) < self.minimum_districts or len({item["state_code"] for item in parsed}) < self.minimum_state_count:
+    if len(parsed) < minimum_districts or len({item["state_code"] for item in parsed}) < minimum_state_count:
+        raise HTTPException(
+            422,
+            f"The uploaded file is not a complete India-wide district set ({len(parsed)} districts across {len({item['state_code'] for item in parsed})} States/UTs). No data was imported.",
+        )
+    if not source_version:
+        raise HTTPException(422, "The district GeoJSON must declare source_dataset_version metadata.")
+    if len({(row["state_lgd_code"], row["district_lgd_code"]) for row in parsed}) != len(parsed):
+        raise HTTPException(422, "District LGD identifiers are not unique.")
+
+    # Validate topological separation once before opening the write transaction.
+    tree = STRtree(geometries)
+    for index, geometry in enumerate(geometries):
+        for raw_match in tree.query(geometry, predicate="intersects"):
+            other_index = int(raw_match)
+            if other_index <= index:
+                continue
+            if geometry.intersection(geometries[other_index]).area > 1e-12:
+                left, right = parsed[index], parsed[other_index]
+                raise HTTPException(
+                    422,
+                    "District booking polygons overlap: "
+                    f"{left['district_name']} ({left['state_name']}) and "
+                    f"{right['district_name']} ({right['state_name']}). No data was imported.",
+                )
+
+    # Shapely objects are no longer needed after topology validation. Do not
+    # retain hundreds of large GEOS geometries while building SQL rows.
+    for item in parsed:
+        item.pop("geometry", None)
+    geometries.clear()
+    return parsed, total_boundary_vertices, source_name, source_version
+
+
+async def _hash_compressed_stream_off_thread(source_stream: BinaryIO) -> str:
+    return await asyncio.to_thread(_hash_compressed_stream, source_stream)
+
+
+async def _parse_and_validate_district_geojson_off_thread(
+    source_stream: BinaryIO,
+    minimum_districts: int,
+    minimum_state_count: int,
+) -> tuple[list[dict[str, Any]], int, Optional[str], Optional[str]]:
+    return await asyncio.to_thread(
+        _parse_and_validate_district_geojson,
+        source_stream,
+        minimum_districts,
+        minimum_state_count,
+    )
+
+
+class IndiaDistrictImportService:
+    def __init__(
+        self,
+        db: AsyncSession,
+        *,
+        minimum_districts: int = MIN_INDIA_DISTRICTS,
+        minimum_state_count: int = 30,
+    ):
+        self.db = db
+        self.minimum_districts = minimum_districts
+        self.minimum_state_count = minimum_state_count
+
+    async def import_geojson_gzip(self, compressed: Union[bytes, BinaryIO], admin_id: str) -> dict[str, Any]:
+        """Stream a gzip upload, hashing the compressed bytes without duplicating it in RAM."""
+        if compressed is None:
+            raise HTTPException(400, "Select the India district GeoJSON.GZ file to import.")
+        source_stream: BinaryIO
+        if isinstance(compressed, bytes):
+            source_stream = io.BytesIO(compressed)
+        else:
+            source_stream = compressed
+        source_sha256 = await _hash_compressed_stream_off_thread(source_stream)
+
+        prior_batch = (await self.db.execute(
+            select(GeofenceZoneAudit.id).where(
+                GeofenceZoneAudit.action == "OWNER_IMPORT",
+                GeofenceZoneAudit.new_state_json.ilike(f'%\"source_sha256\":\"{source_sha256}\"%'),
+            ).limit(1)
+        )).scalar_one_or_none()
+        if prior_batch:
+            return {
+                "status": "ALREADY_IMPORTED",
+                "source_sha256": source_sha256,
+                "message": "This exact district-boundary dataset has already been imported; no records were changed.",
+            }
+
+        existing_service_areas = int((await self.db.execute(
+            select(func.count(GeofenceZone.id)).where(GeofenceZone.zone_type == "SERVICE_AREA")
+        )).scalar_one())
+        if existing_service_areas:
             raise HTTPException(
-                422,
-                f"The uploaded file is not a complete India-wide district set ({len(parsed)} districts across {len({item['state_code'] for item in parsed})} States/UTs). No data was imported.",
+                409,
+                f"Found {existing_service_areas} existing SERVICE_AREA polygons. The national import will not overwrite or overlap manually configured operational boundaries.",
             )
-        if not source_version:
-            raise HTTPException(422, "The district GeoJSON must declare source_dataset_version metadata.")
-        if len({(row["state_lgd_code"], row["district_lgd_code"]) for row in parsed}) != len(parsed):
-            raise HTTPException(422, "District LGD identifiers are not unique.")
 
-        # Validate topological separation once before opening the write transaction.
-        tree = STRtree(geometries)
-        for index, geometry in enumerate(geometries):
-            for raw_match in tree.query(geometry, predicate="intersects"):
-                other_index = int(raw_match)
-                if other_index <= index:
-                    continue
-                if geometry.intersection(geometries[other_index]).area > 1e-12:
-                    left, right = parsed[index], parsed[other_index]
-                    raise HTTPException(
-                        422,
-                        "District booking polygons overlap: "
-                        f"{left['district_name']} ({left['state_name']}) and "
-                        f"{right['district_name']} ({right['state_name']}). No data was imported.",
-                    )
+        categories = (await self.db.execute(
+            select(VehicleCategory).where(VehicleCategory.is_active.is_(True)).order_by(VehicleCategory.sort_order)
+        )).scalars().all()
+        if not categories:
+            raise HTTPException(409, "No active vehicle categories exist; district fare defaults cannot be seeded.")
+        fare_rules = (await self.db.execute(select(FareRule))).scalars().all()
+        templates = _effective_tariff_templates(fare_rules, categories)
+
+        directory_rows = (await self.db.execute(
+            select(MultiCityOperatingConfig).order_by(MultiCityOperatingConfig.state_code, MultiCityOperatingConfig.district_code, MultiCityOperatingConfig.city_code)
+        )).scalars().all()
+        directory_by_state_district: dict[tuple[str, str], list[MultiCityOperatingConfig]] = defaultdict(list)
+        existing_codes = {
+            str(row.city_code or "").strip().upper()
+            for row in directory_rows if row.city_code
+        }
+        for row in directory_rows:
+            if row.state_code and row.district_name:
+                directory_by_state_district[
+                    (row.state_code.strip().upper(), _norm(row.district_name))
+                ].append(row)
+
+        parsed, total_boundary_vertices, source_name, source_version = (
+            await _parse_and_validate_district_geojson_off_thread(
+                source_stream,
+                self.minimum_districts,
+                self.minimum_state_count,
+            )
+        )
 
         # Retain existing launch city codes for the initial Bihar operating cities.
         for item in parsed:
