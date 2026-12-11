@@ -223,3 +223,66 @@ async def test_durable_import_worker_claims_queued_job_with_lease(db_session):
     assert persisted.status == "PROCESSING"
     assert persisted.attempts == 1
     assert persisted.lease_expires_at is not None
+
+
+@pytest.mark.asyncio
+async def test_admin_import_status_poll_does_not_load_uploaded_payload():
+    from datetime import datetime, timezone
+
+    from backend.api.routes.admin import get_india_district_import_status
+
+    class FakeResult:
+        def __init__(self, row):
+            self.row = row
+
+        def mappings(self):
+            return self
+
+        def one_or_none(self):
+            return self.row
+
+    class FakeSession:
+        def __init__(self):
+            now = datetime.now(timezone.utc)
+            self.row = {
+                "id": "status-poll-test-job",
+                "status": "PROCESSING",
+                "attempts": 1,
+                "source_filename": "india-districts.geojson.gz",
+                "created_at": now,
+                "started_at": now,
+                "completed_at": None,
+                "result_json": None,
+                "error_message": None,
+            }
+            self.statement = None
+
+        async def execute(self, statement):
+            self.statement = statement
+            return FakeResult(self.row)
+
+    db = FakeSession()
+    response = await get_india_district_import_status(
+        job_id="status-poll-test-job",
+        admin=None,
+        db=db,
+    )
+
+    selected_columns = {column.key for column in db.statement.selected_columns}
+    assert "payload_gzip" not in selected_columns
+    assert selected_columns == {
+        "id",
+        "status",
+        "attempts",
+        "source_filename",
+        "created_at",
+        "started_at",
+        "completed_at",
+        "result_json",
+        "error_message",
+    }
+    assert response["job_id"] == "status-poll-test-job"
+    assert response["status"] == "PROCESSING"
+    assert response["attempts"] == 1
+    assert response["result"] is None
+    assert response["error"] is None
