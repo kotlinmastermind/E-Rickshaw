@@ -8866,8 +8866,16 @@
                     method: 'POST', headers, body: form
                 });
                 const queued = await response.json().catch(() => ({}));
-                if (!response.ok) throw new Error(queued.detail || ('District import request failed (HTTP ' + response.status + ').'));
-                if (statusEl) statusEl.textContent = 'Import job ' + queued.job_id + ' accepted. Validating district boundaries and preparing the atomic database import…';
+                if (!response.ok) {
+                    if (response.status === 409 && queued.detail?.job_id && queued.detail?.status_url) {
+                        queued.job_id = queued.detail.job_id;
+                        queued.status_url = queued.detail.status_url;
+                    } else {
+                        const detail = typeof queued.detail === 'string' ? queued.detail : (queued.detail?.message || 'District import request failed.');
+                        throw new Error(detail + ' (HTTP ' + response.status + ').');
+                    }
+                }
+                if (statusEl) statusEl.textContent = 'Import job ' + queued.job_id + ' accepted or already active. Checking durable job status…';
                 let finalState = null;
                 for (let attempt = 0; attempt < 360; attempt++) {
                     await new Promise(resolve => setTimeout(resolve, 5000));
