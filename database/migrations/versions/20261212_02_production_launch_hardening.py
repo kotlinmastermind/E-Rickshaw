@@ -11,79 +11,96 @@ branch_labels = None
 depends_on = None
 
 
+def _dialect_schema_prefix() -> str:
+    """Return the explicit schema only on PostgreSQL; SQLite has no public schema."""
+    return "public." if op.get_bind().dialect.name == "postgresql" else ""
+
+
 def upgrade() -> None:
-    # This trigger performs no dynamic SQL. Pinning search_path to pg_catalog
-    # prevents objects in untrusted schemas from affecting future function edits.
-    op.execute("""
-        CREATE OR REPLACE FUNCTION public.prevent_ride_commission_snapshot_mutation()
-        RETURNS trigger
-        LANGUAGE plpgsql
-        SET search_path = pg_catalog
-        AS $function$
-        BEGIN
-            RAISE EXCEPTION 'ride_commission_snapshots is immutable and cannot be updated or deleted';
-        END;
-        $function$;
-    """)
+    bind = op.get_bind()
+    schema = _dialect_schema_prefix()
+
+    # This trigger function is PostgreSQL/PLpgSQL-specific. Keep SQLite
+    # migration-chain tests portable while preserving the production hardening.
+    if bind.dialect.name == "postgresql":
+        op.execute("""
+            CREATE OR REPLACE FUNCTION public.prevent_ride_commission_snapshot_mutation()
+            RETURNS trigger
+            LANGUAGE plpgsql
+            SET search_path = pg_catalog
+            AS $function$
+            BEGIN
+                RAISE EXCEPTION 'ride_commission_snapshots is immutable and cannot be updated or deleted';
+            END;
+            $function$;
+        """)
 
     # Remove only duplicate indexes that are not owned by constraints.
     # Constraint-backed primary/unique indexes are deliberately retained.
-    op.execute("DROP INDEX IF EXISTS public.ix_driver_training_modules_module_code")
-    op.execute("DROP INDEX IF EXISTS public.ix_payment_webhook_inbox_event_digest")
-    op.execute("DROP INDEX IF EXISTS public.ix_ride_commission_snapshots_ride_id")
-    op.execute("DROP INDEX IF EXISTS public.ix_support_ticket_escalation_logs_idempotency_key")
-    op.execute("DROP INDEX IF EXISTS public.ix_escalation_logs_ticket")
+    for index_name in (
+        "ix_driver_training_modules_module_code",
+        "ix_payment_webhook_inbox_event_digest",
+        "ix_ride_commission_snapshots_ride_id",
+        "ix_support_ticket_escalation_logs_idempotency_key",
+        "ix_escalation_logs_ticket",
+    ):
+        op.execute(f"DROP INDEX IF EXISTS {schema}{index_name}")
 
     # Production FK coverage for driver/customer payment lookups.
-    op.execute("""
+    op.execute(f"""
         CREATE INDEX IF NOT EXISTS ix_payments_customer_id
-        ON public.payments (customer_id)
+        ON {schema}payments (customer_id)
     """)
-    op.execute("""
+    op.execute(f"""
         CREATE INDEX IF NOT EXISTS ix_payments_driver_id
-        ON public.payments (driver_id)
+        ON {schema}payments (driver_id)
     """)
 
     # The Admin directory filters by zone_type and orders by state/name/id.
-    op.execute("""
+    op.execute(f"""
         CREATE INDEX IF NOT EXISTS ix_geofence_zones_type_state_name_id
-        ON public.geofence_zones (zone_type, state_code, name, id)
+        ON {schema}geofence_zones (zone_type, state_code, name, id)
     """)
 
 
 def downgrade() -> None:
-    op.execute("DROP INDEX IF EXISTS public.ix_geofence_zones_type_state_name_id")
-    op.execute("DROP INDEX IF EXISTS public.ix_payments_driver_id")
-    op.execute("DROP INDEX IF EXISTS public.ix_payments_customer_id")
+    bind = op.get_bind()
+    schema = _dialect_schema_prefix()
+
+    op.execute(f"DROP INDEX IF EXISTS {schema}ix_geofence_zones_type_state_name_id")
+    op.execute(f"DROP INDEX IF EXISTS {schema}ix_payments_driver_id")
+    op.execute(f"DROP INDEX IF EXISTS {schema}ix_payments_customer_id")
 
     # Recreate the legacy non-constraint indexes only on an explicit rollback.
-    op.execute("""
+    op.execute(f"""
         CREATE UNIQUE INDEX IF NOT EXISTS ix_driver_training_modules_module_code
-        ON public.driver_training_modules (module_code)
+        ON {schema}driver_training_modules (module_code)
     """)
-    op.execute("""
+    op.execute(f"""
         CREATE INDEX IF NOT EXISTS ix_payment_webhook_inbox_event_digest
-        ON public.payment_webhook_inbox (event_digest)
+        ON {schema}payment_webhook_inbox (event_digest)
     """)
-    op.execute("""
+    op.execute(f"""
         CREATE UNIQUE INDEX IF NOT EXISTS ix_ride_commission_snapshots_ride_id
-        ON public.ride_commission_snapshots (ride_id)
+        ON {schema}ride_commission_snapshots (ride_id)
     """)
-    op.execute("""
+    op.execute(f"""
         CREATE UNIQUE INDEX IF NOT EXISTS ix_support_ticket_escalation_logs_idempotency_key
-        ON public.support_ticket_escalation_logs (idempotency_key)
+        ON {schema}support_ticket_escalation_logs (idempotency_key)
     """)
-    op.execute("""
+    op.execute(f"""
         CREATE INDEX IF NOT EXISTS ix_escalation_logs_ticket
-        ON public.support_ticket_escalation_logs (ticket_id)
+        ON {schema}support_ticket_escalation_logs (ticket_id)
     """)
-    op.execute("""
-        CREATE OR REPLACE FUNCTION public.prevent_ride_commission_snapshot_mutation()
-        RETURNS trigger
-        LANGUAGE plpgsql
-        AS $function$
-        BEGIN
-            RAISE EXCEPTION 'ride_commission_snapshots is immutable and cannot be updated or deleted';
-        END;
-        $function$;
-    """)
+
+    if bind.dialect.name == "postgresql":
+        op.execute("""
+            CREATE OR REPLACE FUNCTION public.prevent_ride_commission_snapshot_mutation()
+            RETURNS trigger
+            LANGUAGE plpgsql
+            AS $function$
+            BEGIN
+                RAISE EXCEPTION 'ride_commission_snapshots is immutable and cannot be updated or deleted';
+            END;
+            $function$;
+        """)

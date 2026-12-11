@@ -75,6 +75,14 @@ def test_alembic_upgrade_downgrade_cycle(monkeypatch):
         assert "ix_verified_places_type_city" in vp_indexes
         assert "ix_verified_places_h3_verified" in vp_indexes
 
+        # The launch-hardening migration remains portable on SQLite: the
+        # PostgreSQL-only trigger DDL is skipped while portable index DDL runs.
+        payment_indexes = {ix["name"] for ix in inspector.get_indexes("payments")}
+        assert "ix_payments_customer_id" in payment_indexes
+        assert "ix_payments_driver_id" in payment_indexes
+        geofence_indexes = {ix["name"] for ix in inspector.get_indexes("geofence_zones")}
+        assert "ix_geofence_zones_type_state_name_id" in geofence_indexes
+
         expected_indexes = {
             "driver_locations": {"ix_driver_locations_driver_recorded"},
             "ride_assignments": {"ix_ride_assignments_status_expires", "ix_ride_assignments_ride_status_expires"},
