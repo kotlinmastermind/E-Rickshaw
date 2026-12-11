@@ -378,7 +378,7 @@ async def test_admin_latest_import_status_returns_empty_when_no_job_exists():
     assert response == {"job": None}
 
 
-def test_verified_survey_of_india_romaniSED_display_names_are_applied_by_lgd_code():
+def test_verified_survey_of_india_romanised_display_names_are_applied_by_lgd_code():
     overrides = import_service_module.DISTRICT_DISPLAY_NAME_OVERRIDES
 
     assert len(overrides) == 60
