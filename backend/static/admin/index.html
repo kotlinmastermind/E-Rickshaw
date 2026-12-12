@@ -603,6 +603,10 @@
                 </div>
             </div>
 
+            <div id="kyc-reviewer-scope-notice" class="hidden rounded-xl border border-cyan-glow/30 bg-cyan-dim/30 px-4 py-3 text-xs text-cyan-100">
+                KYC Reviewer access: driver identity and KYC records only. Live rides, GPS/duty telemetry, fleet controls and finance data are intentionally not loaded for this role.
+            </div>
+
             <!-- Driver Table -->
             <div class="glass-card rounded-2xl overflow-hidden border border-border shadow-xl">
                 <div class="overflow-x-auto">
@@ -2469,7 +2473,7 @@
                 </div>
             </div>
 
-            <div class="flex gap-3 pt-3 border-t border-border">
+            <div id="modal-kyc-admin-approval-actions" class="flex gap-3 pt-3 border-t border-border">
                 <button onclick="submitDriverApproval('APPROVED')"
                     class="flex-1 py-2.5 rounded-xl bg-emerald-glow text-black font-extrabold text-xs hover:opacity-90 transition-all flex items-center justify-center gap-1.5 shadow-lg shadow-emerald-glow/20">
                     <i data-lucide="check" class="w-4 h-4"></i> APPROVE ADMIN REVIEW
@@ -3126,6 +3130,8 @@
         const STATE = {
             adminToken: localStorage.getItem('mobility_admin_token') || null,
             adminRefreshToken: localStorage.getItem('mobility_admin_refresh_token') || null,
+            adminDataScope: 'full',
+            driverLoadError: null,
             adminUser: (() => {
                 try { return JSON.parse(localStorage.getItem('mobility_admin_user') || 'null'); } catch (_) { return null; }
             })(),
@@ -3222,9 +3228,13 @@
                 // Authentication/session or MFA verification is no longer valid.
                 openAdminLoginModal();
             } else if (res.status === 403) {
+                // The KYC-only path deliberately probes the broader feed first so it can
+                // fall back to /admin/drivers. Do not present that expected scope denial
+                // as a connection or session error.
+                const expectedKycFeedDenial = url.startsWith('/api/v1/admin/live-feed');
                 // Authorization failures must not discard a valid administrator session.
                 const now = Date.now();
-                if (now - _lastAdminForbiddenToastAt > 3000) {
+                if (!expectedKycFeedDenial && now - _lastAdminForbiddenToastAt > 3000) {
                     _lastAdminForbiddenToastAt = now;
                     let message = 'Your administrator account does not have permission for this action.';
                     try {
@@ -4897,7 +4907,8 @@
             const styles = {
                 loading: ['bg-slate-800 border-slate-600 text-slate-300', 'bg-slate-400', 'CONNECTING TO ADMIN API'],
                 live: ['bg-emerald-dim border-emerald-glow/30 text-emerald-glow', 'bg-emerald-glow animate-pulse', 'LIVE DATABASE FEED'],
-                unavailable: ['bg-crimson-dim border-crimson-glow/30 text-crimson-glow', 'bg-crimson-glow', 'LIVE DATA UNAVAILABLE']
+                unavailable: ['bg-crimson-dim border-crimson-glow/30 text-crimson-glow', 'bg-crimson-glow', 'LIVE DATA UNAVAILABLE'],
+                kyc: ['bg-cyan-dim border-cyan-glow/30 text-cyan-glow', 'bg-cyan-glow', 'KYC REVIEW ACCESS']
             };
             const selected = styles[state] || styles.unavailable;
             pill.className = 'flex items-center space-x-2 px-3 py-1 rounded-full border text-xs font-mono ' + selected[0];
@@ -4938,6 +4949,11 @@
         async function loadInitialData() {
             setAdminConnectionStatus('loading');
             let liveFeedLoaded = false;
+            let liveFeedForbidden = false;
+            let kycDriverListLoaded = false;
+            STATE.adminDataScope = 'full';
+            STATE.driverLoadError = null;
+            document.getElementById('kyc-reviewer-scope-notice')?.classList.add('hidden');
             // 1. Require explicit Administrator Password + MFA authentication
             if (!STATE.adminToken) {
                 if (STATE.adminRefreshToken) {
@@ -4970,11 +4986,16 @@
                     openAdminLoginModal();
                     throw new Error('Administrator session expired. Sign in again with your password and authenticator code.');
                 }
+                if (res.status === 403) {
+                    liveFeedForbidden = true;
+                    throw new Error('The current Admin role does not include the combined live rides feed.');
+                }
                 if (!res.ok) throw new Error(`Live feed request failed (${res.status})`);
 
                 if (res.ok) {
                     const data = await res.json();
                     liveFeedLoaded = true;
+                    STATE.adminDataScope = 'full';
                     setAdminConnectionStatus('live');
 
                     if (data.stats) {
@@ -5014,7 +5035,11 @@
                     fitMapToLiveEntities();
                 }
             } catch (e) {
-                console.error('Admin live feed unavailable:', e);
+                if (liveFeedForbidden) {
+                    console.info('Combined live feed is outside this Admin role; trying the driver-scoped KYC feed.');
+                } else {
+                    console.error('Admin live feed unavailable:', e);
+                }
                 STATE.drivers = [];
                 STATE.riders = [];
                 STATE.activeRides = [];
@@ -5037,6 +5062,53 @@
                     if (element) element.innerText = '—';
                 });
                 setAdminConnectionStatus('unavailable');
+            }
+
+            // KYC reviewers must not receive the combined live feed: it includes ride,
+            // customer and finance-derived data and is protected by admin.rides.read.
+            // Load the driver-only queue through its narrower admin.drivers.read policy.
+            if (!liveFeedLoaded && liveFeedForbidden) {
+                try {
+                    const driverHeaders = {};
+                    if (STATE.adminToken) driverHeaders['Authorization'] = 'Bearer ' + STATE.adminToken;
+                    const driverResponse = await fetch('/api/v1/admin/drivers', { headers: driverHeaders });
+                    const driverPayload = await driverResponse.json().catch(() => []);
+                    if (!driverResponse.ok) {
+                        throw new Error(driverPayload.detail || ('Driver KYC list request failed (' + driverResponse.status + ').'));
+                    }
+                    if (!Array.isArray(driverPayload)) {
+                        throw new Error('Driver KYC list returned an unexpected response.');
+                    }
+
+                    STATE.drivers = driverPayload.map((driver) => {
+                        const approvalStatus = String(driver.approval_status || 'PENDING').trim().toUpperCase();
+                        return {
+                            id: String(driver.id || ''),
+                            user_id: String(driver.user_id || ''),
+                            name: driver.full_name || 'Name unavailable',
+                            phone: driver.phone_number || '',
+                            dl: driver.license_number || '',
+                            plate: null,
+                            model: null,
+                            category: null,
+                            status: approvalStatus,
+                            approval_status: approvalStatus,
+                            data_scope: 'KYC_ONLY',
+                            duty_status_available: false,
+                            vehicle_data_available: false,
+                            lat: null,
+                            lng: null
+                        };
+                    });
+                    STATE.adminDataScope = 'kyc';
+                    STATE.driverLoadError = null;
+                    kycDriverListLoaded = true;
+                    document.getElementById('kyc-reviewer-scope-notice')?.classList.remove('hidden');
+                    setAdminConnectionStatus('kyc');
+                } catch (kycError) {
+                    STATE.driverLoadError = kycError.message || 'Driver KYC list could not be loaded.';
+                    console.warn('KYC-scoped driver list unavailable:', kycError);
+                }
             }
 
             try {
@@ -5067,7 +5139,7 @@
 
             renderCustomerTable();
             renderTariffCards();
-            return liveFeedLoaded;
+            return liveFeedLoaded || kycDriverListLoaded;
         }
 
         // Render Driver Table
@@ -5080,7 +5152,10 @@
 
             tbody.innerHTML = '';
             if (driversList.length === 0) {
-                tbody.innerHTML = '<tr><td colspan="8" class="py-6 text-center text-slate-500">No driver records available.</td></tr>';
+                const emptyMessage = STATE.driverLoadError
+                    ? escHtml(STATE.driverLoadError)
+                    : 'No driver records available.';
+                tbody.innerHTML = '<tr><td colspan="8" class="py-6 text-center text-slate-500">' + emptyMessage + '</td></tr>';
                 return;
             }
             driversList.forEach(driver => {
@@ -5092,33 +5167,42 @@
                 const tr = document.createElement('tr');
                 tr.className = 'hover:bg-surface/50 transition-colors';
 
-                let kycBadge = '<span class="px-2 py-0.5 rounded-md bg-emerald-dim text-emerald-glow font-mono text-[10px] font-bold">VERIFIED</span>';
-                if (driver.approval_status === 'PENDING' || driver.status === 'PENDING') {
+                const kycOnlyView = driver.data_scope === 'KYC_ONLY';
+                let kycBadge = kycOnlyView
+                    ? '<span class="px-2 py-0.5 rounded-md bg-cyan-dim text-cyan-glow font-mono text-[10px] font-bold">APPROVAL ' + escHtml(driver.approval_status || 'UNKNOWN') + ' · SAFETY REVIEW SEPARATE</span>'
+                    : '<span class="px-2 py-0.5 rounded-md bg-emerald-dim text-emerald-glow font-mono text-[10px] font-bold">VERIFIED</span>';
+                if (!kycOnlyView && (driver.approval_status === 'PENDING' || driver.status === 'PENDING')) {
                     kycBadge = '<span class="px-2 py-0.5 rounded-md bg-amber-dim text-amber-glow font-mono text-[10px] font-bold animate-pulse">PENDING REVIEW</span>';
-                } else if (driver.approval_status === 'REJECTED' || driver.status === 'REJECTED') {
+                } else if (!kycOnlyView && (driver.approval_status === 'REJECTED' || driver.status === 'REJECTED')) {
                     kycBadge = '<span class="px-2 py-0.5 rounded-md bg-crimson-dim text-crimson-glow font-mono text-[10px] font-bold">REJECTED</span>';
                 }
 
-                let dutyBadge = '<span class="text-emerald-glow font-mono">🟢 AVAILABLE</span>';
-                if (driver.status === 'IN_TRIP') dutyBadge = '<span class="text-cyan-glow font-mono">🔵 IN-TRIP</span>';
-                if (driver.status === 'OFFLINE') dutyBadge = '<span class="text-slate-400 font-mono">⚪ OFFLINE</span>';
-                if (driver.status === 'PENDING') dutyBadge = '<span class="text-amber-glow font-mono">🟡 PENDING REVIEW</span>';
-                if (driver.status === 'REJECTED') dutyBadge = '<span class="text-crimson-glow font-mono">🔴 REJECTED</span>';
-                if (driver.status === 'SUSPENDED') dutyBadge = '<span class="text-crimson-glow font-mono">⛔ SUSPENDED</span>';
+                let dutyBadge = kycOnlyView
+                    ? '<span class="text-slate-400 font-mono">— NOT INCLUDED IN KYC VIEW</span>'
+                    : '<span class="text-emerald-glow font-mono">🟢 AVAILABLE</span>';
+                if (!kycOnlyView && driver.status === 'IN_TRIP') dutyBadge = '<span class="text-cyan-glow font-mono">🔵 IN-TRIP</span>';
+                if (!kycOnlyView && driver.status === 'OFFLINE') dutyBadge = '<span class="text-slate-400 font-mono">⚪ OFFLINE</span>';
+                if (!kycOnlyView && driver.status === 'PENDING') dutyBadge = '<span class="text-amber-glow font-mono">🟡 PENDING REVIEW</span>';
+                if (!kycOnlyView && driver.status === 'REJECTED') dutyBadge = '<span class="text-crimson-glow font-mono">🔴 REJECTED</span>';
+                if (!kycOnlyView && driver.status === 'SUSPENDED') dutyBadge = '<span class="text-crimson-glow font-mono">⛔ SUSPENDED</span>';
 
                 const safeName = escHtml(driver.name || '');
                 const safePhone = escHtml(driver.phone || '');
                 const safeDl = escHtml(driver.dl || '');
-                const safePlate = escHtml(driver.plate || 'Not assigned');
-                const safeModel = escHtml(driver.model || 'Not recorded');
-                const safeCategory = escHtml(driver.category || 'Not assigned');
+                const safePlate = kycOnlyView ? 'Not included in KYC view' : escHtml(driver.plate || 'Not assigned');
+                const safeModel = kycOnlyView ? 'Not included in KYC view' : escHtml(driver.model || 'Not recorded');
+                const safeCategory = kycOnlyView ? 'Not included in KYC view' : escHtml(driver.category || 'Not assigned');
                 const vehicleRegistrationPending = driver.vehicle_assignment_status === 'PENDING_ACTIVATION';
-                const vehicleStateBadge = vehicleRegistrationPending
-                    ? '<div class="text-[9px] font-bold text-amber-glow mt-1">PENDING ACTIVATION · NOT OPERATIONAL</div>'
-                    : (driver.vehicle_assignment_status === 'ACTIVE'
-                        ? '<div class="text-[9px] font-bold text-emerald-glow mt-1">ACTIVE ASSIGNMENT</div>'
-                        : '');
+                const vehicleStateBadge = kycOnlyView
+                    ? '<div class="text-[9px] text-slate-500 mt-1">Fleet details are outside this role scope</div>'
+                    : (vehicleRegistrationPending
+                        ? '<div class="text-[9px] font-bold text-amber-glow mt-1">PENDING ACTIVATION · NOT OPERATIONAL</div>'
+                        : (driver.vehicle_assignment_status === 'ACTIVE'
+                            ? '<div class="text-[9px] font-bold text-emerald-glow mt-1">ACTIVE ASSIGNMENT</div>'
+                            : ''));
                 const safeDriverId = escHtml(driver.id || '');
+                const locateAction = kycOnlyView ? '' :
+                    '<button type="button" data-locate-driver="' + safeDriverId + '" class="px-2.5 py-1 rounded-lg bg-surface hover:bg-card border border-border text-slate-300 hover:text-cyan-glow text-[11px] transition-all">Locate on Map</button>';
                 tr.innerHTML = `
                     <td class="py-3.5 px-4 font-semibold text-white flex items-center gap-2.5">
                         <div class="w-7 h-7 rounded-lg bg-surface flex items-center justify-center text-xs">👨‍✈️</div>
@@ -5144,9 +5228,7 @@
                             <button type="button" data-review-kyc="${safeDriverId}" class="px-3 py-1 rounded-lg bg-cyan-glow text-black font-extrabold text-[11px] hover:opacity-90 transition-all shadow-sm">
                                 View KYC &amp; Documents
                             </button>
-                            <button type="button" data-locate-driver="${safeDriverId}" class="px-2.5 py-1 rounded-lg bg-surface hover:bg-card border border-border text-slate-300 hover:text-cyan-glow text-[11px] transition-all">
-                                Locate on Map
-                            </button>
+                            ${locateAction}
                         </div>
                     </td>
                 `;
@@ -6394,6 +6476,7 @@
             document.getElementById('modal-kyc-phone').innerText = phone;
             document.getElementById('modal-kyc-vehicle').innerText = vehicle || 'Not assigned';
             document.getElementById('modal-rejection-reason').value = '';
+            document.getElementById('modal-kyc-admin-approval-actions')?.classList.toggle('hidden', STATE.adminDataScope === 'kyc');
             document.getElementById('modal-kyc-review').classList.remove('hidden');
             lucide.createIcons();
             loadDriverKycDetails(id);
@@ -6441,7 +6524,9 @@
                 const [docsResponse, inspectionsResponse, fleetVehiclesResponse, safetyResponse] = await Promise.all([
                     fetch('/api/v1/admin/drivers/' + encodeURIComponent(driverId) + '/documents', { headers }),
                     fetch('/api/v1/drivers/vehicle-inspections/admin/driver/' + encodeURIComponent(driverId), { headers }),
-                    fetch('/api/v1/admin/fleet/vehicles?page_size=100', { headers }),
+                    STATE.adminDataScope === 'kyc'
+                        ? Promise.resolve(null)
+                        : fetch('/api/v1/admin/fleet/vehicles?page_size=100', { headers }),
                     fetch('/api/v1/admin/drivers/' + encodeURIComponent(driverId) + '/safety-verifications', { headers })
                 ]);
                 const docsPayload = docsResponse.ok ? await docsResponse.json() : [];
@@ -6516,7 +6601,7 @@
                         'Verification: ' + (inspection.verification_status || 'PENDING') +
                         ' · Photos: ' + (inspection.photos_complete ? 'complete' : 'incomplete') +
                         ' · Checklist: ' + (inspection.has_checklist ? 'submitted' : 'missing'));
-                    if (['SUBMITTED', 'PENDING_VERIFICATION'].includes(String(inspection.inspection_status || '').toUpperCase())) {
+                    if (STATE.adminDataScope !== 'kyc' && ['SUBMITTED', 'PENDING_VERIFICATION'].includes(String(inspection.inspection_status || '').toUpperCase())) {
                         const actions = document.createElement('div');
                         actions.className = 'flex gap-2 mt-2';
                         const approve = document.createElement('button');
@@ -6535,74 +6620,78 @@
 
                 if (fleetVehiclesContainer) {
                     fleetVehiclesContainer.replaceChildren();
-                    const fleetPayload = await fleetVehiclesResponse.json().catch(() => ({}));
-                    if (!fleetVehiclesResponse.ok) {
-                        const errMsg = fleetPayload.detail || 'Fleet vehicles could not be loaded.';
-                        const errBox = document.createElement('div');
-                        errBox.className = 'text-xs text-crimson-glow p-3 rounded-xl bg-crimson-dim border border-crimson-glow/30';
-                        errBox.textContent = errMsg;
-                        fleetVehiclesContainer.appendChild(errBox);
-                        showToast(errMsg, 'error');
+                    if (STATE.adminDataScope === 'kyc') {
+                        fleetVehiclesContainer.textContent = 'Fleet activation and assignment are outside KYC Reviewer permissions.';
                     } else {
-                        const allVehicles = Array.isArray(fleetPayload.items)
-                            ? fleetPayload.items
-                            : (Array.isArray(fleetPayload) ? fleetPayload : []);
-                        const matchingVehicles = allVehicles
-                            .filter(v => {
-                                const assignedDriverId = v.assigned_driver_id || (v.active_driver && v.active_driver.driver_id) || null;
-                                return assignedDriverId === driverId || (!assignedDriverId && !v.is_active);
-                            })
-                            .sort((a, b) => {
-                                const aAssigned = (a.assigned_driver_id || (a.active_driver && a.active_driver.driver_id)) === driverId ? 0 : 1;
-                                const bAssigned = (b.assigned_driver_id || (b.active_driver && b.active_driver.driver_id)) === driverId ? 0 : 1;
-                                return aAssigned - bAssigned;
-                            });
-
-                        if (matchingVehicles.length === 0) {
-                            const empty = document.createElement('div');
-                            empty.className = 'text-xs text-slate-400 p-3 rounded-xl bg-surface border border-border';
-                            empty.textContent = 'No assigned or pending fleet vehicles found for this pilot.';
-                            fleetVehiclesContainer.appendChild(empty);
+                        const fleetPayload = await fleetVehiclesResponse.json().catch(() => ({}));
+                        if (!fleetVehiclesResponse.ok) {
+                            const errMsg = fleetPayload.detail || 'Fleet vehicles could not be loaded.';
+                            const errBox = document.createElement('div');
+                            errBox.className = 'text-xs text-crimson-glow p-3 rounded-xl bg-crimson-dim border border-crimson-glow/30';
+                            errBox.textContent = errMsg;
+                            fleetVehiclesContainer.appendChild(errBox);
+                            showToast(errMsg, 'error');
                         } else {
-                            matchingVehicles.forEach(vehicle => {
-                                const assignedDriverId = vehicle.assigned_driver_id || (vehicle.active_driver && vehicle.active_driver.driver_id) || null;
-                                const isAssignedToThisDriver = assignedDriverId === driverId;
-                                const isActive = Boolean(vehicle.is_active);
-                                const title = ([vehicle.make, vehicle.model].filter(Boolean).join(' ') || 'Vehicle') +
-                                    ' · ' + (vehicle.license_plate || 'Plate unavailable');
-                                const detail = 'Year: ' + (vehicle.year || 'N/A') +
-                                    ' · RC: ' + (vehicle.rc_number || 'N/A') +
-                                    ' · ' + (isAssignedToThisDriver ? 'Assigned to this pilot' : 'Unassigned / Pending Verification') +
-                                    (vehicle.doc_status ? ' · Docs: ' + vehicle.doc_status : '');
-                                const row = renderKycRecordRow(
-                                    fleetVehiclesContainer,
-                                    title,
-                                    isActive ? 'ACTIVE' : 'PENDING_VERIFICATION',
-                                    detail
-                                );
-                                const actions = document.createElement('div');
-                                actions.className = 'flex gap-2 mt-2';
-                                if (!isActive || !isAssignedToThisDriver) {
-                                    const activateBtn = document.createElement('button');
-                                    activateBtn.type = 'button';
-                                    activateBtn.className = 'px-2 py-1 rounded bg-emerald-glow text-black text-[10px] font-bold hover:opacity-90 disabled:opacity-50';
-                                    activateBtn.textContent = 'Activate & Assign';
-                                    activateBtn.addEventListener('click', () => activateAndAssignFleetVehicle(vehicle.id, driverId, activateBtn));
-                                    actions.appendChild(activateBtn);
-                                }
-                                if (isActive) {
-                                    const deactivateBtn = document.createElement('button');
-                                    deactivateBtn.type = 'button';
-                                    deactivateBtn.className = 'px-2 py-1 rounded bg-crimson-dim text-crimson-glow text-[10px] font-bold hover:opacity-90 disabled:opacity-50';
-                                    deactivateBtn.textContent = 'Deactivate';
-                                    deactivateBtn.addEventListener('click', () => deactivateFleetVehicle(vehicle.id, driverId, deactivateBtn));
-                                    actions.appendChild(deactivateBtn);
-                                }
-                                if (actions.childElementCount > 0) {
-                                    row.querySelector('div').appendChild(actions);
-                                }
-                            });
-                        }
+                            const allVehicles = Array.isArray(fleetPayload.items)
+                                ? fleetPayload.items
+                                : (Array.isArray(fleetPayload) ? fleetPayload : []);
+                            const matchingVehicles = allVehicles
+                                .filter(v => {
+                                    const assignedDriverId = v.assigned_driver_id || (v.active_driver && v.active_driver.driver_id) || null;
+                                    return assignedDriverId === driverId || (!assignedDriverId && !v.is_active);
+                                })
+                                .sort((a, b) => {
+                                    const aAssigned = (a.assigned_driver_id || (a.active_driver && a.active_driver.driver_id)) === driverId ? 0 : 1;
+                                    const bAssigned = (b.assigned_driver_id || (b.active_driver && b.active_driver.driver_id)) === driverId ? 0 : 1;
+                                    return aAssigned - bAssigned;
+                                });
+
+                            if (matchingVehicles.length === 0) {
+                                const empty = document.createElement('div');
+                                empty.className = 'text-xs text-slate-400 p-3 rounded-xl bg-surface border border-border';
+                                empty.textContent = 'No assigned or pending fleet vehicles found for this pilot.';
+                                fleetVehiclesContainer.appendChild(empty);
+                            } else {
+                                matchingVehicles.forEach(vehicle => {
+                                    const assignedDriverId = vehicle.assigned_driver_id || (vehicle.active_driver && vehicle.active_driver.driver_id) || null;
+                                    const isAssignedToThisDriver = assignedDriverId === driverId;
+                                    const isActive = Boolean(vehicle.is_active);
+                                    const title = ([vehicle.make, vehicle.model].filter(Boolean).join(' ') || 'Vehicle') +
+                                        ' · ' + (vehicle.license_plate || 'Plate unavailable');
+                                    const detail = 'Year: ' + (vehicle.year || 'N/A') +
+                                        ' · RC: ' + (vehicle.rc_number || 'N/A') +
+                                        ' · ' + (isAssignedToThisDriver ? 'Assigned to this pilot' : 'Unassigned / Pending Verification') +
+                                        (vehicle.doc_status ? ' · Docs: ' + vehicle.doc_status : '');
+                                    const row = renderKycRecordRow(
+                                        fleetVehiclesContainer,
+                                        title,
+                                        isActive ? 'ACTIVE' : 'PENDING_VERIFICATION',
+                                        detail
+                                    );
+                                    const actions = document.createElement('div');
+                                    actions.className = 'flex gap-2 mt-2';
+                                    if (!isActive || !isAssignedToThisDriver) {
+                                        const activateBtn = document.createElement('button');
+                                        activateBtn.type = 'button';
+                                        activateBtn.className = 'px-2 py-1 rounded bg-emerald-glow text-black text-[10px] font-bold hover:opacity-90 disabled:opacity-50';
+                                        activateBtn.textContent = 'Activate & Assign';
+                                        activateBtn.addEventListener('click', () => activateAndAssignFleetVehicle(vehicle.id, driverId, activateBtn));
+                                        actions.appendChild(activateBtn);
+                                    }
+                                    if (isActive) {
+                                        const deactivateBtn = document.createElement('button');
+                                        deactivateBtn.type = 'button';
+                                        deactivateBtn.className = 'px-2 py-1 rounded bg-crimson-dim text-crimson-glow text-[10px] font-bold hover:opacity-90 disabled:opacity-50';
+                                        deactivateBtn.textContent = 'Deactivate';
+                                        deactivateBtn.addEventListener('click', () => deactivateFleetVehicle(vehicle.id, driverId, deactivateBtn));
+                                        actions.appendChild(deactivateBtn);
+                                    }
+                                    if (actions.childElementCount > 0) {
+                                        row.querySelector('div').appendChild(actions);
+                                    }
+                                });
+                            }
+                    }
                     }
                 }
             } catch (error) {
@@ -6640,7 +6729,7 @@
                     reject.addEventListener('click', () => reviewDriverSafetyEvidence(item.id, 'REJECT', driverId));
                     actions.append(approve, reject);
                     row.querySelector('div').appendChild(actions);
-                } else if (item && item.record_status === 'VERIFIED' && item.status === 'VERIFIED') {
+                } else if (STATE.adminDataScope !== 'kyc' && item && item.record_status === 'VERIFIED' && item.status === 'VERIFIED') {
                     const revoke = document.createElement('button');
                     revoke.type = 'button';
                     revoke.className = 'mt-2 px-2 py-1 rounded bg-crimson-dim text-crimson-glow text-[10px] font-bold';
@@ -7341,8 +7430,13 @@
             if (icon) icon.classList.add('animate-spin');
             try {
                 const refreshed = await loadInitialData();
-                if (refreshed) showToast('Admin operational data refreshed from the backend.');
-                else showToast('Admin live data could not be refreshed. Check the connection and session.', 'error');
+                if (refreshed) {
+                    showToast(STATE.adminDataScope === 'kyc'
+                        ? 'Driver KYC queue refreshed. Live rides, GPS/duty and fleet data remain restricted.'
+                        : 'Admin operational data refreshed from the backend.');
+                } else {
+                    showToast('Admin live data could not be refreshed. Check the connection and session.', 'error');
+                }
             } finally {
                 if (icon) icon.classList.remove('animate-spin');
             }
