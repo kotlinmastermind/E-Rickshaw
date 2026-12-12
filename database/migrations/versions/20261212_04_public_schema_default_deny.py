@@ -50,9 +50,6 @@ def upgrade() -> None:
             f"REVOKE ALL PRIVILEGES ON ALL TABLES IN SCHEMA public FROM {roles_sql}"
         )
         op.execute(
-            f"REVOKE ALL PRIVILEGES ON ALL SEQUENCES IN SCHEMA public FROM {roles_sql}"
-        )
-        op.execute(
             f"REVOKE ALL PRIVILEGES ON ALL FUNCTIONS IN SCHEMA public FROM {roles_sql}"
         )
 
@@ -60,10 +57,6 @@ def upgrade() -> None:
         op.execute(
             f"ALTER DEFAULT PRIVILEGES FOR ROLE {migration_role} IN SCHEMA public "
             f"REVOKE ALL PRIVILEGES ON TABLES FROM {roles_sql}"
-        )
-        op.execute(
-            f"ALTER DEFAULT PRIVILEGES FOR ROLE {migration_role} IN SCHEMA public "
-            f"REVOKE ALL PRIVILEGES ON SEQUENCES FROM {roles_sql}"
         )
         op.execute(
             f"ALTER DEFAULT PRIVILEGES FOR ROLE {migration_role} IN SCHEMA public "
@@ -142,10 +135,6 @@ def downgrade() -> None:
         op.execute(
             f"ALTER DEFAULT PRIVILEGES FOR ROLE {migration_role} IN SCHEMA public "
             f"GRANT {table_privileges} ON TABLES TO {roles_sql}"
-        )
-        op.execute(
-            f"ALTER DEFAULT PRIVILEGES FOR ROLE {migration_role} IN SCHEMA public "
-            f"GRANT ALL PRIVILEGES ON SEQUENCES TO {roles_sql}"
         )
         op.execute(
             f"ALTER DEFAULT PRIVILEGES FOR ROLE {migration_role} IN SCHEMA public "
