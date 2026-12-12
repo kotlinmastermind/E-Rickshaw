@@ -107,15 +107,21 @@ def _public_schema(schema_node: ast.AST | None, *, path: str, object_name: str) 
     )
 
 
-def _has_explicit_rls(source: str, table_name: str) -> bool:
+def _has_explicit_rls(tree: ast.Module, table_name: str) -> bool:
     identifier = rf'(?:"{re.escape(table_name)}"|{re.escape(table_name)})'
     pattern = (
         rf"\bALTER\s+TABLE\s+(?:ONLY\s+)?"
         rf"(?:public\s*\.\s*)?{identifier}\s+"
         rf"ENABLE\s+ROW\s+LEVEL\s+SECURITY\b"
     )
-    return re.search(pattern, source, flags=re.IGNORECASE) is not None
-
+    # Only executable Alembic SQL counts; comments and docstrings must not
+    # satisfy the policy check.
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call) and _is_op_call(node, "execute") and node.args:
+            for sql in _static_strings(node.args[0]):
+                if re.search(pattern, sql, flags=re.IGNORECASE):
+                    return True
+    return False
 
 def validate_migration_sources(sources: dict[str, str]) -> list[str]:
     """Return policy violations in migrations descended from the default-deny revision."""
@@ -169,7 +175,7 @@ def validate_migration_sources(sources: dict[str, str]) -> list[str]:
                 except ValueError as exc:
                     errors.append(str(exc))
                     continue
-                if is_public and not _has_explicit_rls(migration.source, table_name):
+                if is_public and not _has_explicit_rls(migration.tree, table_name):
                     errors.append(
                         f"{migration.path}: public table {table_name!r} is created without "
                         "ALTER TABLE ... ENABLE ROW LEVEL SECURITY in the same migration"
@@ -191,7 +197,7 @@ def validate_migration_sources(sources: dict[str, str]) -> list[str]:
                     if schema not in {"", "public"}:
                         continue
                     table_name = match.group("table").strip('"')
-                    if not _has_explicit_rls(migration.source, table_name):
+                    if not _has_explicit_rls(migration.tree, table_name):
                         errors.append(
                             f"{migration.path}: raw SQL creates public table {table_name!r} "
                             "without ALTER TABLE ... ENABLE ROW LEVEL SECURITY in the same migration"
