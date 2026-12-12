@@ -1650,6 +1650,8 @@ async def test_compare_all_classes_reuses_single_route_lookup_across_categories(
     """Comparing multiple vehicle categories must call maps_provider.get_route once."""
     from types import SimpleNamespace
     from datetime import datetime, timezone
+    import json
+    from backend.domain.models import GeofenceZone
     from backend.application.services.route_area_index import invalidate_route_area_index_cache
 
     invalidate_route_area_index_cache()
