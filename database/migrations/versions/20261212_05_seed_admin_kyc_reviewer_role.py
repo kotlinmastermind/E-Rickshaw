@@ -49,17 +49,20 @@ def upgrade() -> None:
             SET description = EXCLUDED.description, category = EXCLUDED.category
         """), {"id": str(uuid.uuid4()), "key": key, "description": description, "category": category})
 
-    existing = bind.execute(sa.text("SELECT id FROM admin_roles WHERE name = 'KYC Reviewer'")).scalar()
-    if existing and str(existing) != _ROLE_ID:
+    existing = bind.execute(sa.text("SELECT id, is_superuser FROM admin_roles WHERE name = 'KYC Reviewer'")).first()
+    if existing and str(existing.id) != _ROLE_ID:
         raise RuntimeError("A KYC Reviewer role already exists with an unexpected ID; refusing to modify its permissions.")
+    if existing and bool(existing.is_superuser):
+        raise RuntimeError("KYC Reviewer role is marked superuser; refusing to grant or retain unrestricted access.")
     bind.execute(sa.text("""
         INSERT INTO admin_roles (id, name, description, is_superuser, created_by, created_at)
         VALUES (:id, 'KYC Reviewer', 'Least-privilege reviewer for driver source documents, identity and police-clearance evidence. No financial, user, dispatch, driver-approval or role-management access.', false, NULL, CURRENT_TIMESTAMP)
         ON CONFLICT (name) DO NOTHING
     """), {"id": _ROLE_ID})
-    role_id = bind.execute(sa.text("SELECT id FROM admin_roles WHERE name = 'KYC Reviewer'")).scalar_one()
-    if str(role_id) != _ROLE_ID:
-        raise RuntimeError("KYC Reviewer role ID mismatch; refusing to seed permissions.")
+    role_row = bind.execute(sa.text("SELECT id, is_superuser FROM admin_roles WHERE name = 'KYC Reviewer'")).one()
+    role_id = role_row.id
+    if str(role_id) != _ROLE_ID or bool(role_row.is_superuser):
+        raise RuntimeError("KYC Reviewer role identity or privilege flag is unsafe; refusing to seed permissions.")
     # Make the role deterministic and fail closed: it receives exactly these keys.
     bind.execute(sa.text("DELETE FROM admin_role_permissions WHERE role_id = :role_id"), {"role_id": role_id})
     permission_ids = bind.execute(
