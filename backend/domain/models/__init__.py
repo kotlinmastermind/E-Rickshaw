@@ -48,6 +48,7 @@ from backend.domain.models.models import (
     AdminPermission,
     AdminRolePermission,
     AdminUserRole,
+    AdminInvitation,
     SupportEscalationPolicy,
     BroadcastDelivery,
     PooledTrip,
