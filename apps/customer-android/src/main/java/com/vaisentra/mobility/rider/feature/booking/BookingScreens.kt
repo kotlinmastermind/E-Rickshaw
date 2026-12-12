@@ -158,7 +158,7 @@ internal object BookingLocationBridge {
         )
     }
 
-    private fun decodePolyline(encoded: String): List<Point> {
+    internal fun decodePolyline(encoded: String): List<Point> {
         val poly = ArrayList<Point>()
         var index = 0
         val len = encoded.length
@@ -2241,25 +2241,56 @@ fun VehicleFareMatrixScreen(onNavigate: (String) -> Unit) {
         isLoading = true
         errorMessage = null
         isNetworkError = false
-        val (resolvedRoute, fareResult) = coroutineScope {
-            val routeRequest = async(Dispatchers.IO) {
+        val hasIntermediateStops = bookingDraft.stops.isNotEmpty()
+        val (resolvedRoute, fareResult) = if (hasIntermediateStops) {
+            coroutineScope {
+                val routeRequest = async(Dispatchers.IO) {
+                    BookingLocationBridge.fetchRoadRoutePreview(
+                        originLat = bookingDraft.pickupLat,
+                        originLng = bookingDraft.pickupLng,
+                        destLat = bookingDraft.destinationLat,
+                        destLng = bookingDraft.destinationLng,
+                        stops = bookingDraft.stops
+                    )
+                }
+                val fareRequest = async(Dispatchers.IO) {
+                    RiderRepository.compareFares(
+                        bookingDraft.pickupLat,
+                        bookingDraft.pickupLng,
+                        bookingDraft.destinationLat,
+                        bookingDraft.destinationLng
+                    )
+                }
+                routeRequest.await() to fareRequest.await()
+            }
+        } else {
+            // Single backend fare comparison already calculates road geometry; only call
+            // /location/route-preview if polyline geometry is missing, halving routing traffic.
+            val fares = RiderRepository.compareFares(
+                bookingDraft.pickupLat,
+                bookingDraft.pickupLng,
+                bookingDraft.destinationLat,
+                bookingDraft.destinationLng
+            )
+            val estimate = fares.getOrNull()?.firstOrNull { !it.estimate?.routePolyline.isNullOrBlank() }?.estimate
+            val decoded = estimate?.routePolyline?.let { BookingLocationBridge.decodePolyline(it) }.orEmpty()
+            val derivedPreview = if (decoded.size >= 2) {
+                RoadRoutePreviewData(
+                    points = decoded,
+                    distanceKm = estimate?.distanceKm?.takeIf { it > 0.0 },
+                    durationMinutes = estimate?.estimatedDurationMinutes?.takeIf { it > 0.0 }
+                )
+            } else if (fares.isSuccess) {
                 BookingLocationBridge.fetchRoadRoutePreview(
                     originLat = bookingDraft.pickupLat,
                     originLng = bookingDraft.pickupLng,
                     destLat = bookingDraft.destinationLat,
-                    destLng = bookingDraft.destinationLng,
-                    stops = bookingDraft.stops
+                    destLng = bookingDraft.destinationLng
                 )
+            } else {
+                null
             }
-            val fareRequest = async(Dispatchers.IO) {
-                RiderRepository.compareFares(
-                    bookingDraft.pickupLat,
-                    bookingDraft.pickupLng,
-                    bookingDraft.destinationLat,
-                    bookingDraft.destinationLng
-                )
-            }
-            routeRequest.await() to fareRequest.await()
+            derivedPreview to fares
         }
         routePreview = resolvedRoute
         isLoading = false

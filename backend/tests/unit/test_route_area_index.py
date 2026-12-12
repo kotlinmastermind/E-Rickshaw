@@ -101,3 +101,57 @@ def test_route_segmentation_assigns_shared_border_tie_to_one_area_without_double
     assert len(segments) == 1
     assert segments[0]["district_code"] == "PATNA"
     assert segments[0]["distance_km"] == pytest.approx(10.0)
+
+
+@pytest.mark.asyncio
+async def test_route_area_index_batches_load_offloads_build_and_caches_geometry(db_session):
+    import json
+    from datetime import datetime, timezone
+    from backend.application.services.route_area_index import (
+        get_cached_route_area_index,
+        get_route_area_index,
+        invalidate_route_area_index_cache,
+    )
+    from backend.domain.models import GeofenceZone
+
+    invalidate_route_area_index_cache()
+    now = datetime.now(timezone.utc)
+    z1 = GeofenceZone(
+        id="zone-vaishali-batch",
+        name="Vaishali Batch",
+        zone_type="SERVICE_AREA",
+        city_code="HAJIPUR_BATCH",
+        state_code="BR",
+        is_active=True,
+        workflow_status="ACTIVE",
+        updated_at=now,
+        coordinates_json=json.dumps({
+            "type": "Polygon",
+            "coordinates": [[[72.0, 20.2], [72.2, 20.2], [72.2, 20.4], [72.0, 20.4], [72.0, 20.2]]],
+        }),
+    )
+    z2 = GeofenceZone(
+        id="zone-patna-batch",
+        name="Patna Batch",
+        zone_type="SERVICE_AREA",
+        city_code="PATNA_BATCH",
+        state_code="BR",
+        is_active=True,
+        workflow_status="ACTIVE",
+        updated_at=now,
+        coordinates_json=json.dumps({
+            "type": "Polygon",
+            "coordinates": [[[72.0, 20.0], [72.2, 20.0], [72.2, 20.2], [72.0, 20.2], [72.0, 20.0]]],
+        }),
+    )
+    db_session.add_all([z1, z2])
+    await db_session.commit()
+
+    index = await get_route_area_index(db_session)
+    assert any(area.id == z1.id for area in index.active)
+    assert any(area.id == z2.id for area in index.active)
+    assert get_cached_route_area_index() is index
+    cached_poly = index.cached_geometry_for(z1.id, z1.updated_at)
+    assert cached_poly is not None
+    assert index.cached_geometry_for(z1.id, "stale-timestamp") is None
+    invalidate_route_area_index_cache()

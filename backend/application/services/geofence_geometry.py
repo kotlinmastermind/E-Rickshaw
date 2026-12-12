@@ -4,6 +4,9 @@ import json
 import math
 from typing import Any
 
+import numpy as np
+import shapely
+from shapely.errors import GEOSException
 from shapely.geometry import Point, Polygon, shape, mapping
 from shapely.geometry.base import BaseGeometry
 
@@ -58,7 +61,12 @@ def _validate_geojson_rings(geometry_type: str, coordinates: Any, max_vertices: 
     return total_vertices
 
 
-def validate_boundary_input(raw: Any, max_vertices: int = MAX_BOUNDARY_VERTICES) -> tuple[Any, BaseGeometry]:
+def validate_boundary_input(
+    raw: Any,
+    max_vertices: int = MAX_BOUNDARY_VERTICES,
+    *,
+    include_normalized: bool = True,
+) -> tuple[Any, BaseGeometry]:
     """Validate legacy [{lat,lng}, ...] rings or GeoJSON Polygon/MultiPolygon.
 
     Legacy lists remain byte-compatible with existing API clients. GeoJSON
@@ -105,16 +113,59 @@ def validate_boundary_input(raw: Any, max_vertices: int = MAX_BOUNDARY_VERTICES)
         raise ValueError("Boundary GeoJSON geometry could not be parsed.") from exc
     if geometry.is_empty or geometry.area <= MIN_PLANAR_AREA or not geometry.is_valid:
         raise ValueError("Boundary geometry must be valid, non-empty, and non-self-intersecting.")
+    if not include_normalized:
+        return None, geometry
     normalized = mapping(geometry)
     return {"type": geometry_type, "coordinates": normalized["coordinates"]}, geometry
 
 
+def _parse_stored_geojson_fast(coordinates_json: str) -> BaseGeometry | None:
+    """Parse stored GeoJSON Polygon/MultiPolygon via Shapely's C parser and prepare it.
+
+    Returns None when input should fall back to strict JSON validation (e.g.
+    legacy ring arrays or detailed ValueError diagnostics).
+    """
+    stripped = coordinates_json.lstrip()
+    if not stripped.startswith("{"):
+        return None
+    try:
+        geometry = shapely.from_geojson(stripped)
+    except (GEOSException, TypeError, ValueError):
+        return None
+    if geometry is None or geometry.geom_type not in {"Polygon", "MultiPolygon"}:
+        return None
+    if shapely.count_coordinates(geometry) > MAX_STORED_BOUNDARY_VERTICES:
+        raise ValueError(
+            f"Boundary exceeds the {MAX_STORED_BOUNDARY_VERTICES:,}-vertex limit across exterior and interior rings."
+        )
+    coords = shapely.get_coordinates(geometry)
+    if coords.size == 0 or not np.isfinite(coords).all():
+        raise ValueError("Boundary coordinates must be finite.")
+    minx, miny, maxx, maxy = geometry.bounds
+    if not (-180.0 <= minx <= maxx <= 180.0 and -90.0 <= miny <= maxy <= 90.0):
+        raise ValueError("Boundary coordinate outside valid longitude/latitude range.")
+    if geometry.is_empty or geometry.area <= MIN_PLANAR_AREA or not geometry.is_valid:
+        raise ValueError("Boundary geometry must be valid, non-empty, and non-self-intersecting.")
+    shapely.prepare(geometry)
+    return geometry
+
+
 def parse_stored_geometry(coordinates_json: str) -> BaseGeometry:
+    if not isinstance(coordinates_json, str):
+        raise ValueError("Stored boundary JSON is invalid.")
+    fast_geometry = _parse_stored_geojson_fast(coordinates_json)
+    if fast_geometry is not None:
+        return fast_geometry
     try:
         raw = json.loads(coordinates_json)
     except (TypeError, json.JSONDecodeError) as exc:
         raise ValueError("Stored boundary JSON is invalid.") from exc
-    _, geometry = validate_boundary_input(raw, max_vertices=MAX_STORED_BOUNDARY_VERTICES)
+    _, geometry = validate_boundary_input(
+        raw,
+        max_vertices=MAX_STORED_BOUNDARY_VERTICES,
+        include_normalized=False,
+    )
+    shapely.prepare(geometry)
     return geometry
 
 
