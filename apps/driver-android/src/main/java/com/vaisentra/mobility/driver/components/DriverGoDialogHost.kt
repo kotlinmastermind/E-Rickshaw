@@ -177,13 +177,13 @@ private fun IncomingOfferModal() {
             text = "Accept Ride Offer (${timer}s)",
             onClick = {
                 val cb = DriverDialogController.onConfirmAction
-                DriverRepository.acceptOffer(currentOffer.rideId) { ok ->
+                DriverRepository.acceptOffer(currentOffer.rideId) { ok, error ->
                     DriverDialogController.dismiss()
                     if (ok) {
                         DriverDialogController.showToast("Ride Accepted! Routing to pickup spot.")
                         cb?.invoke()
                     } else {
-                        DriverDialogController.showToast("Could not accept ride. Offer may have expired.")
+                        DriverDialogController.showToast(error ?: "This ride offer is no longer available.")
                     }
                 }
             },

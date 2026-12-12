@@ -58,33 +58,26 @@ private fun haversineKm(lat1: Double, lng1: Double, lat2: Double, lng2: Double):
 fun DispatchRadarScreen(onNavigate: (String) -> Unit) {
     val scope = rememberCoroutineScope()
     val activeRide by RiderRepository.activeRide.collectAsState()
-    var searchTimer by remember { mutableIntStateOf(30) }
-    var noPilotsAvailable by remember { mutableStateOf(false) }
     var isCancelling by remember { mutableStateOf(false) }
+    val rideStatus = activeRide?.status?.trim()?.uppercase().orEmpty()
+    val noPilotsAvailable = rideStatus in setOf("EXPIRED", "CANCELLED")
 
-    LaunchedEffect(activeRide?.status) {
-        val s = activeRide?.status?.trim()?.uppercase()
-        when (s) {
-            "ASSIGNED", "ARRIVED", "IN_PROGRESS" -> onNavigate("pilot_assigned")
-            "EXPIRED", "CANCELLED" -> {
-                DialogController.showToast("No drivers accepted nearby / Ride cancelled")
-                onNavigate("map_home")
-            }
+    LaunchedEffect(activeRide?.id) {
+        val rideId = activeRide?.id ?: return@LaunchedEffect
+        while (RiderRepository.activeRide.value?.id == rideId &&
+            RiderRepository.activeRide.value?.status?.trim()?.uppercase() !in
+                setOf("ASSIGNED", "ARRIVED", "IN_PROGRESS", "COMPLETED", "EXPIRED", "CANCELLED")
+        ) {
+            delay(4000L)
+            RiderRepository.fetchActiveRide()
         }
     }
 
-    LaunchedEffect(searchTimer, noPilotsAvailable) {
-        if (noPilotsAvailable) return@LaunchedEffect
-        val resolvedStatuses = listOf("ASSIGNED", "ARRIVED", "IN_PROGRESS", "EXPIRED", "CANCELLED")
-        while (searchTimer > 0 && activeRide?.status?.trim()?.uppercase() !in resolvedStatuses) {
-            delay(1000L)
-            searchTimer--
-            if (searchTimer % 3 == 0) {
-                RiderRepository.fetchActiveRide()
-            }
-        }
-        if (activeRide?.status?.trim()?.uppercase() !in resolvedStatuses && searchTimer <= 0) {
-            noPilotsAvailable = true
+    LaunchedEffect(rideStatus) {
+        when (rideStatus) {
+            "ASSIGNED", "ARRIVED", "IN_PROGRESS" -> onNavigate("pilot_assigned")
+            // Keep expiry visible instead of navigating away with a transient toast.
+            "EXPIRED", "CANCELLED" -> Unit
         }
     }
 
@@ -99,7 +92,7 @@ fun DispatchRadarScreen(onNavigate: (String) -> Unit) {
     ) {
         NeoHeader(
             title = if (noPilotsAvailable) "Dispatch Status" else "Dispatching Fleet",
-            subtitle = if (noPilotsAvailable) "Search timed out" else "Cascading H3 matching within 1.5 km",
+            subtitle = if (noPilotsAvailable) "Ride request finished" else "Finding and contacting nearby drivers",
             onBack = { onNavigate("map_home") }
         )
 
@@ -121,7 +114,7 @@ fun DispatchRadarScreen(onNavigate: (String) -> Unit) {
                 Text(text = "No Drivers Available", color = TextWhite, fontSize = 20.sp, fontWeight = FontWeight.Bold)
                 Spacer(modifier = Modifier.height(8.dp))
                 Text(
-                    text = "All nearby electric rickshaw pilots are currently busy or offline. Please retry in a moment.",
+                    text = if (rideStatus == "EXPIRED") "No driver accepted this request. Your ride request has expired. Book another ride to try again." else "This ride request was cancelled. You can return to the map to book another ride.",
                     color = TextMuted,
                     fontSize = 13.sp,
                     textAlign = TextAlign.Center,
@@ -133,37 +126,41 @@ fun DispatchRadarScreen(onNavigate: (String) -> Unit) {
 
             Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 NeoButton(
-                    text = "Retry Dispatch ↻",
+                    text = if (noPilotsAvailable) "Book Another Ride" else "Retry Dispatch ↻",
                     onClick = {
-                        noPilotsAvailable = false
-                        searchTimer = 30
-                        val rideId = activeRide?.id
-                        if (!rideId.isNullOrBlank()) {
-                            scope.launch(Dispatchers.IO) {
-                                RiderRepository.triggerDispatchSearch(rideId)
+                        if (noPilotsAvailable) {
+                            onNavigate("map_home")
+                        } else {
+                            val rideId = activeRide?.id
+                            if (!rideId.isNullOrBlank()) {
+                                scope.launch(Dispatchers.IO) {
+                                    RiderRepository.triggerDispatchSearch(rideId)
+                                }
                             }
                         }
                     },
                     backgroundColor = SapphirePrimary
                 )
-                NeoButton(
-                    text = if (isCancelling) "Cancelling..." else "Cancel Request",
-                    enabled = !isCancelling,
-                    onClick = {
-                        val rideId = activeRide?.id.orEmpty()
-                        if (rideId.isBlank()) {
-                            onNavigate("map_home")
-                            return@NeoButton
-                        }
-                        isCancelling = true
-                        scope.launch {
-                            withContext(Dispatchers.IO) { RiderRepository.cancelActiveRide(rideId) }
-                            isCancelling = false
-                            onNavigate("map_home")
-                        }
-                    },
-                    backgroundColor = SurfaceDark
-                )
+                if (!noPilotsAvailable) {
+                    NeoButton(
+                        text = if (isCancelling) "Cancelling..." else "Cancel Request",
+                        enabled = !isCancelling,
+                        onClick = {
+                            val rideId = activeRide?.id.orEmpty()
+                            if (rideId.isBlank()) {
+                                onNavigate("map_home")
+                                return@NeoButton
+                            }
+                            isCancelling = true
+                            scope.launch {
+                                withContext(Dispatchers.IO) { RiderRepository.cancelActiveRide(rideId) }
+                                isCancelling = false
+                                onNavigate("map_home")
+                            }
+                        },
+                        backgroundColor = SurfaceDark
+                    )
+                }
             }
         } else {
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
@@ -181,7 +178,7 @@ fun DispatchRadarScreen(onNavigate: (String) -> Unit) {
                 Text(text = "Contacting Nearby Pilots...", color = TextWhite, fontSize = 20.sp, fontWeight = FontWeight.Bold)
                 Spacer(modifier = Modifier.height(8.dp))
                 Text(
-                    text = "Scoring best rating, EV battery level, and shortest ETA. (${searchTimer}s)",
+                    text = "Waiting for an eligible nearby driver to accept your request. You will see the driver details here after acceptance.",
                     color = TextMuted,
                     fontSize = 13.sp,
                     textAlign = TextAlign.Center

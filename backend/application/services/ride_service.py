@@ -3,20 +3,20 @@ import json
 import logging
 import os
 import uuid
-from datetime import datetime, timezone, timedelta
+from datetime import datetime, timezone
 from typing import Dict, Any, Optional, List, Tuple, Set
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select, update, and_, or_
+from sqlalchemy import select, update, or_
 from sqlalchemy.orm import joinedload
 from fastapi import HTTPException, status
 from backend.domain.models import (
     Ride, RideStatusEvent, RideAssignment, FareEstimate, FarePriceLock, FareRule, VehicleCategory,
     CustomerProfile, DriverProfile, DriverAvailability, DriverLocation,
-    Payment, DriverRating, Vehicle, DriverWallet, DriverLedgerEntry
+    Payment, DriverRating, DriverWallet, DriverLedgerEntry
 )
 from backend.infrastructure.cache.redis_client import redis_client
 from backend.domain.state_machine.ride_state_machine import (
-    RideStateMachine, RideStatus, ActorRole, RideTransitionError, ACTIVE_RIDE_STATUSES
+    RideStateMachine, RideStatus, ActorRole, ACTIVE_RIDE_STATUSES
 )
 from backend.infrastructure.security.crypto import generate_secure_otp, verify_otp_constant_time
 from backend.integrations.notifications.provider import get_notification_provider
@@ -422,79 +422,6 @@ class RideService:
             if s.get("latitude") is not None and s.get("longitude") is not None
         ] or None
         await self.persist_ride_route(ride, intermediate_stops=intermediate_coords)
-
-        # Persist a generic dispatch wake-up notice scoped to H3-nearby/service-area drivers
-        # (fallback to online service-area drivers if H3 index is empty).
-        scoped_rows: List[Tuple[str, str]] = []
-        try:
-            from backend.domain.models import (
-                DriverAvailability, DriverProfile, DriverServiceAreaAssignment, Notification
-            )
-            from backend.application.services.h3_geospatial_service import h3_service
-            from backend.application.services.live_location_service import LiveLocationService
-
-            nearby_driver_ids: List[str] = []
-            pickup_cell = h3_service.get_h3_cell(ride.pickup_latitude, ride.pickup_longitude)
-            if pickup_cell:
-                target_cells = h3_service.get_h3_disk(pickup_cell, k=3)
-                nearby_driver_ids = list(await LiveLocationService(self.db).get_drivers_in_cells(target_cells))
-
-            def _scoped_query(filter_driver_ids: Optional[List[str]] = None):
-                stmt = (
-                    select(DriverProfile.id, DriverProfile.user_id)
-                    .join(DriverAvailability, DriverAvailability.driver_id == DriverProfile.id)
-                )
-                if ride.service_area_id:
-                    stmt = stmt.join(
-                        DriverServiceAreaAssignment,
-                        and_(
-                            DriverServiceAreaAssignment.driver_id == DriverProfile.id,
-                            DriverServiceAreaAssignment.service_area_id == ride.service_area_id,
-                            DriverServiceAreaAssignment.is_active.is_(True),
-                        ),
-                    )
-                stmt = stmt.where(DriverAvailability.is_online.is_(True))
-                if filter_driver_ids is not None:
-                    stmt = stmt.where(DriverProfile.id.in_(filter_driver_ids))
-                return stmt.distinct()
-
-            if nearby_driver_ids:
-                scoped_rows = list((await self.db.execute(_scoped_query(nearby_driver_ids))).all())
-            if not scoped_rows:
-                scoped_rows = list((await self.db.execute(_scoped_query(None))).all())
-
-            scoped_user_ids = sorted({uid for _, uid in scoped_rows if uid})
-            for driver_user_id in scoped_user_ids:
-                self.db.add(Notification(
-                    user_id=driver_user_id,
-                    title="New dispatch activity",
-                    body="Open the driver app to check for matching offers.",
-                    event_type="DISPATCH_REFRESH",
-                    data_json=json.dumps({"type": "DISPATCH_REFRESH"}),
-                    dedupe_key=f"dispatch-refresh:{ride.id}:{driver_user_id}",
-                    delivery_status="QUEUED",
-                ))
-            if scoped_user_ids:
-                await self.db.commit()
-        except Exception as notify_err:
-            logger.warning("Failed to queue dispatch wake-up notifications for ride %s: %s", ride_snapshot["ride_id"], notify_err)
-            await self.db.rollback()
-
-        # Realtime message is a wake-up hint only; API polling returns eligible offers.
-        try:
-            from backend.api.routes.ws import ws_manager
-            dispatch_ws = {
-                "event": "DISPATCH_REFRESH",
-                "type": "DISPATCH_REFRESH",
-                "ride_id": ride_snapshot["ride_id"],
-                "timestamp": ride_snapshot["requested_at"],
-            }
-            for did, uid in scoped_rows:
-                target_id = did or uid
-                if target_id:
-                    await ws_manager.publish_to_driver(target_id, dispatch_ws)
-        except Exception as ws_err:
-            logger.warning("Failed to publish DISPATCH_REFRESH for ride %s: %s", ride_snapshot["ride_id"], ws_err)
 
         # Trigger Smart Dispatch Engine immediately for on-demand ride booking
         if not is_scheduled:

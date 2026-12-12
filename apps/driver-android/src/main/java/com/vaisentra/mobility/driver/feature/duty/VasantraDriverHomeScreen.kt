@@ -388,9 +388,9 @@ fun VasantraDriverHomeScreen(
                         onAccept = {
                             val offerId = offer.rideId
                             if (offerId.isNotBlank()) {
-                                DriverRepository.acceptOffer(offerId) { ok ->
+                                DriverRepository.acceptOffer(offerId) { ok, error ->
                                     if (ok) onNavigate("accept_ride")
-                                    else DriverDialogController.showToast("Could not accept ride")
+                                    else DriverDialogController.showToast(error ?: "This ride offer is no longer available.")
                                 }
                             } else {
                                 onNavigate("accept_ride")

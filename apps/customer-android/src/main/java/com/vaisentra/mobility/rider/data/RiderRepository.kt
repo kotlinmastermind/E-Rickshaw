@@ -1389,6 +1389,18 @@ object RiderRepository {
         }
     }
 
+    private suspend fun fetchRideDetailsById(rideId: String): ActiveRideDto? {
+        if (rideId.isBlank()) return null
+        return try {
+            val response = NetworkClient.apiService.getRideDetails(rideId)
+            response.body()?.takeIf { response.isSuccessful && it.id == rideId }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            null
+        }
+    }
+
     private fun startActiveRideSyncLoop(rideId: String) {
         activeRideSyncJob?.cancel()
         activeRideSyncJob = scope.launch {
@@ -1429,17 +1441,44 @@ object RiderRepository {
                         _activeRide.value = resolveActiveRideFields(updated, prev).copy(status = updatedStatus)
                         RiderWebSocketClient.disconnect()
                     } else if (res.isSuccessful && updated == null) {
-                        if (prev != null && prev.id == rideId &&
-                            prev.status.trim().uppercase() !in listOf("CANCELLED", "EXPIRED")
-                        ) {
-                            val receipt = tryFetchReceipt(prev.id)
-                            if (receipt != null) {
-                                _rideReceipt.value = receipt
-                                _lastCompletedRide.value = buildCompletedRideSnapshot(prev, receipt)
+                        val rideDetails = fetchRideDetailsById(rideId)
+                        val detailStatus = rideDetails?.status?.trim()?.uppercase().orEmpty()
+                        when {
+                            rideDetails != null && detailStatus == "COMPLETED" -> {
+                                val receipt = tryFetchReceipt(rideId)
+                                if (receipt != null) {
+                                    _rideReceipt.value = receipt
+                                }
+                                _lastCompletedRide.value = buildCompletedRideSnapshot(rideDetails, receipt)
+                                _activeRide.value = null
+                                RiderWebSocketClient.disconnect()
+                            }
+                            rideDetails != null && detailStatus in listOf("CANCELLED", "EXPIRED") -> {
+                                _activeRide.value = resolveActiveRideFields(rideDetails, prev)
+                                    .copy(status = detailStatus)
+                                RiderWebSocketClient.disconnect()
+                            }
+                            rideDetails != null -> {
+                                _activeRide.value = resolveActiveRideFields(rideDetails, prev)
+                            }
+                            prev != null && prev.id == rideId &&
+                                prev.status.trim().uppercase() in listOf("CANCELLED", "EXPIRED") -> {
+                                // Preserve a terminal WebSocket result if the detail fetch is temporarily unavailable.
+                                _activeRide.value = prev
+                                RiderWebSocketClient.disconnect()
+                            }
+                            else -> {
+                                if (prev != null && prev.id == rideId) {
+                                    val receipt = tryFetchReceipt(prev.id)
+                                    if (receipt != null) {
+                                        _rideReceipt.value = receipt
+                                        _lastCompletedRide.value = buildCompletedRideSnapshot(prev, receipt)
+                                    }
+                                }
+                                _activeRide.value = null
+                                RiderWebSocketClient.disconnect()
                             }
                         }
-                        _activeRide.value = null
-                        RiderWebSocketClient.disconnect()
                     } else if (res.code() == 404) {
                         _activeRide.value = null
                         RiderWebSocketClient.disconnect()
@@ -1475,20 +1514,58 @@ object RiderRepository {
                     activeRideSyncJob?.cancel()
                     RiderWebSocketClient.disconnect()
                     Result.success(null)
-                } else {
-                    if (ride == null && prev != null && prev.id.isNotBlank() &&
-                        prev.status.trim().uppercase() !in listOf("CANCELLED", "EXPIRED")
-                    ) {
-                        val receipt = tryFetchReceipt(prev.id)
-                        if (receipt != null) {
-                            _rideReceipt.value = receipt
-                            _lastCompletedRide.value = buildCompletedRideSnapshot(prev, receipt)
-                        }
-                    }
-                    _activeRide.value = null
+                } else if (ride != null && normalizedStatus in listOf("CANCELLED", "EXPIRED")) {
+                    val resolved = resolveActiveRideFields(ride, prev).copy(status = normalizedStatus)
+                    _activeRide.value = resolved
                     activeRideSyncJob?.cancel()
                     RiderWebSocketClient.disconnect()
-                    Result.success(null)
+                    Result.success(resolved)
+                } else {
+                    val previousStatus = prev?.status?.trim()?.uppercase().orEmpty()
+                    val rideDetails = if (ride == null && prev != null && prev.id.isNotBlank()) {
+                        fetchRideDetailsById(prev.id)
+                    } else null
+                    val detailStatus = rideDetails?.status?.trim()?.uppercase().orEmpty()
+                    when {
+                        rideDetails != null && detailStatus == "COMPLETED" -> {
+                            val receipt = tryFetchReceipt(rideDetails.id)
+                            if (receipt != null) {
+                                _rideReceipt.value = receipt
+                            }
+                            _lastCompletedRide.value = buildCompletedRideSnapshot(rideDetails, receipt)
+                            _activeRide.value = null
+                            activeRideSyncJob?.cancel()
+                            RiderWebSocketClient.disconnect()
+                            Result.success(null)
+                        }
+                        rideDetails != null && detailStatus in listOf("CANCELLED", "EXPIRED") -> {
+                            val resolved = resolveActiveRideFields(rideDetails, prev).copy(status = detailStatus)
+                            _activeRide.value = resolved
+                            activeRideSyncJob?.cancel()
+                            RiderWebSocketClient.disconnect()
+                            Result.success(resolved)
+                        }
+                        rideDetails != null -> {
+                            val resolved = resolveActiveRideFields(rideDetails, prev)
+                            _activeRide.value = resolved
+                            RiderWebSocketClient.connectRideTracking(resolved.id)
+                            startActiveRideSyncLoop(resolved.id)
+                            Result.success(resolved)
+                        }
+                        previousStatus in listOf("CANCELLED", "EXPIRED") && prev != null -> {
+                            // Do not erase a terminal result already received over the ride socket.
+                            _activeRide.value = prev
+                            activeRideSyncJob?.cancel()
+                            RiderWebSocketClient.disconnect()
+                            Result.success(prev)
+                        }
+                        else -> {
+                            _activeRide.value = null
+                            activeRideSyncJob?.cancel()
+                            RiderWebSocketClient.disconnect()
+                            Result.success(null)
+                        }
+                    }
                 }
             } else if (res.code() == 404) {
                 _activeRide.value = null

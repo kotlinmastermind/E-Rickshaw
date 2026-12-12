@@ -148,12 +148,12 @@ fun IncomingOfferScreen(
                     CockpitButton(
                         text = "ACCEPT RIDE OFFER (₹${"%.2f".format(offer.estimatedDriverEarningsRupees)})",
                         onClick = {
-                            DriverRepository.acceptOffer(offer.rideId) { ok ->
+                            DriverRepository.acceptOffer(offer.rideId) { ok, error ->
                                 if (ok) {
                                     onShowToast("Offer Accepted! Route initialized.")
                                     onAcceptOffer()
                                 } else {
-                                    onShowToast("Could not accept offer. It may have expired.")
+                                    onShowToast(error ?: "This ride offer is no longer available.")
                                 }
                             }
                         },
