@@ -123,7 +123,7 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
-    bind, migration_role, client_roles = _postgres_context()
+    bind, migration_role, client_roles, default_owner_roles = _postgres_context()
     if bind is None:
         return
 
