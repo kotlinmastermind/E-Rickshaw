@@ -96,6 +96,21 @@ def upgrade():
     assert "ride_receipts" in errors[0]
 
 
+def test_raw_public_create_table_passes_with_explicit_rls():
+    sources = {
+        "baseline.py": BASELINE,
+        "new_table.py": '''
+revision = "20261212_05"
+down_revision = "20261212_04"
+def upgrade():
+    op.execute("CREATE TABLE public.ride_receipts (id integer)")
+    op.execute("ALTER TABLE public.ride_receipts ENABLE ROW LEVEL SECURITY")
+''',
+    }
+
+    assert validate_migration_sources(sources) == []
+
+
 def test_dynamic_raw_create_table_sql_fails_closed():
     sources = {
         "baseline.py": BASELINE,
