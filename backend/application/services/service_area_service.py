@@ -7,7 +7,7 @@ evaluated separately from per-area activation and cross-area / corridor policies
 from dataclasses import dataclass
 import json
 import math
-from typing import Optional, Any
+from typing import Any, List, Optional
 
 from fastapi import HTTPException, status
 from sqlalchemy import func, select
@@ -164,6 +164,9 @@ class ServiceAreaService:
         requested_city_code: Optional[str] = None,
         lock_for_booking: bool = False,
         actual_route_distance_km: Optional[float] = None,
+        *,
+        area_index: Any = None,
+        restricted_polygons: Optional[List[Any]] = None,
     ) -> RouteServiceability:
         """Evaluate Pan-India route serviceability across single, cross-area, inter-city,
         inter-state, and permitted drop-outside-coverage journeys."""
@@ -173,24 +176,26 @@ class ServiceAreaService:
         except (TypeError, ValueError):
             raise HTTPException(status_code=400, detail="Valid pickup and destination coordinates are required.")
 
-        from backend.application.services.route_area_index import get_route_area_index
-        area_index = await get_route_area_index(self.db)
+        if area_index is None:
+            from backend.application.services.route_area_index import get_route_area_index
+            area_index = await get_route_area_index(self.db)
 
-        restricted_zones = (await self.db.execute(
-            select(GeofenceZone).where(
-                GeofenceZone.is_active.is_(True),
-                GeofenceZone.zone_type.in_(["RESTRICTED", "RESTRICTED_ZONE"]),
-            )
-        )).scalars().all()
-        restricted_polygons = []
-        for rz in restricted_zones:
-            rpoly = self._polygon(rz)
-            if rpoly is None:
-                raise HTTPException(
-                    status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-                    detail=f"Active restricted geofence '{rz.name}' is invalid; dispatch is blocked.",
+        if restricted_polygons is None:
+            restricted_zones = (await self.db.execute(
+                select(GeofenceZone).where(
+                    GeofenceZone.is_active.is_(True),
+                    GeofenceZone.zone_type.in_(["RESTRICTED", "RESTRICTED_ZONE"]),
                 )
-            restricted_polygons.append(rpoly)
+            )).scalars().all()
+            restricted_polygons = []
+            for rz in restricted_zones:
+                rpoly = self._polygon(rz)
+                if rpoly is None:
+                    raise HTTPException(
+                        status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                        detail=f"Active restricted geofence '{rz.name}' is invalid; dispatch is blocked.",
+                    )
+                restricted_polygons.append(rpoly)
 
         if any(AdminAdvancedService.is_point_in_polygon(p_lat, p_lng, poly) for poly in restricted_polygons):
             raise HTTPException(status_code=400, detail="Pickup is inside an active restricted zone.")
@@ -488,7 +493,15 @@ class ServiceAreaService:
             or str(getattr(zone, "workflow_status", "") or "").strip().upper() != "ACTIVE"
         ):
             raise HTTPException(status_code=409, detail="Ride service area is missing, unapproved, or inactive; dispatch is blocked.")
-        service_polygon = self._polygon(zone)
+        from backend.application.services.route_area_index import get_cached_route_area_index
+        cached_index = get_cached_route_area_index()
+        service_polygon = (
+            cached_index.cached_geometry_for(zone.id, getattr(zone, "updated_at", None))
+            if cached_index is not None
+            else None
+        )
+        if service_polygon is None:
+            service_polygon = self._polygon(zone)
         if service_polygon is None:
             raise HTTPException(status_code=503, detail="Ride service-area polygon is invalid; dispatch is blocked.")
 

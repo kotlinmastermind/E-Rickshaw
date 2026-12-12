@@ -4,7 +4,9 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.net.Uri
 import android.provider.OpenableColumns
+import android.util.Log
 import com.google.gson.JsonParser
+import retrofit2.Response
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -31,6 +33,7 @@ import kotlin.math.sqrt
 
 object RiderRepository {
 
+    private const val TAG = "RiderRepository"
     private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
     private var activeRideSyncJob: kotlinx.coroutines.Job? = null
     private val _activePoolTripId = MutableStateFlow<String?>(null)
@@ -1137,34 +1140,94 @@ object RiderRepository {
         class HttpError(val code: Int, message: String) : FareCompareException(message)
     }
 
-    suspend fun compareFares(
-        pickupLat: Double, pickupLng: Double,
-        destLat: Double, destLng: Double
+    /**
+     * Compute bounded retry delay (ms) for HTTP 429 responses.
+     * Honors numeric Retry-After headers up to 10s; refuses long cooldown waits so callers fail fast cleanly.
+     */
+    internal fun computeRateLimitRetryDelayMs(
+        retryAfterHeader: String?,
+        retryAttempt: Int,
+        maxRetryWaitMs: Long = 8_000L
+    ): Long? {
+        val headerSeconds = retryAfterHeader?.trim()?.toLongOrNull()
+        if (headerSeconds != null) {
+            if (headerSeconds > 10L) return null
+            return (headerSeconds.coerceAtLeast(1L) * 1000L).coerceAtMost(maxRetryWaitMs)
+        }
+        val defaultWaitMs = (1000L shl retryAttempt.coerceIn(0, 3)).coerceAtMost(4_000L)
+        return defaultWaitMs.coerceAtMost(maxRetryWaitMs)
+    }
+
+    internal suspend fun compareFaresWithExecutor(
+        pickupLat: Double,
+        pickupLng: Double,
+        destLat: Double,
+        destLng: Double,
+        maxRateLimitRetries: Int = 2,
+        waitFn: suspend (Long) -> Unit = { kotlinx.coroutines.delay(it) },
+        executor: suspend (FareCompareRequest) -> Response<List<VehicleFareComparisonDto>> = {
+            NetworkClient.apiService.compareVehicleFares(it)
+        }
     ): Result<List<VehicleFareComparisonDto>> {
-        return try {
-            val request = FareCompareRequest(pickupLat, pickupLng, destLat, destLng)
-            val response = NetworkClient.apiService.compareVehicleFares(request)
-            if (response.isSuccessful && response.body() != null) {
-                Result.success(response.body()!!)
-            } else {
+        val request = FareCompareRequest(pickupLat, pickupLng, destLat, destLng)
+        var attempt = 0
+        while (true) {
+            try {
+                val response = executor(request)
+                if (response.isSuccessful && response.body() != null) {
+                    return Result.success(response.body()!!)
+                }
                 val code = response.code()
                 val raw = response.errorBody()?.string()
-                val err = parseApiErrorMessage(raw, "Fare calculation unavailable: HTTP $code")
-                if (code == 404) {
+                val retryAfterHeader = response.headers()["Retry-After"]
+                if (code == 429 && attempt < maxRateLimitRetries) {
+                    val waitMs = computeRateLimitRetryDelayMs(retryAfterHeader, attempt)
+                    if (waitMs != null) {
+                        try {
+                            Log.w(TAG, "Fare calculation rate-limited (HTTP 429), retrying attempt=${attempt + 1} waitMs=$waitMs")
+                        } catch (_: Throwable) {
+                        }
+                        attempt += 1
+                        waitFn(waitMs)
+                        continue
+                    }
+                }
+                val fallback = if (code == 429) {
+                    val waitSec = retryAfterHeader?.trim()?.toLongOrNull()
+                    if (waitSec != null && waitSec > 0) {
+                        "Too many fare requests right now. Please wait ${waitSec}s and retry."
+                    } else {
+                        "Fare calculation temporarily rate-limited (HTTP 429). Please try again shortly."
+                    }
+                } else {
+                    "Fare calculation unavailable: HTTP $code"
+                }
+                val err = parseApiErrorMessage(raw, fallback)
+                return if (code == 404) {
                     Result.failure(FareCompareException.MissingFareConfiguration(err))
                 } else {
                     Result.failure(FareCompareException.HttpError(code, err))
                 }
-            }
-        } catch (e: Exception) {
-            if (e is CancellationException) throw e
-            if (e is java.io.IOException) {
-                Result.failure(FareCompareException.NetworkError("Network connection error. Please check your internet connection.", e))
-            } else {
-                Result.failure(e)
+            } catch (e: Exception) {
+                if (e is CancellationException) throw e
+                return if (e is java.io.IOException) {
+                    Result.failure(FareCompareException.NetworkError("Network connection error. Please check your internet connection.", e))
+                } else {
+                    Result.failure(e)
+                }
             }
         }
     }
+
+    suspend fun compareFares(
+        pickupLat: Double, pickupLng: Double,
+        destLat: Double, destLng: Double
+    ): Result<List<VehicleFareComparisonDto>> = compareFaresWithExecutor(
+        pickupLat = pickupLat,
+        pickupLng = pickupLng,
+        destLat = destLat,
+        destLng = destLng
+    )
 
     suspend fun createRideBooking(
         pickupAddress: String,

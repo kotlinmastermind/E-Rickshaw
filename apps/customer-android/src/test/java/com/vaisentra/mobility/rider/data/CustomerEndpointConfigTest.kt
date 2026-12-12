@@ -51,15 +51,15 @@ class CustomerEndpointConfigTest {
     }
 
     @Test
-    fun `stagingDiagnosticInterceptorAttachedOnceInStagingAndAbsentInDevProd`() {
-        assertNull(NetworkClient.createStagingDiagnosticInterceptor(flavor = "dev"))
-        assertNull(NetworkClient.createStagingDiagnosticInterceptor(flavor = "prod"))
-        assertNotNull(NetworkClient.createStagingDiagnosticInterceptor(flavor = "staging"))
+    fun `sanitizedDiagnosticInterceptorAttachedInDevAndStagingAndAbsentInProd`() {
+        assertNotNull(NetworkClient.createSanitizedDiagnosticInterceptor(flavor = "dev"))
+        assertNotNull(NetworkClient.createSanitizedDiagnosticInterceptor(flavor = "staging"))
+        assertNull(NetworkClient.createSanitizedDiagnosticInterceptor(flavor = "prod"))
 
         val directClient = NetworkClient.newDirectClient()
         val wsClient = NetworkClient.newWebSocketClient()
 
-        if (BuildConfig.FLAVOR == "staging") {
+        if (NetworkClient.isDiagnosticFlavor()) {
             val diag = NetworkClient.stagingDiagnosticInterceptor
             assertNotNull(diag)
             assertEquals(1, NetworkClient.okHttpClient.interceptors.count { it === diag })
@@ -117,6 +117,7 @@ class CustomerEndpointConfigTest {
 
         assertEquals(1, infoLogs.size)
         assertTrue(infoLogs[0].startsWith("HTTP GET e-rickshaw-qa-api-5gdv.onrender.com/health/live -> 200 ("))
+        assertTrue(infoLogs[0].contains("cid=corr-123"))
         assertFalse(infoLogs[0].contains("user"))
         assertFalse(infoLogs[0].contains("pass123"))
         assertFalse(infoLogs[0].contains("secret_query"))
@@ -434,5 +435,109 @@ class CustomerEndpointConfigTest {
         } finally {
             NetworkClient.clearAuthToken()
         }
+    }
+
+    @Test
+    fun `compareFaresRetriesBounded429WithRetryAfterAndStopsSafely`() = runBlocking {
+        val waits = mutableListOf<Long>()
+        var attempts = 0
+        val okEstimate = listOf(
+            VehicleFareComparisonDto(
+                categoryId = "cat-1",
+                code = "E_RICKSHAW_STANDARD",
+                name = "Standard E-Rickshaw",
+                capacity = 4,
+                description = "Standard",
+                iconUrl = null,
+                estimate = FareEstimateDetailDto(
+                    estimateId = "est-1",
+                    distanceKm = 18.2,
+                    estimatedDurationMinutes = 35.0,
+                    estimatedFareCents = 12000,
+                    estimatedFareRupees = 120.0
+                )
+            )
+        )
+        val recovered = RiderRepository.compareFaresWithExecutor(
+            pickupLat = 25.69,
+            pickupLng = 85.21,
+            destLat = 25.60,
+            destLng = 85.14,
+            waitFn = { waits.add(it) },
+            executor = {
+                attempts += 1
+                if (attempts == 1) {
+                    val headers = okhttp3.Headers.headersOf("Retry-After", "2")
+                    val rawResp = OkHttpResponse.Builder()
+                        .request(Request.Builder().url("https://example.test/api/v1/fares/compare").build())
+                        .protocol(Protocol.HTTP_1_1)
+                        .code(429)
+                        .message("Too Many Requests")
+                        .headers(headers)
+                        .build()
+                    Response.error(
+                        """{"detail":"Rate limit exceeded"}""".toResponseBody("application/json".toMediaType()),
+                        rawResp
+                    )
+                } else {
+                    Response.success(okEstimate)
+                }
+            }
+        )
+        assertTrue(recovered.isSuccess)
+        assertEquals(2, attempts)
+        assertEquals(listOf(2000L), waits)
+
+        // Long Retry-After cooldown must fail fast without sleeping and keep attempt count == 1.
+        val longWaits = mutableListOf<Long>()
+        var longAttempts = 0
+        val fastFail = RiderRepository.compareFaresWithExecutor(
+            pickupLat = 25.69,
+            pickupLng = 85.21,
+            destLat = 25.60,
+            destLng = 85.14,
+            waitFn = { longWaits.add(it) },
+            executor = {
+                longAttempts += 1
+                val rawResp = OkHttpResponse.Builder()
+                    .request(Request.Builder().url("https://example.test/api/v1/fares/compare").build())
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(429)
+                    .message("Too Many Requests")
+                    .headers(okhttp3.Headers.headersOf("Retry-After", "60"))
+                    .build()
+                Response.error(
+                    """{"detail":"Cooldown 60s"}""".toResponseBody("application/json".toMediaType()),
+                    rawResp
+                )
+            }
+        )
+        assertTrue(fastFail.isFailure)
+        val err = fastFail.exceptionOrNull() as? RiderRepository.FareCompareException.HttpError
+        assertNotNull(err)
+        assertEquals(429, err?.code)
+        assertEquals(1, longAttempts)
+        assertTrue(longWaits.isEmpty())
+
+        // Persistent 429 without Retry-After stops at bounded max retries (1 initial + 2 retries = 3 calls).
+        val boundedWaits = mutableListOf<Long>()
+        var boundedAttempts = 0
+        val persistent = RiderRepository.compareFaresWithExecutor(
+            pickupLat = 25.69,
+            pickupLng = 85.21,
+            destLat = 25.60,
+            destLng = 85.14,
+            waitFn = { boundedWaits.add(it) },
+            executor = {
+                boundedAttempts += 1
+                Response.error(
+                    429,
+                    """{"detail":"Still busy"}""".toResponseBody("application/json".toMediaType())
+                )
+            }
+        )
+        assertTrue(persistent.isFailure)
+        assertEquals(3, boundedAttempts)
+        assertEquals(listOf(1000L, 2000L), boundedWaits)
     }
 }

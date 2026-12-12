@@ -2,8 +2,15 @@ package com.vaisentra.mobility.driver.data
 
 import com.google.gson.Gson
 import com.vaisentra.mobility.driver.BuildConfig
+import okhttp3.OkHttpClient
+import okhttp3.Protocol
+import okhttp3.Request
+import okhttp3.Response as OkHttpResponse
+import okhttp3.ResponseBody.Companion.toResponseBody
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -82,5 +89,52 @@ class DriverEndpointConfigTest {
 
         assertFalse(DriverNetworkClient.switchServer("ftp://invalid-host"))
         assertEquals("https://e-rickshaw-z32z.onrender.com/", DriverNetworkClient.normalizeBaseUrl("https://e-rickshaw-z32z.onrender.com"))
+    }
+
+    @Test
+    fun `sanitizedDiagnosticInterceptorAttachedInDevAndStagingAndRedactsSecrets`() {
+        assertNotNull(DriverNetworkClient.createSanitizedDiagnosticInterceptor(flavor = "dev"))
+        assertNotNull(DriverNetworkClient.createSanitizedDiagnosticInterceptor(flavor = "staging"))
+        assertNull(DriverNetworkClient.createSanitizedDiagnosticInterceptor(flavor = "prod"))
+
+        val infoLogs = mutableListOf<String>()
+        val warnLogs = mutableListOf<String>()
+        val interceptor = DriverNetworkClient.createSanitizedDiagnosticInterceptor(
+            flavor = "dev",
+            logInfo = { infoLogs.add(it) },
+            logWarn = { warnLogs.add(it) }
+        )!!
+
+        val client = OkHttpClient.Builder()
+            .addInterceptor(interceptor)
+            .addInterceptor { chain ->
+                OkHttpResponse.Builder()
+                    .request(chain.request())
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(200)
+                    .message("OK")
+                    .header("X-Correlation-ID", "drv-corr-77")
+                    .body("{\"otp\":\"999999\"}".toResponseBody())
+                    .build()
+            }
+            .build()
+
+        val req = Request.Builder()
+            .url("https://e-rickshaw-z32z.onrender.com/api/v1/drivers/+919876543210/status?token=secret")
+            .header("Authorization", "Bearer driver-secret-token")
+            .get()
+            .build()
+
+        client.newCall(req).execute().use { resp ->
+            assertEquals(200, resp.code)
+        }
+
+        assertEquals(1, infoLogs.size)
+        assertTrue(infoLogs[0].startsWith("HTTP GET e-rickshaw-z32z.onrender.com/api/v1/drivers/<redacted>/status -> 200 ("))
+        assertTrue(infoLogs[0].contains("cid=drv-corr-77"))
+        assertFalse(infoLogs[0].contains("9876543210"))
+        assertFalse(infoLogs[0].contains("driver-secret-token"))
+        assertFalse(infoLogs[0].contains("secret"))
+        assertFalse(infoLogs[0].contains("999999"))
     }
 }

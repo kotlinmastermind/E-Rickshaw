@@ -525,8 +525,19 @@ object NetworkClient {
         flavor: String = com.vaisentra.mobility.rider.BuildConfig.FLAVOR
     ): Boolean = flavor.equals("staging", ignoreCase = true)
 
+    internal fun isDiagnosticFlavor(
+        flavor: String = com.vaisentra.mobility.rider.BuildConfig.FLAVOR
+    ): Boolean = flavor.equals("staging", ignoreCase = true) || flavor.equals("dev", ignoreCase = true)
+
     private val COORD_PAIR_SEGMENT = Regex("""^-?\d+(?:\.\d+)?,-?\d+(?:\.\d+)?(?:\.\w+)?$""")
     private val PHONE_SEGMENT = Regex("""^\+?\d{8,15}$""")
+    private val SAFE_CORRELATION_ID = Regex("""^[A-Za-z0-9._:-]{1,48}$""")
+
+    internal fun sanitizeCorrelationId(raw: String?): String? {
+        val trimmed = raw?.trim().orEmpty()
+        if (trimmed.isEmpty() || trimmed.startsWith("eyJ")) return null
+        return if (SAFE_CORRELATION_ID.matches(trimmed)) trimmed else null
+    }
 
     internal fun sanitizePathForDiagnostics(encodedPath: String): String {
         if (encodedPath.isBlank() || encodedPath == "/") return "/"
@@ -551,22 +562,39 @@ object NetworkClient {
         host: String,
         encodedPath: String,
         statusCode: Int,
-        durationMs: Long
-    ): String = "HTTP $method $host${sanitizePathForDiagnostics(encodedPath)} -> $statusCode (${durationMs}ms)"
+        durationMs: Long,
+        correlationId: String? = null,
+        retryCount: Int = 0
+    ): String {
+        val meta = buildString {
+            correlationId?.let { append(" cid=").append(it) }
+            if (retryCount > 0) append(" retry=").append(retryCount)
+        }
+        return "HTTP $method $host${sanitizePathForDiagnostics(encodedPath)} -> $statusCode (${durationMs}ms)$meta"
+    }
 
     internal fun formatDiagnosticFailure(
         method: String,
         host: String,
         encodedPath: String,
         exceptionClass: String,
-        durationMs: Long
-    ): String = "HTTP $method $host${sanitizePathForDiagnostics(encodedPath)} -> FAILED $exceptionClass (${durationMs}ms)"
+        durationMs: Long,
+        correlationId: String? = null,
+        retryCount: Int = 0
+    ): String {
+        val meta = buildString {
+            correlationId?.let { append(" cid=").append(it) }
+            if (retryCount > 0) append(" retry=").append(retryCount)
+        }
+        return "HTTP $method $host${sanitizePathForDiagnostics(encodedPath)} -> FAILED $exceptionClass (${durationMs}ms)$meta"
+    }
 
     /**
-     * Staging-only diagnostic interceptor that logs HTTP method, sanitized host/path
-     * (no query string), status code, duration, and exception class without headers or bodies.
+     * Sanitized diagnostic interceptor enabled in dev and staging builds. Logs only
+     * HTTP method, sanitized host/path (no query string), status code, duration,
+     * exception class, retry count, and sanitized correlation/request ID.
      */
-    internal fun createStagingDiagnosticInterceptor(
+    internal fun createSanitizedDiagnosticInterceptor(
         flavor: String = com.vaisentra.mobility.rider.BuildConfig.FLAVOR,
         logInfo: (String) -> Unit = { msg ->
             try {
@@ -581,29 +609,72 @@ object NetworkClient {
             }
         }
     ): Interceptor? {
-        if (!isStagingFlavor(flavor)) return null
+        if (!isDiagnosticFlavor(flavor)) return null
         return Interceptor { chain ->
             val request = chain.request()
             val method = request.method
             val host = request.url.host
             val path = request.url.encodedPath
+            val retryCount = request.header("X-Client-Retry")?.trim()?.toIntOrNull()?.coerceAtLeast(0) ?: 0
+            val reqCorrelationId = sanitizeCorrelationId(
+                request.header("X-Correlation-ID") ?: request.header("X-Request-ID")
+            )
             val startNs = System.nanoTime()
             try {
                 val response = chain.proceed(request)
                 val durationMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startNs)
-                logInfo(formatDiagnosticSuccess(method, host, path, response.code, durationMs))
+                val respCorrelationId = sanitizeCorrelationId(
+                    response.header("X-Correlation-ID") ?: response.header("X-Request-ID")
+                ) ?: reqCorrelationId
+                logInfo(
+                    formatDiagnosticSuccess(
+                        method = method,
+                        host = host,
+                        encodedPath = path,
+                        statusCode = response.code,
+                        durationMs = durationMs,
+                        correlationId = respCorrelationId,
+                        retryCount = retryCount
+                    )
+                )
                 response
             } catch (e: Exception) {
                 val durationMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startNs)
                 val excName = e::class.java.simpleName.ifBlank { e::class.java.name }
-                logWarn(formatDiagnosticFailure(method, host, path, excName, durationMs))
+                logWarn(
+                    formatDiagnosticFailure(
+                        method = method,
+                        host = host,
+                        encodedPath = path,
+                        exceptionClass = excName,
+                        durationMs = durationMs,
+                        correlationId = reqCorrelationId,
+                        retryCount = retryCount
+                    )
+                )
                 throw e
             }
         }
     }
 
+    internal fun createStagingDiagnosticInterceptor(
+        flavor: String = com.vaisentra.mobility.rider.BuildConfig.FLAVOR,
+        logInfo: (String) -> Unit = { msg ->
+            try {
+                Log.i(TAG, msg)
+            } catch (_: Throwable) {
+            }
+        },
+        logWarn: (String) -> Unit = { msg ->
+            try {
+                Log.w(TAG, msg)
+            } catch (_: Throwable) {
+            }
+        }
+    ): Interceptor? = createSanitizedDiagnosticInterceptor(flavor, logInfo, logWarn)
+
     internal val stagingDiagnosticInterceptor: Interceptor? by lazy {
-        createStagingDiagnosticInterceptor()
+        createSanitizedDiagnosticInterceptor()
     }
 
     private fun OkHttpClient.Builder.applyStagingDiagnostics(): OkHttpClient.Builder {

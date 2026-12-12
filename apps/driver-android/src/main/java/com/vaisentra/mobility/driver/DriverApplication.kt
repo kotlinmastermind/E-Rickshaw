@@ -32,14 +32,14 @@ class DriverApplication : Application() {
 
         // Restore a saved custom endpoint in debug builds, or retain BuildConfig.API_BASE_URL.
         DriverNetworkClient.init(this)
-        DriverLocationManager.init(this)
-        DriverFcmManager.init(this)
 
         // Seed validated build-time public Mapbox token into repository without blocking startup UI thread.
         DriverRepository.seedConfiguredMapboxToken(DriverNetworkClient.mapboxPublicToken)
 
-        // Defer disk/Firebase/Mapbox SDK token binding off pre-first-frame UI thread.
+        // Defer GPS provider setup, Firebase notifications setup, profile disk I/O, and Mapbox ready check off the main thread.
         appScope.launch {
+            DriverLocationManager.init(this@DriverApplication)
+            DriverFcmManager.init(this@DriverApplication)
             DriverRepository.ensureMapboxTokenReady()
             DriverRepository.initProfilePhoto()
             DriverFcmManager.syncTokenIfAuthenticated(this@DriverApplication)

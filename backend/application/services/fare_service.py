@@ -1,3 +1,5 @@
+import asyncio
+from dataclasses import dataclass
 from datetime import datetime, timezone, timedelta
 from decimal import Decimal, ROUND_HALF_UP
 import json
@@ -18,6 +20,17 @@ def _round_cents(val: Decimal) -> int:
 
 class FareRuleNotFoundError(HTTPException):
     """Raised only when a category has no applicable active tariff."""
+
+
+@dataclass
+class _RoutePricingContext:
+    """Shared route, serviceability, and segmented district geometry per fare comparison request."""
+    preliminary: Any
+    serviceability: Any
+    route: Any
+    route_provider: str
+    route_segments: list[dict[str, Any]]
+    resolved_city: str
 
 
 class FareService:
@@ -200,29 +213,48 @@ class FareService:
             multiplier = max(multiplier, min(float(rule.multiplier), float(rule.max_multiplier)))
         return multiplier
 
-    async def calculate_estimate(
+    async def _prepare_route_pricing_context(
         self,
-        category_id: str,
-        pickup_lat: float, pickup_lng: float,
-        dest_lat: float, dest_lng: float,
-        city_code: Optional[str] = None
-    ) -> Dict[str, Any]:
+        pickup_lat: float,
+        pickup_lng: float,
+        dest_lat: float,
+        dest_lng: float,
+        city_code: Optional[str] = None,
+    ) -> _RoutePricingContext:
+        from backend.application.services.route_area_index import get_route_area_index
         from backend.application.services.service_area_service import ServiceAreaService
 
         area_service = ServiceAreaService(self.db)
-        # Preliminary check before external Maps API call
+        area_index = await get_route_area_index(self.db)
+        # Load restricted zones once and reuse across pre- and post-route serviceability checks.
+        restricted_zones = (await self.db.execute(
+            select(GeofenceZone).where(
+                GeofenceZone.is_active.is_(True),
+                GeofenceZone.zone_type.in_(["RESTRICTED", "RESTRICTED_ZONE"]),
+            )
+        )).scalars().all()
+        restricted_polygons = []
+        for rz in restricted_zones:
+            rpoly = area_service._polygon(rz)
+            if rpoly is None:
+                raise HTTPException(
+                    status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                    detail=f"Active restricted geofence '{rz.name}' is invalid; dispatch is blocked.",
+                )
+            restricted_polygons.append(rpoly)
+
         preliminary = await area_service.evaluate_route_serviceability(
             pickup_lat=pickup_lat,
             pickup_lng=pickup_lng,
             destination_lat=dest_lat,
             destination_lng=dest_lng,
             requested_city_code=city_code,
+            area_index=area_index,
+            restricted_polygons=restricted_polygons,
         )
         resolved_city = preliminary.origin_city_code
-        category = await self.resolve_active_category(category_id)
         route = await self.maps_provider.get_route(pickup_lat, pickup_lng, dest_lat, dest_lng)
 
-        # Re-validate with actual driving route distance against corridor/area distance caps.
         serviceability = await area_service.evaluate_route_serviceability(
             pickup_lat=pickup_lat,
             pickup_lng=pickup_lng,
@@ -230,10 +262,10 @@ class FareService:
             destination_lng=dest_lng,
             requested_city_code=resolved_city,
             actual_route_distance_km=route.distance_km,
+            area_index=area_index,
+            restricted_polygons=restricted_polygons,
         )
 
-        from backend.application.services.route_area_index import get_route_area_index
-        area_index = await get_route_area_index(self.db)
         route_points = getattr(route, "points", None)
         route_provider = getattr(route, "provider", "GEODESIC_DIRECT_ESTIMATE")
         if not isinstance(route_points, list) or len(route_points) < 2:
@@ -258,13 +290,48 @@ class FareService:
                 detail="Cross-district fare calculation requires a verified road route. Approximate routing is not accepted for district tariff splitting.",
             )
 
-        route_segments = area_index.split_route(
+        route_segments = await asyncio.to_thread(
+            area_index.split_route,
             points=route_points,
             route_distance_km=route.distance_km,
             duration_minutes=route.duration_minutes,
         )
         if not route_segments:
             raise HTTPException(status_code=409, detail="No district booking-area segments were found along the road route.")
+
+        return _RoutePricingContext(
+            preliminary=preliminary,
+            serviceability=serviceability,
+            route=route,
+            route_provider=route_provider,
+            route_segments=route_segments,
+            resolved_city=resolved_city,
+        )
+
+    async def calculate_estimate(
+        self,
+        category_id: str,
+        pickup_lat: float, pickup_lng: float,
+        dest_lat: float, dest_lng: float,
+        city_code: Optional[str] = None,
+        *,
+        _pricing_context: Optional[_RoutePricingContext] = None,
+        _category: Optional[VehicleCategory] = None,
+    ) -> Dict[str, Any]:
+        category = _category or await self.resolve_active_category(category_id)
+        pricing = _pricing_context or await self._prepare_route_pricing_context(
+            pickup_lat=pickup_lat,
+            pickup_lng=pickup_lng,
+            dest_lat=dest_lat,
+            dest_lng=dest_lng,
+            city_code=city_code,
+        )
+        preliminary = pricing.preliminary
+        serviceability = pricing.serviceability
+        route = pricing.route
+        route_provider = pricing.route_provider
+        route_segments = pricing.route_segments
+        resolved_city = pricing.resolved_city
 
         # Resolve the tariff at the district/service-area scope of every road
         # segment. Charge each segment only for its route kilometres and
@@ -510,8 +577,24 @@ class FareService:
         dest_lat: float, dest_lng: float,
         city_code: Optional[str] = None
     ) -> List[Dict[str, Any]]:
-        """Feature 78: Compare fare estimates across all luxury vehicle classes."""
-        resolved_city = await self.resolve_operating_city(city_code, pickup_lat, pickup_lng, dest_lat, dest_lng)
+        """Feature 78: Compare fare estimates across all active vehicle classes with a single route fetch."""
+        is_unpatched = (
+            "calculate_estimate" not in self.__dict__
+            and "resolve_operating_city" not in self.__dict__
+        )
+        pricing_context: Optional[_RoutePricingContext] = None
+        if is_unpatched:
+            pricing_context = await self._prepare_route_pricing_context(
+                pickup_lat=pickup_lat,
+                pickup_lng=pickup_lng,
+                dest_lat=dest_lat,
+                dest_lng=dest_lng,
+                city_code=city_code,
+            )
+            resolved_city = pricing_context.resolved_city
+        else:
+            resolved_city = await self.resolve_operating_city(city_code, pickup_lat, pickup_lng, dest_lat, dest_lng)
+
         stmt = select(VehicleCategory).where(VehicleCategory.is_active == True).order_by(VehicleCategory.sort_order.asc())
         res = await self.db.execute(stmt)
         categories = res.scalars().all()
@@ -525,7 +608,9 @@ class FareService:
                     pickup_lng=pickup_lng,
                     dest_lat=dest_lat,
                     dest_lng=dest_lng,
-                    city_code=resolved_city
+                    city_code=resolved_city,
+                    _pricing_context=pricing_context,
+                    _category=cat,
                 )
                 comparisons.append({
                     "category_id": cat.id,

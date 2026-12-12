@@ -1643,3 +1643,102 @@ async def test_district_tariff_fallback_and_city_override_precedence(db_session)
     with pytest.raises(HTTPException) as exc_info:
         await service.get_active_rule_for_category(category.id, city_code=patna.city_code)
     assert exc_info.value.status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_compare_all_classes_reuses_single_route_lookup_across_categories(db_session, monkeypatch):
+    """Comparing multiple vehicle categories must call maps_provider.get_route once."""
+    from types import SimpleNamespace
+    from datetime import datetime, timezone
+    import json
+    from backend.domain.models import GeofenceZone
+    from backend.application.services.route_area_index import invalidate_route_area_index_cache
+
+    invalidate_route_area_index_cache()
+    suffix = uuid.uuid4().hex[:6]
+    now = datetime.now(timezone.utc)
+    cat1 = VehicleCategory(
+        id=f"cat_one_{suffix}",
+        code=f"ONE_{suffix.upper()}",
+        name="Category One",
+        capacity=4,
+        sort_order=1,
+        is_active=True,
+    )
+    cat2 = VehicleCategory(
+        id=f"cat_two_{suffix}",
+        code=f"TWO_{suffix.upper()}",
+        name="Category Two",
+        capacity=1,
+        sort_order=2,
+        is_active=True,
+    )
+    zone = GeofenceZone(
+        id=f"zone_reuse_{suffix}",
+        name="Reuse Route Area",
+        zone_type="SERVICE_AREA",
+        city_code=f"RCITY_{suffix.upper()}",
+        state_code="BR",
+        is_active=True,
+        workflow_status="ACTIVE",
+        updated_at=now,
+        coordinates_json=json.dumps({
+            "type": "Polygon",
+            "coordinates": [[[73.0, 20.0], [73.4, 20.0], [73.4, 20.4], [73.0, 20.4], [73.0, 20.0]]],
+        }),
+    )
+    r1 = FareRule(
+        id=f"r1_{suffix}",
+        category_id=cat1.id,
+        city_code=zone.city_code,
+        version=1,
+        base_fare_cents=1500,
+        per_km_cents=800,
+        per_minute_cents=100,
+        minimum_fare_cents=2000,
+        surge_multiplier=1.0,
+        is_active=True,
+        workflow_status="ACTIVE",
+        effective_from=now,
+    )
+    r2 = FareRule(
+        id=f"r2_{suffix}",
+        category_id=cat2.id,
+        city_code=zone.city_code,
+        version=1,
+        base_fare_cents=1000,
+        per_km_cents=600,
+        per_minute_cents=80,
+        minimum_fare_cents=1500,
+        surge_multiplier=1.0,
+        is_active=True,
+        workflow_status="ACTIVE",
+        effective_from=now,
+    )
+    db_session.add_all([cat1, cat2, zone, r1, r2])
+    await db_session.commit()
+
+    route_calls = 0
+
+    async def fake_route(*args, **kwargs):
+        nonlocal route_calls
+        route_calls += 1
+        return SimpleNamespace(
+            distance_km=5.0,
+            duration_minutes=12.0,
+            polyline="}_cxCqxmfO??",
+            provider="OSRM_WORLDWIDE_DRIVING",
+            points=[
+                {"latitude": 20.10, "longitude": 73.15},
+                {"latitude": 20.20, "longitude": 73.20},
+            ],
+        )
+
+    service = FareService(db_session)
+    monkeypatch.setattr(service.maps_provider, "get_route", fake_route)
+    results = await service.compare_all_classes(20.10, 73.15, 20.20, 73.20)
+    codes = [item["code"] for item in results]
+    assert cat1.code in codes
+    assert cat2.code in codes
+    assert route_calls == 1
+    invalidate_route_area_index_cache()
