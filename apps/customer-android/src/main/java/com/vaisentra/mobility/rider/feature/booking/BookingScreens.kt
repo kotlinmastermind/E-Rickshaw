@@ -61,6 +61,8 @@ import com.vaisentra.mobility.rider.data.RiderRepository
 import com.vaisentra.mobility.rider.data.RoutePointDto
 import com.vaisentra.mobility.rider.theme.*
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -402,8 +404,6 @@ fun MapHomeScreen(onNavigate: (String) -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
-    val categories by RiderRepository.categories.collectAsState()
-    val fareRules by RiderRepository.fareRules.collectAsState()
     val nearbyVehicles by RiderRepository.nearbyVehicles.collectAsState()
     val pickupServiceability by RiderRepository.pickupServiceability.collectAsState()
     val bookingDraft by RiderRepository.bookingDraft.collectAsState()
@@ -511,7 +511,6 @@ fun MapHomeScreen(onNavigate: (String) -> Unit) {
     LaunchedEffect(Unit) {
         launch(Dispatchers.IO) {
             launch { RiderRepository.fetchVehicleCategories() }
-            launch { RiderRepository.fetchFareRules() }
             launch { RiderRepository.fetchWalletBalance() }
             launch { RiderRepository.fetchSavedPlaces() }
         }
@@ -787,17 +786,20 @@ fun MapHomeScreen(onNavigate: (String) -> Unit) {
             }
         }
 
-        // 4. Bottom Sheet Connected to Live Vehicle Categories & Fare Rules
+        // 4. Route-first fare entry: never expose a category or base fare before both
+        // locations are confirmed. The fare matrix fetches route-specific prices.
         Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .align(Alignment.BottomCenter)
+                // Keep the primary trip action above Android's gesture/three-button navigation area.
+                .navigationBarsPadding()
                 .clip(RoundedCornerShape(topStart = 26.dp, topEnd = 26.dp))
                 .background(SurfaceElevated.copy(alpha = 0.96f))
                 .border(1.dp, BorderSubtle, RoundedCornerShape(topStart = 26.dp, topEnd = 26.dp))
                 .padding(horizontal = 18.dp, vertical = 14.dp)
         ) {
-            Column {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Box(
                     modifier = Modifier
                         .width(38.dp)
@@ -806,90 +808,43 @@ fun MapHomeScreen(onNavigate: (String) -> Unit) {
                         .background(BorderSubtle)
                         .align(Alignment.CenterHorizontally)
                 )
-
-                Spacer(modifier = Modifier.height(10.dp))
-
-                Row(
+                Text(text = "Trip Fare Preview", color = TextWhite, fontSize = 16.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1)
+                Text(
+                    text = when {
+                        !bookingDraft.hasValidPickup ->
+                            "Choose a pickup location first. Vehicle categories and fares stay hidden until the trip route is complete."
+                        !bookingDraft.hasValidDestination ->
+                            "Search and confirm your destination. We will calculate road kilometres first, then show available vehicle categories, passenger capacity and route fares."
+                        else ->
+                            "Pickup and destination are confirmed. Open the route summary to view road distance and each available vehicle's backend-calculated fare and capacity."
+                    },
+                    color = TextMuted,
+                    fontSize = 12.sp
+                )
+                val nextAction = when {
+                    !bookingDraft.hasValidPickup -> "Choose Pickup"
+                    !bookingDraft.hasValidDestination -> "Search Destination"
+                    else -> "View Distance & Fares"
+                }
+                val nextRoute = when {
+                    !bookingDraft.hasValidPickup -> "pickup_picker"
+                    !bookingDraft.hasValidDestination -> "destination_search"
+                    else -> "fare_matrix"
+                }
+                NeoButton(
+                    text = nextAction,
+                    onClick = { onNavigate(nextRoute) },
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = "Choose Your Ride",
-                        color = TextWhite,
-                        fontSize = 16.sp,
-                        fontWeight = FontWeight.ExtraBold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f)
-                    )
+                    backgroundColor = SapphirePrimary
+                )
+                if (bookingDraft.hasCompleteTrip) {
                     Text(
                         text = "Multi-Stop →",
                         color = ElectricCyan,
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Bold,
-                        maxLines = 1,
-                        softWrap = false,
-                        modifier = Modifier.clickable { onNavigate("multi_stop") }
+                        modifier = Modifier.align(Alignment.End).clickable { onNavigate("multi_stop") }
                     )
-                }
-
-                Spacer(modifier = Modifier.height(12.dp))
-
-                if (categories.isEmpty()) {
-                    Text(
-                        text = "Loading fleet from server...",
-                        color = TextMuted,
-                        fontSize = 12.sp,
-                        modifier = Modifier.padding(vertical = 12.dp)
-                    )
-                } else {
-                    LazyRow(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        items(categories, key = { it.id }) { cat ->
-                            val rule = fareRules.firstOrNull { it.categoryId == cat.id }
-                            val seatUnit = if (cat.capacity == 1) "Seat" else "Seats"
-                            val subLabel = if (rule != null) "₹${rule.baseFareRupees} Base" else "${cat.capacity} $seatUnit"
-
-                            Box(
-                                modifier = Modifier
-                                    .widthIn(min = 90.dp, max = 124.dp)
-                                    .clip(RoundedCornerShape(16.dp))
-                                    .background(SurfaceCard)
-                                    .border(1.dp, BorderSubtle, RoundedCornerShape(16.dp))
-                                    .clickable {
-                                        RiderRepository.selectVehicleCategory(cat.code)
-                                        onNavigate("destination_search")
-                                    }
-                                    .padding(vertical = 12.dp, horizontal = 8.dp),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                    CategoryVehicleIcon(iconUrl = cat.iconUrl, size = 34.dp, fontSizeSp = 22)
-                                    Spacer(modifier = Modifier.height(5.dp))
-                                    Text(
-                                        text = cat.name,
-                                        color = TextWhite,
-                                        fontSize = 11.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                    Text(
-                                        text = subLabel,
-                                        color = EmeraldGreen,
-                                        fontSize = 10.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        maxLines = 1,
-                                        softWrap = false,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
-                            }
-                        }
-                    }
                 }
             }
         }
@@ -2259,14 +2214,36 @@ fun VehicleFareMatrixScreen(onNavigate: (String) -> Unit) {
         RiderRepository.fetchCorporateAccount()
     }
 
-    val loadFaresAndRoute: () -> Unit = {
-        scope.launch {
-            isLoading = true
+    var retryTrigger by remember { mutableIntStateOf(0) }
+
+    // Re-run only when the confirmed route, stops, or explicit retry changes.
+    // LaunchedEffect cancellation prevents an older route response overwriting a newer trip.
+    LaunchedEffect(
+        bookingDraft.pickupLat,
+        bookingDraft.pickupLng,
+        bookingDraft.pickupAddress,
+        bookingDraft.destinationLat,
+        bookingDraft.destinationLng,
+        bookingDraft.destinationAddress,
+        bookingDraft.stops,
+        retryTrigger
+    ) {
+        fareComparisons = emptyList()
+        routePreview = null
+        RiderRepository.updateQuotedFare(null)
+        if (!bookingDraft.hasCompleteTrip) {
+            isLoading = false
             errorMessage = null
             isNetworkError = false
+            return@LaunchedEffect
+        }
 
-            val routeDeferred = scope.launch {
-                routePreview = BookingLocationBridge.fetchRoadRoutePreview(
+        isLoading = true
+        errorMessage = null
+        isNetworkError = false
+        val (resolvedRoute, fareResult) = coroutineScope {
+            val routeRequest = async(Dispatchers.IO) {
+                BookingLocationBridge.fetchRoadRoutePreview(
                     originLat = bookingDraft.pickupLat,
                     originLng = bookingDraft.pickupLng,
                     destLat = bookingDraft.destinationLat,
@@ -2274,45 +2251,57 @@ fun VehicleFareMatrixScreen(onNavigate: (String) -> Unit) {
                     stops = bookingDraft.stops
                 )
             }
-
-            val res = RiderRepository.compareFares(
-                bookingDraft.pickupLat,
-                bookingDraft.pickupLng,
-                bookingDraft.destinationLat,
-                bookingDraft.destinationLng
-            )
-            routeDeferred.join()
-            isLoading = false
-            res.onSuccess { list ->
-                fareComparisons = list
-                errorMessage = null
-                if (list.isNotEmpty() && list.none { it.code == selectedCategory }) {
-                    val fallbackCode = list.first().code
-                    selectedCategory = fallbackCode
-                    RiderRepository.selectVehicleCategory(fallbackCode, list.first().estimate?.estimatedFareRupees)
-                } else {
-                    val activeTier = list.firstOrNull { it.code == selectedCategory }
-                    RiderRepository.updateQuotedFare(activeTier?.estimate?.estimatedFareRupees)
-                }
-            }.onFailure { err ->
-                fareComparisons = emptyList()
-                RiderRepository.updateQuotedFare(null)
-                errorMessage = err.message ?: "Failed to calculate live fare"
-                isNetworkError = err is RiderRepository.FareCompareException.NetworkError ||
-                    (err.message?.contains("Network", ignoreCase = true) == true)
+            val fareRequest = async(Dispatchers.IO) {
+                RiderRepository.compareFares(
+                    bookingDraft.pickupLat,
+                    bookingDraft.pickupLng,
+                    bookingDraft.destinationLat,
+                    bookingDraft.destinationLng
+                )
             }
+            routeRequest.await() to fareRequest.await()
         }
-    }
-
-    // Keyed only on route coordinates and stops so selecting a vehicle/payment never re-fetches fares
-    LaunchedEffect(
-        bookingDraft.pickupLat,
-        bookingDraft.pickupLng,
-        bookingDraft.destinationLat,
-        bookingDraft.destinationLng,
-        bookingDraft.stops
-    ) {
-        loadFaresAndRoute()
+        routePreview = resolvedRoute
+        isLoading = false
+        fareResult.onSuccess { serverComparisons ->
+            // Only genuine, route-based estimates with a capacity and fare are selectable.
+            val pricedComparisons = serverComparisons.filter { tier ->
+                val estimate = tier.estimate
+                tier.code.isNotBlank() &&
+                    tier.capacity > 0 &&
+                    estimate != null &&
+                    estimate.estimateId.isNotBlank() &&
+                    estimate.distanceKm.isFinite() &&
+                    estimate.distanceKm > 0.0 &&
+                    estimate.estimatedFareCents > 0 &&
+                    estimate.estimatedFareRupees.isFinite() &&
+                    estimate.estimatedFareRupees > 0.0
+            }
+            fareComparisons = pricedComparisons
+            errorMessage = if (serverComparisons.isNotEmpty() && pricedComparisons.isEmpty()) {
+                "The server did not return a valid distance-based fare for any vehicle category."
+            } else {
+                null
+            }
+            if (pricedComparisons.isNotEmpty()) {
+                if (pricedComparisons.none { it.code == selectedCategory }) {
+                    val firstAvailable = pricedComparisons.first()
+                    selectedCategory = firstAvailable.code
+                    RiderRepository.selectVehicleCategory(firstAvailable.code, firstAvailable.estimate?.estimatedFareRupees)
+                } else {
+                    val selectedTier = pricedComparisons.firstOrNull { it.code == selectedCategory }
+                    RiderRepository.updateQuotedFare(selectedTier?.estimate?.estimatedFareRupees)
+                }
+            } else {
+                RiderRepository.updateQuotedFare(null)
+            }
+        }.onFailure { err ->
+            fareComparisons = emptyList()
+            RiderRepository.updateQuotedFare(null)
+            errorMessage = err.message ?: "Failed to calculate live fare"
+            isNetworkError = err is RiderRepository.FareCompareException.NetworkError ||
+                (err.message?.contains("Network", ignoreCase = true) == true)
+        }
     }
 
     val firstEstimate = fareComparisons.firstOrNull()?.estimate
@@ -2371,18 +2360,21 @@ fun VehicleFareMatrixScreen(onNavigate: (String) -> Unit) {
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
-                    val displayDistance = routePreview?.distanceKm ?: firstEstimate?.distanceKm
-                    val displayDuration = routePreview?.durationMinutes ?: firstEstimate?.estimatedDurationMinutes
+                    val displayDistance = firstEstimate?.distanceKm?.takeIf { it > 0.0 } ?: routePreview?.distanceKm
+                    val displayDuration = firstEstimate?.estimatedDurationMinutes?.takeIf { it > 0.0 } ?: routePreview?.durationMinutes
                     Text(
                         text = when {
-                            isLoading -> "Calculating live route & fare..."
+                            !bookingDraft.hasValidPickup -> "Select pickup to calculate route distance and fares"
+                            !bookingDraft.hasValidDestination -> "Search destination to calculate road distance and fares"
+                            isLoading -> "Calculating live road distance & fare..."
                             errorMessage != null -> "Fare unavailable: $errorMessage"
                             fareComparisons.isEmpty() -> "No active tariffs configured for route"
                             displayDistance != null && displayDuration != null ->
-                                "${String.format(Locale.US, "%.1f", displayDistance)} km • Est. ${displayDuration.toInt()} mins"
+                                "Road distance: ${String.format(Locale.US, "%.1f", displayDistance)} km • Est. ${displayDuration.toInt()} mins"
                             else -> "Route ready"
                         },
                         color = when {
+                            !bookingDraft.hasCompleteTrip -> AmberGold
                             errorMessage != null -> CrimsonRed
                             fareComparisons.isEmpty() -> AmberGold
                             else -> ElectricCyan
@@ -2392,7 +2384,9 @@ fun VehicleFareMatrixScreen(onNavigate: (String) -> Unit) {
                         overflow = TextOverflow.Ellipsis
                     )
                 }
-                if (!isLoading && errorMessage == null && fareComparisons.isNotEmpty()) {
+                if (!bookingDraft.hasCompleteTrip) {
+                    NeoBadge(text = "ROUTE REQUIRED", backgroundColor = AmberGold.copy(alpha = 0.2f), textColor = AmberGold)
+                } else if (!isLoading && errorMessage == null && fareComparisons.isNotEmpty()) {
                     NeoBadge(text = "LIVE FARE", backgroundColor = SapphireGlow, textColor = ElectricCyan)
                 } else if (errorMessage != null) {
                     NeoBadge(
@@ -2447,7 +2441,40 @@ fun VehicleFareMatrixScreen(onNavigate: (String) -> Unit) {
 
                 // Scrollable middle section
                 Box(modifier = Modifier.weight(1f, fill = false)) {
-                    if (isLoading) {
+                    if (!bookingDraft.hasCompleteTrip) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(16.dp))
+                                .background(SurfaceDark)
+                                .border(1.dp, AmberGold.copy(alpha = 0.4f), RoundedCornerShape(16.dp))
+                                .padding(14.dp)
+                        ) {
+                            Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.fillMaxWidth()) {
+                                Text(
+                                    text = "Complete Pickup & Destination",
+                                    color = AmberGold,
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Spacer(modifier = Modifier.height(6.dp))
+                                Text(
+                                    text = "Confirm both locations before route kilometres, vehicle categories and fares can be calculated.",
+                                    color = TextMuted,
+                                    fontSize = 11.sp,
+                                    textAlign = TextAlign.Center
+                                )
+                                Spacer(modifier = Modifier.height(12.dp))
+                                NeoButton(
+                                    text = if (!bookingDraft.hasValidPickup) "Choose Pickup" else "Search Destination",
+                                    onClick = {
+                                        onNavigate(if (!bookingDraft.hasValidPickup) "pickup_picker" else "destination_search")
+                                    },
+                                    backgroundColor = SapphirePrimary
+                                )
+                            }
+                        }
+                    } else if (isLoading) {
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -2500,7 +2527,7 @@ fun VehicleFareMatrixScreen(onNavigate: (String) -> Unit) {
                                 Spacer(modifier = Modifier.height(12.dp))
                                 NeoButton(
                                     text = "Retry Fare Calculation",
-                                    onClick = { loadFaresAndRoute() },
+                                    onClick = { retryTrigger++ },
                                     backgroundColor = SapphirePrimary
                                 )
                             }
@@ -2531,7 +2558,7 @@ fun VehicleFareMatrixScreen(onNavigate: (String) -> Unit) {
                                 Spacer(modifier = Modifier.height(12.dp))
                                 NeoButton(
                                     text = "Refresh Fares",
-                                    onClick = { loadFaresAndRoute() },
+                                    onClick = { retryTrigger++ },
                                     backgroundColor = SapphirePrimary
                                 )
                             }
@@ -2547,7 +2574,7 @@ fun VehicleFareMatrixScreen(onNavigate: (String) -> Unit) {
                                 val tripScope = tier.estimate?.tripScope?.uppercase()
                                 val surcharge = tier.estimate?.interAreaSurchargeRupees ?: 0.0
                                 val subtitleText = buildString {
-                                    append("${tier.capacity} ${if (tier.capacity == 1) "Seat" else "Seats"}")
+                                    append("Capacity: ${tier.capacity} ${if (tier.capacity == 1) "passenger" else "passengers"}")
                                     if (etaMins != null && etaMins > 0) append(" • $etaMins min")
                                     when (tripScope) {
                                         "CROSS_AREA" -> append(" • Cross-Area")
