@@ -7,7 +7,7 @@ evaluated separately from per-area activation and cross-area / corridor policies
 from dataclasses import dataclass
 import json
 import math
-from typing import Optional, Any
+from typing import Any, List, Optional
 
 from fastapi import HTTPException, status
 from sqlalchemy import func, select
