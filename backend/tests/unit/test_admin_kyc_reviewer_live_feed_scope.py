@@ -22,6 +22,12 @@ def test_kyc_reviewer_uses_driver_scoped_feed_when_combined_live_feed_is_forbidd
     assert "STATE.adminDataScope === 'kyc'" in admin_html
     assert "const expectedKycFeedDenial = url.startsWith('/api/v1/admin/live-feed');" in admin_html
     assert "if (!expectedKycFeedDenial && now - _lastAdminForbiddenToastAt > 3000)" in admin_html
+    assert "function applyAdminDataScope(scope)" in admin_html
+    assert "'map', 'rides', 'customers', 'giftcards', 'payouts'" in admin_html
+    assert "switchTab('drivers');" in admin_html
+    assert "kycDriverListLoaded;" in admin_html
+    assert "if (STATE.adminDataScope === 'kyc')" in admin_html
+    assert "fetch('/api/v1/admin/drivers'" in admin_html
 
 
 def test_kyc_reviewer_view_does_not_offer_out_of_scope_operational_controls():
@@ -41,4 +47,8 @@ def test_kyc_reviewer_view_does_not_offer_out_of_scope_operational_controls():
     assert "STATE.adminDataScope !== 'kyc' && ['SUBMITTED', 'PENDING_VERIFICATION']" in admin_html
     assert "Fleet activation and assignment are outside KYC Reviewer permissions." in admin_html
     assert "STATE.adminDataScope !== 'kyc' && item && item.record_status === 'VERIFIED'" in admin_html
+    assert "applyAdminDataScope(\'kyc\');" in admin_html
+    assert "const driverResponse = await fetch(\'/api/v1/admin/drivers\'" in admin_html
+    assert "if (STATE.adminDataScope !== \'kyc\')" in admin_html
+    assert "initWebSocket();" in admin_html
 

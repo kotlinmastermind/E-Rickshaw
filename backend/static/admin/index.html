@@ -3621,6 +3621,9 @@
 
         // Tab Switching Logic
         function switchTab(tabId) {
+            if (STATE.adminDataScope === 'kyc' && tabId !== 'drivers') {
+                tabId = 'drivers';
+            }
             if (STATE.currentTab === 'admin-access' && tabId !== 'admin-access') {
                 clearAdminInvitationToken();
             }
@@ -4916,6 +4919,46 @@
             label.innerText = selected[2];
         }
 
+        function applyAdminDataScope(scope) {
+            STATE.adminDataScope = scope;
+            const kycOnly = scope === 'kyc';
+            document.getElementById('kyc-reviewer-scope-notice')?.classList.toggle('hidden', !kycOnly);
+            const restrictedTabs = [
+                'map', 'rides', 'customers', 'giftcards', 'payouts',
+                'operating-cities', 'geofences', 'places', 'disputes',
+                'tariffs', 'notifications', 'safety', 'audit', 'audio'
+            ];
+            restrictedTabs.forEach((tabId) => {
+                document.getElementById('tab-btn-' + tabId)?.classList.toggle('hidden', kycOnly);
+            });
+            if (kycOnly && STATE.currentTab !== 'drivers') {
+                switchTab('drivers');
+            }
+        }
+
+        function mapKycDriverRecords(records) {
+            return records.map((driver) => {
+                const approvalStatus = String(driver.approval_status || 'PENDING').trim().toUpperCase();
+                return {
+                    id: String(driver.id || ''),
+                    user_id: String(driver.user_id || ''),
+                    name: driver.full_name || 'Name unavailable',
+                    phone: driver.phone_number || '',
+                    dl: driver.license_number || '',
+                    plate: null,
+                    model: null,
+                    category: null,
+                    status: approvalStatus,
+                    approval_status: approvalStatus,
+                    data_scope: 'KYC_ONLY',
+                    duty_status_available: false,
+                    vehicle_data_available: false,
+                    lat: null,
+                    lng: null
+                };
+            });
+        }
+
         // Toggle Driver Duty only after the authoritative Admin API confirms the change.
         async function adminToggleDriverDuty() {
             if (!STATE.selectedEntity || STATE.selectedEntity.type !== 'driver') return;
@@ -4951,9 +4994,7 @@
             let liveFeedLoaded = false;
             let liveFeedForbidden = false;
             let kycDriverListLoaded = false;
-            STATE.adminDataScope = 'full';
             STATE.driverLoadError = null;
-            document.getElementById('kyc-reviewer-scope-notice')?.classList.add('hidden');
             // 1. Require explicit Administrator Password + MFA authentication
             if (!STATE.adminToken) {
                 if (STATE.adminRefreshToken) {
@@ -4965,9 +5006,6 @@
                     return false;
                 }
             }
-
-            // Start real-time telemetry only after the admin session has been restored.
-            initWebSocket();
 
             // 2. Fetch Live Real-Time Mobility Feed from Supabase via FastAPI
             try {
@@ -4988,6 +5026,7 @@
                 }
                 if (res.status === 403) {
                     liveFeedForbidden = true;
+                    applyAdminDataScope('kyc');
                     throw new Error('The current Admin role does not include the combined live rides feed.');
                 }
                 if (!res.ok) throw new Error(`Live feed request failed (${res.status})`);
@@ -4995,7 +5034,7 @@
                 if (res.ok) {
                     const data = await res.json();
                     liveFeedLoaded = true;
-                    STATE.adminDataScope = 'full';
+                    applyAdminDataScope('full');
                     setAdminConnectionStatus('live');
 
                     if (data.stats) {
@@ -5080,35 +5119,24 @@
                         throw new Error('Driver KYC list returned an unexpected response.');
                     }
 
-                    STATE.drivers = driverPayload.map((driver) => {
-                        const approvalStatus = String(driver.approval_status || 'PENDING').trim().toUpperCase();
-                        return {
-                            id: String(driver.id || ''),
-                            user_id: String(driver.user_id || ''),
-                            name: driver.full_name || 'Name unavailable',
-                            phone: driver.phone_number || '',
-                            dl: driver.license_number || '',
-                            plate: null,
-                            model: null,
-                            category: null,
-                            status: approvalStatus,
-                            approval_status: approvalStatus,
-                            data_scope: 'KYC_ONLY',
-                            duty_status_available: false,
-                            vehicle_data_available: false,
-                            lat: null,
-                            lng: null
-                        };
-                    });
-                    STATE.adminDataScope = 'kyc';
+                    STATE.drivers = mapKycDriverRecords(driverPayload);
                     STATE.driverLoadError = null;
                     kycDriverListLoaded = true;
-                    document.getElementById('kyc-reviewer-scope-notice')?.classList.remove('hidden');
                     setAdminConnectionStatus('kyc');
                 } catch (kycError) {
+                    applyAdminDataScope('kyc');
                     STATE.driverLoadError = kycError.message || 'Driver KYC list could not be loaded.';
                     console.warn('KYC-scoped driver list unavailable:', kycError);
                 }
+            }
+
+            if (STATE.adminDataScope === 'kyc') {
+                renderDriverTable();
+                return kycDriverListLoaded;
+            }
+
+            if (liveFeedLoaded) {
+                initWebSocket();
             }
 
             try {
@@ -7377,6 +7405,24 @@
             if (!STATE.adminToken) return;
             heartbeatCounter++;
             if (heartbeatCounter % 3 === 0) {
+                if (STATE.adminDataScope === 'kyc') {
+                    try {
+                        const driverResponse = await fetch('/api/v1/admin/drivers', {
+                            headers: { Authorization: 'Bearer ' + STATE.adminToken }
+                        });
+                        if (driverResponse.ok) {
+                            const driverPayload = await driverResponse.json();
+                            if (Array.isArray(driverPayload)) {
+                                STATE.drivers = mapKycDriverRecords(driverPayload);
+                                STATE.driverLoadError = null;
+                                renderDriverTable();
+                            }
+                        }
+                    } catch (error) {
+                        console.warn('KYC driver queue heartbeat unavailable:', error);
+                    }
+                    return;
+                }
                 try {
                     const headers = {};
                     if (STATE.adminToken) headers['Authorization'] = `Bearer ${STATE.adminToken}`;
@@ -7422,7 +7468,9 @@
             }
 
             // Map positions are updated only by persisted GPS telemetry.
-            renderMapMarkers();
+            if (STATE.adminDataScope !== 'kyc') {
+                renderMapMarkers();
+            }
         }
 
         async function refreshAllData() {
