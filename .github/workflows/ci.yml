@@ -127,6 +127,11 @@ jobs:
           SELECT 'CREATE ROLE service_role NOLOGIN BYPASSRLS'
           WHERE NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'service_role')
           \gexec
+
+          -- Match the production ACLs owned by the Alembic connection role.
+          ALTER DEFAULT PRIVILEGES FOR ROLE erickshaw_test IN SCHEMA public
+            GRANT TRUNCATE, REFERENCES, TRIGGER, MAINTAIN ON TABLES
+            TO anon, authenticated, service_role;
           SQL
 
       - name: Validate Alembic migrations against PostgreSQL 18

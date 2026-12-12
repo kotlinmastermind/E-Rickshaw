@@ -106,16 +106,21 @@ async def test_public_schema_tables_have_rls_and_no_supabase_client_grants():
 
 @pytest.mark.asyncio
 async def test_new_public_objects_do_not_receive_client_privileges_by_default():
-    """Default ACLs must keep newly created public tables/functions private."""
+    """Objects created by the migration/database owner must be private by default."""
     engine = create_async_engine(POSTGRES_TEST_URL, echo=False)
-    table_name = f"__public_acl_probe_{uuid.uuid4().hex}"
-    function_name = f"__public_acl_probe_{uuid.uuid4().hex}"
+    suffix = uuid.uuid4().hex
+    table_name = f"__public_acl_probe_{suffix}"
+    sequence_name = f"__public_acl_sequence_{suffix}"
+    function_name = f"__public_acl_function_{suffix}"
     try:
         async with engine.connect() as conn:
             transaction = await conn.begin()
             try:
                 await conn.execute(
                     text(f'CREATE TABLE public."{table_name}" (id integer PRIMARY KEY)')
+                )
+                await conn.execute(
+                    text(f'CREATE SEQUENCE public."{sequence_name}"')
                 )
                 await conn.execute(
                     text(
@@ -152,7 +157,28 @@ async def test_new_public_objects_do_not_receive_client_privileges_by_default():
                         )
                     )
                 ).scalar_one()
-                assert table_grants == 0
+                assert table_grants == 0, "Client table grants leaked for the migration owner"
+
+                sequence_grants = (
+                    await conn.execute(
+                        text(
+                            f"""
+                            SELECT count(*)
+                            FROM (
+                                VALUES
+                                    ('anon', 'USAGE'), ('anon', 'SELECT'), ('anon', 'UPDATE'),
+                                    ('authenticated', 'USAGE'), ('authenticated', 'SELECT'), ('authenticated', 'UPDATE'),
+                                    ('service_role', 'USAGE'), ('service_role', 'SELECT'), ('service_role', 'UPDATE')
+                            ) AS requested(role_name, privilege_name)
+                            WHERE has_sequence_privilege(
+                                requested.role_name, 'public."{sequence_name}"',
+                                requested.privilege_name
+                            )
+                            """
+                        )
+                    )
+                ).scalar_one()
+                assert sequence_grants == 0, "Client sequence grants leaked for the migration owner"
 
                 function_grants = (
                     await conn.execute(
@@ -166,7 +192,7 @@ async def test_new_public_objects_do_not_receive_client_privileges_by_default():
                         )
                     )
                 ).scalar_one()
-                assert function_grants is False
+                assert function_grants is False, "Client function EXECUTE leaked for the migration owner"
             finally:
                 await transaction.rollback()
     finally:

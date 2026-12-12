@@ -20,7 +20,7 @@ _BASELINE_RLS_TABLES = {"users", "support_ticket_escalation_logs"}
 def _postgres_context():
     bind = op.get_bind()
     if bind.dialect.name != "postgresql":
-        return None, None, []
+        return None, None, [], []
     current_role = bind.execute(sa.text("SELECT current_user")).scalar_one()
     quote = bind.dialect.identifier_preparer.quote
     role_identifier = quote(current_role)
@@ -33,11 +33,16 @@ def _postgres_context():
         ).scalars()
     )
     quoted_client_roles = [quote(role) for role in _CLIENT_ROLES if role in existing_roles]
-    return bind, role_identifier, quoted_client_roles
+
+    # ALTER DEFAULT PRIVILEGES is limited to the current role and roles of
+    # which it is a member. In production, postgres is not a member of
+    # supabase_admin, so do not assume it can rewrite that role's defaults.
+    quoted_default_owners = [quote(current_role)]
+    return bind, role_identifier, quoted_client_roles, quoted_default_owners
 
 
 def upgrade() -> None:
-    bind, migration_role, client_roles = _postgres_context()
+    bind, migration_role, client_roles, default_owner_roles = _postgres_context()
     if bind is None:
         return
 
@@ -53,49 +58,69 @@ def upgrade() -> None:
             f"REVOKE ALL PRIVILEGES ON ALL FUNCTIONS IN SCHEMA public FROM {roles_sql}"
         )
 
-        # Future objects created by the migration/database owner must be opt-in.
-        op.execute(
-            f"ALTER DEFAULT PRIVILEGES FOR ROLE {migration_role} IN SCHEMA public "
-            f"REVOKE ALL PRIVILEGES ON TABLES FROM {roles_sql}"
-        )
-        op.execute(
-            f"ALTER DEFAULT PRIVILEGES FOR ROLE {migration_role} IN SCHEMA public "
-            f"REVOKE ALL PRIVILEGES ON FUNCTIONS FROM {roles_sql}"
-        )
+        # Future tables, sequences and functions created by the current
+        # Alembic/database role must be opt-in. PostgreSQL only permits changing
+        # another role's defaults when the current role is a member of it.
+        for default_owner in default_owner_roles:
+            op.execute(
+                f"ALTER DEFAULT PRIVILEGES FOR ROLE {default_owner} IN SCHEMA public "
+                f"REVOKE ALL PRIVILEGES ON TABLES FROM {roles_sql}"
+            )
+            op.execute(
+                f"ALTER DEFAULT PRIVILEGES FOR ROLE {default_owner} IN SCHEMA public "
+                f"REVOKE ALL PRIVILEGES ON SEQUENCES FROM {roles_sql}"
+            )
+            op.execute(
+                f"ALTER DEFAULT PRIVILEGES FOR ROLE {default_owner} IN SCHEMA public "
+                f"REVOKE ALL PRIVILEGES ON FUNCTIONS FROM {roles_sql}"
+            )
 
-    # PostgreSQL grants EXECUTE on new functions to PUBLIC by default. The
-    # platform has no Supabase RPC business API; future routines need explicit
-    # grants after an access review. This default is global for this owner role.
+    # PostgreSQL grants EXECUTE on new functions to PUBLIC by default. Remove
+    # that default for the migration role so future app-owned RPCs are private.
     op.execute("REVOKE ALL PRIVILEGES ON ALL FUNCTIONS IN SCHEMA public FROM PUBLIC")
-    op.execute(
-        f"ALTER DEFAULT PRIVILEGES FOR ROLE {migration_role} "
-        "REVOKE EXECUTE ON FUNCTIONS FROM PUBLIC"
-    )
+    for default_owner in default_owner_roles:
+        op.execute(
+            f"ALTER DEFAULT PRIVILEGES FOR ROLE {default_owner} "
+            "REVOKE EXECUTE ON FUNCTIONS FROM PUBLIC"
+        )
 
     # Defense in depth: a missing/accidental future GRANT must not expose rows.
     # RLS is intentionally policy-free here because application data operations
     # are performed by the trusted FastAPI database owner, not client JWT roles.
-    table_names = bind.execute(
-        sa.text(
-            """
-            SELECT c.relname
-            FROM pg_class AS c
-            JOIN pg_namespace AS n ON n.oid = c.relnamespace
-            WHERE n.nspname = 'public'
-              AND c.relkind IN ('r', 'p')
-            ORDER BY c.relname
-            """
-        )
-    ).scalars()
+    table_names = list(
+        bind.execute(
+            sa.text(
+                """
+                SELECT c.relname
+                FROM pg_class AS c
+                JOIN pg_namespace AS n ON n.oid = c.relnamespace
+                WHERE n.nspname = 'public'
+                  AND c.relkind IN ('r', 'p')
+                ORDER BY c.relname
+                """
+            )
+        ).scalars()
+    )
     quote = bind.dialect.identifier_preparer.quote
-    for table_name in table_names:
-        op.execute(
-            f"ALTER TABLE public.{quote(table_name)} ENABLE ROW LEVEL SECURITY"
-        )
+
+    # Do not accumulate ACCESS EXCLUSIVE locks across the schema while live
+    # booking/dispatch transactions are active. Each ALTER TABLE is committed
+    # independently, releasing its relation lock before the next table. This
+    # also makes an interrupted retry safe: ENABLE ROW LEVEL SECURITY is
+    # idempotent, and the Alembic version remains unchanged until completion.
+    with op.get_context().autocommit_block():
+        op.execute("SET lock_timeout = '5s'")
+        try:
+            for table_name in table_names:
+                op.execute(
+                    f"ALTER TABLE public.{quote(table_name)} ENABLE ROW LEVEL SECURITY"
+                )
+        finally:
+            op.execute("RESET lock_timeout")
 
 
 def downgrade() -> None:
-    bind, migration_role, client_roles = _postgres_context()
+    bind, migration_role, client_roles, default_owner_roles = _postgres_context()
     if bind is None:
         return
 
@@ -132,13 +157,17 @@ def downgrade() -> None:
         op.execute(
             f"GRANT {table_privileges} ON ALL TABLES IN SCHEMA public TO {roles_sql}"
         )
+        # Restore only defaults owned by the migration role. A deployment
+        # role cannot restore or change another owner's defaults without
+        # membership in that role.
         op.execute(
             f"ALTER DEFAULT PRIVILEGES FOR ROLE {migration_role} IN SCHEMA public "
             f"GRANT {table_privileges} ON TABLES TO {roles_sql}"
         )
 
     op.execute("GRANT ALL PRIVILEGES ON ALL FUNCTIONS IN SCHEMA public TO PUBLIC")
-    op.execute(
-        f"ALTER DEFAULT PRIVILEGES FOR ROLE {migration_role} "
-        "GRANT EXECUTE ON FUNCTIONS TO PUBLIC"
-    )
+    for default_owner in default_owner_roles:
+        op.execute(
+            f"ALTER DEFAULT PRIVILEGES FOR ROLE {default_owner} "
+            "GRANT EXECUTE ON FUNCTIONS TO PUBLIC"
+        )
