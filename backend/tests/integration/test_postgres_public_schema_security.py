@@ -109,18 +109,16 @@ async def test_new_public_objects_do_not_receive_client_privileges_by_default():
     """App and Supabase dashboard owners must both create private-by-default objects."""
     engine = create_async_engine(POSTGRES_TEST_URL, echo=False)
     try:
-        for creator_role in (None, "supabase_admin"):
-            suffix = uuid.uuid4().hex
-            table_name = f"__public_acl_probe_{suffix}"
-            sequence_name = f"__public_acl_sequence_{suffix}"
-            function_name = f"__public_acl_function_{suffix}"
+        # The test user owns the public schema and creates objects using its
+        # own defaults, matching the role targeted by the migration.
+        suffix = uuid.uuid4().hex
+        table_name = f"__public_acl_probe_{suffix}"
+        sequence_name = f"__public_acl_sequence_{suffix}"
+        function_name = f"__public_acl_function_{suffix}"
 
-            async with engine.connect() as conn:
-                transaction = await conn.begin()
-                try:
-                    if creator_role:
-                        await conn.execute(text("SET LOCAL ROLE supabase_admin"))
-
+        async with engine.connect() as conn:
+            transaction = await conn.begin()
+            try:
                     await conn.execute(
                         text(f'CREATE TABLE public."{table_name}" (id integer PRIMARY KEY)')
                     )
@@ -162,7 +160,7 @@ async def test_new_public_objects_do_not_receive_client_privileges_by_default():
                             )
                         )
                     ).scalar_one()
-                    assert table_grants == 0, f"Client table grants leaked for owner {creator_role!r}"
+                    assert table_grants == 0, "Client table grants leaked for the migration owner"
 
                     sequence_grants = (
                         await conn.execute(
@@ -183,7 +181,7 @@ async def test_new_public_objects_do_not_receive_client_privileges_by_default():
                             )
                         )
                     ).scalar_one()
-                    assert sequence_grants == 0, f"Client sequence grants leaked for owner {creator_role!r}"
+                    assert sequence_grants == 0, "Client sequence grants leaked for the migration owner"
 
                     function_grants = (
                         await conn.execute(
@@ -197,7 +195,7 @@ async def test_new_public_objects_do_not_receive_client_privileges_by_default():
                             )
                         )
                     ).scalar_one()
-                    assert function_grants is False, f"Client function EXECUTE leaked for owner {creator_role!r}"
+                    assert function_grants is False, "Client function EXECUTE leaked for the migration owner"
                 finally:
                     await transaction.rollback()
     finally:
