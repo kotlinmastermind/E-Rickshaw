@@ -177,8 +177,15 @@ class ServiceAreaService:
             raise HTTPException(status_code=400, detail="Valid pickup and destination coordinates are required.")
 
         if area_index is None:
-            from backend.application.services.route_area_index import get_route_area_index
-            area_index = await get_route_area_index(self.db)
+            from backend.application.services.route_area_index import get_route_area_index_for_bbox
+            area_index = await get_route_area_index_for_bbox(
+                self.db,
+                min(p_lat, d_lat),
+                max(p_lat, d_lat),
+                min(p_lng, d_lng),
+                max(p_lng, d_lng),
+                padding_deg=0.05,
+            )
 
         if restricted_polygons is None:
             restricted_zones = (await self.db.execute(
@@ -451,8 +458,15 @@ class ServiceAreaService:
         )
 
     async def resolve_point(self, latitude: float, longitude: float) -> Any:
-        from backend.application.services.route_area_index import get_route_area_index
-        area_index = await get_route_area_index(self.db)
+        from backend.application.services.route_area_index import get_route_area_index_for_bbox
+        area_index = await get_route_area_index_for_bbox(
+            self.db,
+            float(latitude),
+            float(latitude),
+            float(longitude),
+            float(longitude),
+            padding_deg=0.01,
+        )
         matches = area_index.active_matches(latitude, longitude)
         if not matches:
             raise HTTPException(status_code=400, detail="Location is outside every active operational service area.")
@@ -493,13 +507,8 @@ class ServiceAreaService:
             or str(getattr(zone, "workflow_status", "") or "").strip().upper() != "ACTIVE"
         ):
             raise HTTPException(status_code=409, detail="Ride service area is missing, unapproved, or inactive; dispatch is blocked.")
-        from backend.application.services.route_area_index import get_cached_route_area_index
-        cached_index = get_cached_route_area_index()
-        service_polygon = (
-            cached_index.cached_geometry_for(zone.id, getattr(zone, "updated_at", None))
-            if cached_index is not None
-            else None
-        )
+        from backend.application.services.route_area_index import get_cached_zone_geometry
+        service_polygon = get_cached_zone_geometry(zone.id, getattr(zone, "updated_at", None))
         if service_polygon is None:
             service_polygon = self._polygon(zone)
         if service_polygon is None:

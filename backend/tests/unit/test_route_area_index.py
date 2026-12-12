@@ -155,3 +155,78 @@ async def test_route_area_index_batches_load_offloads_build_and_caches_geometry(
     assert cached_poly is not None
     assert index.cached_geometry_for(z1.id, "stale-timestamp") is None
     invalidate_route_area_index_cache()
+
+
+@pytest.mark.asyncio
+async def test_route_area_index_for_bbox_prefilters_distant_zones_and_uses_lru(db_session):
+    import json
+    from datetime import datetime, timezone
+    from backend.application.services.route_area_index import (
+        get_cached_zone_geometry,
+        get_route_area_index_for_bbox,
+        invalidate_route_area_index_cache,
+    )
+    from backend.domain.models import GeofenceZone
+
+    invalidate_route_area_index_cache()
+    now = datetime.now(timezone.utc)
+    near = GeofenceZone(
+        id="zone-near-bbox",
+        name="Near Bbox Area",
+        zone_type="SERVICE_AREA",
+        city_code="NEAR_BBOX",
+        state_code="BR",
+        is_active=True,
+        workflow_status="ACTIVE",
+        updated_at=now,
+        coordinates_json=json.dumps({
+            "type": "Polygon",
+            "coordinates": [[[74.0, 21.0], [74.2, 21.0], [74.2, 21.2], [74.0, 21.2], [74.0, 21.0]]],
+        }),
+    )
+    far = GeofenceZone(
+        id="zone-far-bbox",
+        name="Far Bbox Area",
+        zone_type="SERVICE_AREA",
+        city_code="FAR_BBOX",
+        state_code="JK",
+        is_active=True,
+        workflow_status="ACTIVE",
+        updated_at=now,
+        coordinates_json=json.dumps({
+            "type": "Polygon",
+            "coordinates": [[[77.0, 33.0], [77.5, 33.0], [77.5, 33.5], [77.0, 33.5], [77.0, 33.0]]],
+        }),
+    )
+    db_session.add_all([near, far])
+    await db_session.commit()
+
+    # Model listener populates bbox automatically on insert.
+    assert near.bbox_min_lat == pytest.approx(21.0)
+    assert near.bbox_max_lng == pytest.approx(74.2)
+
+    sub_index = await get_route_area_index_for_bbox(
+        db_session,
+        min_lat=21.05,
+        max_lat=21.15,
+        min_lng=74.05,
+        max_lng=74.15,
+        padding_deg=0.01,
+    )
+    ids = {area.id for area in sub_index.active}
+    assert near.id in ids
+    assert far.id not in ids
+    assert get_cached_zone_geometry(near.id, near.updated_at) is not None
+    assert get_cached_zone_geometry(far.id, far.updated_at) is None
+
+    # Second call within the same bbox reuses LRU entry cleanly.
+    sub_index_2 = await get_route_area_index_for_bbox(
+        db_session,
+        min_lat=21.05,
+        max_lat=21.15,
+        min_lng=74.05,
+        max_lng=74.15,
+        padding_deg=0.01,
+    )
+    assert {area.id for area in sub_index_2.active} == ids
+    invalidate_route_area_index_cache()

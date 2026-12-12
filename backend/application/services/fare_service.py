@@ -221,11 +221,22 @@ class FareService:
         dest_lng: float,
         city_code: Optional[str] = None,
     ) -> _RoutePricingContext:
-        from backend.application.services.route_area_index import get_route_area_index
+        from backend.application.services.route_area_index import get_route_area_index_for_bbox
         from backend.application.services.service_area_service import ServiceAreaService
 
         area_service = ServiceAreaService(self.db)
-        area_index = await get_route_area_index(self.db)
+        init_min_lat = min(pickup_lat, dest_lat)
+        init_max_lat = max(pickup_lat, dest_lat)
+        init_min_lng = min(pickup_lng, dest_lng)
+        init_max_lng = max(pickup_lng, dest_lng)
+        area_index = await get_route_area_index_for_bbox(
+            self.db,
+            init_min_lat,
+            init_max_lat,
+            init_min_lng,
+            init_max_lng,
+            padding_deg=0.05,
+        )
         # Load restricted zones once and reuse across pre- and post-route serviceability checks.
         restricted_zones = (await self.db.execute(
             select(GeofenceZone).where(
@@ -254,6 +265,32 @@ class FareService:
         )
         resolved_city = preliminary.origin_city_code
         route = await self.maps_provider.get_route(pickup_lat, pickup_lng, dest_lat, dest_lng)
+
+        # Expand the spatial bbox if the road route detours outside the pickup-to-destination box.
+        route_points_raw = getattr(route, "points", None)
+        if isinstance(route_points_raw, list) and len(route_points_raw) >= 2:
+            lats = [float(pickup_lat), float(dest_lat)]
+            lngs = [float(pickup_lng), float(dest_lng)]
+            for pt in route_points_raw:
+                if isinstance(pt, dict) and pt.get("latitude") is not None and pt.get("longitude") is not None:
+                    lats.append(float(pt["latitude"]))
+                    lngs.append(float(pt["longitude"]))
+            r_min_lat, r_max_lat = min(lats), max(lats)
+            r_min_lng, r_max_lng = min(lngs), max(lngs)
+            if (
+                r_min_lat < init_min_lat - 0.05
+                or r_max_lat > init_max_lat + 0.05
+                or r_min_lng < init_min_lng - 0.05
+                or r_max_lng > init_max_lng + 0.05
+            ):
+                area_index = await get_route_area_index_for_bbox(
+                    self.db,
+                    r_min_lat,
+                    r_max_lat,
+                    r_min_lng,
+                    r_max_lng,
+                    padding_deg=0.02,
+                )
 
         serviceability = await area_service.evaluate_route_serviceability(
             pickup_lat=pickup_lat,

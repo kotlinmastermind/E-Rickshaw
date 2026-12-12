@@ -18,7 +18,7 @@ import math
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional, Tuple
 
-from sqlalchemy import desc, func, or_, select
+from sqlalchemy import and_, desc, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.application.services.road_eta_service import road_eta_service
@@ -571,8 +571,20 @@ class GeofenceService:
         longitude: float,
         ride_id: Optional[str] = None
     ) -> List[Dict[str, Any]]:
-        # Fetch active geofences
-        stmt = select(GeofenceZone).where(GeofenceZone.is_active.is_(True))
+        # Fetch active geofences overlapping the driver's coordinate bbox (or missing bbox).
+        bbox_filter = or_(
+            GeofenceZone.bbox_min_lat.is_(None),
+            GeofenceZone.bbox_max_lat.is_(None),
+            GeofenceZone.bbox_min_lng.is_(None),
+            GeofenceZone.bbox_max_lng.is_(None),
+            and_(
+                GeofenceZone.bbox_max_lat >= latitude,
+                GeofenceZone.bbox_min_lat <= latitude,
+                GeofenceZone.bbox_max_lng >= longitude,
+                GeofenceZone.bbox_min_lng <= longitude,
+            ),
+        )
+        stmt = select(GeofenceZone).where(GeofenceZone.is_active.is_(True), bbox_filter)
         res = await db.execute(stmt)
         zones = res.scalars().all()
 
