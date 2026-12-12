@@ -128,15 +128,31 @@ async def test_new_public_objects_do_not_receive_client_privileges_by_default():
                     await conn.execute(
                         text(
                             f"""
-                            SELECT
-                                has_table_privilege('anon', 'public."{table_name}"', 'SELECT')
-                                OR has_table_privilege('authenticated', 'public."{table_name}"', 'SELECT')
-                                OR has_table_privilege('service_role', 'public."{table_name}"', 'SELECT')
+                            SELECT count(*)
+                            FROM (
+                                VALUES
+                                    ('anon', 'SELECT'), ('anon', 'INSERT'),
+                                    ('anon', 'UPDATE'), ('anon', 'DELETE'),
+                                    ('anon', 'TRUNCATE'), ('anon', 'REFERENCES'),
+                                    ('anon', 'TRIGGER'), ('anon', 'MAINTAIN'),
+                                    ('authenticated', 'SELECT'), ('authenticated', 'INSERT'),
+                                    ('authenticated', 'UPDATE'), ('authenticated', 'DELETE'),
+                                    ('authenticated', 'TRUNCATE'), ('authenticated', 'REFERENCES'),
+                                    ('authenticated', 'TRIGGER'), ('authenticated', 'MAINTAIN'),
+                                    ('service_role', 'SELECT'), ('service_role', 'INSERT'),
+                                    ('service_role', 'UPDATE'), ('service_role', 'DELETE'),
+                                    ('service_role', 'TRUNCATE'), ('service_role', 'REFERENCES'),
+                                    ('service_role', 'TRIGGER'), ('service_role', 'MAINTAIN')
+                            ) AS requested(role_name, privilege_name)
+                            WHERE has_table_privilege(
+                                requested.role_name, 'public."{table_name}"',
+                                requested.privilege_name
+                            )
                             """
                         )
                     )
                 ).scalar_one()
-                assert table_grants is False
+                assert table_grants == 0
 
                 function_grants = (
                     await conn.execute(
