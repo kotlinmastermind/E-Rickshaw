@@ -14,7 +14,7 @@ from backend.domain.models import (
     User, Session, DriverProfile, CustomerProfile, Ride, VehicleCategory,
     DriverAvailability, DriverLocation, FareRule, Vehicle, DriverVehicleAssignment, DriverDocument,
     AdministrativeAuditLog, CustomerKycDocument, CustomerKycAuditLog, GeofenceZone, RideAssignment,
-    MultiCityOperatingConfig, AuditLog
+    MultiCityOperatingConfig, AuditLog, AdminInvitation, AdminRole, AdminUserRole
 )
 from backend.infrastructure.security.crypto import create_jwt_token, decode_jwt_token,hash_secret , verify_password
 from backend.application.services.admin_service import AdminService
@@ -2889,6 +2889,70 @@ async def admin_generate_corporate_invoice(
         corporate_id=payload.corporate_id,
         billing_period=payload.billing_period
     )
+
+class AdminInvitationPayload(BaseModel):
+    full_name: str = Field(..., min_length=2, max_length=128)
+    email: str = Field(..., min_length=5, max_length=255, pattern=r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+    phone_number: str = Field(..., min_length=10, max_length=20)
+
+
+@router.post("/admin-invitations", status_code=201)
+async def create_admin_invitation(
+    payload: AdminInvitationPayload,
+    request: Request,
+    admin: User = Depends(get_current_admin),
+    db: AsyncSession = Depends(get_db),
+):
+    """Only a Super Administrator may invite a least-privilege KYC reviewer."""
+    assigned = (await db.execute(select(AdminRole).join(AdminUserRole, AdminUserRole.role_id == AdminRole.id).where(AdminUserRole.user_id == admin.id))).scalars().all()
+    if not any(role.is_superuser for role in assigned):
+        raise HTTPException(status_code=403, detail="Only a Super Administrator can invite administrators.")
+
+    email = payload.email.strip().lower()
+    phone = payload.phone_number.strip()
+    digits = "".join(ch for ch in phone if ch in "0123456789")
+    if len(digits) == 10:
+        phone = "+91" + digits
+    elif len(digits) == 12 and digits.startswith("91"):
+        phone = "+" + digits
+    elif not phone.startswith("+") or len(digits) < 10:
+        raise HTTPException(status_code=422, detail="Provide a valid phone number in E.164 or 10-digit format.")
+
+    existing = (await db.execute(
+        select(User).where(
+            (func.lower(User.email) == email)
+            | (User.phone_number == phone)
+            | (User.phone_number.endswith(digits[-10:]))
+        ).limit(1)
+    )).scalars().first()
+    if existing:
+        raise HTTPException(status_code=409, detail="An account already exists for this email or phone number.")
+    role = (await db.execute(select(AdminRole).where(AdminRole.name == "KYC Reviewer", AdminRole.is_superuser.is_(False)))).scalar_one_or_none()
+    if not role:
+        raise HTTPException(status_code=503, detail="KYC Reviewer role is not provisioned. Apply the admin RBAC migration first.")
+
+    import secrets
+    from datetime import timedelta
+    from backend.infrastructure.security.crypto import hash_secret
+    user = User(phone_number=phone, email=email, full_name=payload.full_name.strip(), role="admin", is_active=False, is_verified=False, email_verified=False, password_hash=None, mfa_enabled=False)
+    db.add(user)
+    try:
+        await db.flush()
+    except IntegrityError as exc:
+        await db.rollback()
+        raise HTTPException(status_code=409, detail="An account already exists for this email or phone number.") from exc
+    db.add(AdminUserRole(user_id=user.id, role_id=role.id, assigned_by=admin.id))
+    raw_token = secrets.token_urlsafe(32)
+    invitation = AdminInvitation(user_id=user.id, token_hash=hash_secret(raw_token), expires_at=datetime.now(timezone.utc) + timedelta(hours=24), created_by=admin.id)
+    db.add(invitation)
+    db.add(AuditLog(actor_id=admin.id, actor_role="admin", action="ADMIN_INVITATION_CREATED", target_resource="admin_invitations", target_id=invitation.id, status="SUCCESS", ip_address=request.client.host if request.client else None, user_agent=request.headers.get("user-agent"), metadata_json=json.dumps({"email": email, "role": role.name, "expires_in_hours": 24})))
+    try:
+        await db.commit()
+    except IntegrityError as exc:
+        await db.rollback()
+        raise HTTPException(status_code=409, detail="An administrator invitation already exists for this account.") from exc
+    return {"invitation_token": raw_token, "expires_in_seconds": 86400, "email": email, "role": role.name, "message": "Share this one-time token with the invitee through a verified private channel. The token is not emailed or logged and is shown only once. The invitee must set a password and then enroll administrator MFA before console access."}
+
 
 @router.get("/roles")
 async def list_admin_roles(
