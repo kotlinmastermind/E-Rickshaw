@@ -108,95 +108,92 @@ async def test_public_schema_tables_have_rls_and_no_supabase_client_grants():
 async def test_new_public_objects_do_not_receive_client_privileges_by_default():
     """Objects created by the migration/database owner must be private by default."""
     engine = create_async_engine(POSTGRES_TEST_URL, echo=False)
+    suffix = uuid.uuid4().hex
+    table_name = f"__public_acl_probe_{suffix}"
+    sequence_name = f"__public_acl_sequence_{suffix}"
+    function_name = f"__public_acl_function_{suffix}"
     try:
-        # The test user owns the public schema and creates objects using its
-        # own defaults, matching the role targeted by the migration.
-        suffix = uuid.uuid4().hex
-        table_name = f"__public_acl_probe_{suffix}"
-        sequence_name = f"__public_acl_sequence_{suffix}"
-        function_name = f"__public_acl_function_{suffix}"
-
         async with engine.connect() as conn:
             transaction = await conn.begin()
             try:
-                    await conn.execute(
-                        text(f'CREATE TABLE public."{table_name}" (id integer PRIMARY KEY)')
+                await conn.execute(
+                    text(f'CREATE TABLE public."{table_name}" (id integer PRIMARY KEY)')
+                )
+                await conn.execute(
+                    text(f'CREATE SEQUENCE public."{sequence_name}"')
+                )
+                await conn.execute(
+                    text(
+                        f'CREATE FUNCTION public."{function_name}"() '
+                        "RETURNS integer LANGUAGE sql AS $$ SELECT 1 $$"
                     )
-                    await conn.execute(
-                        text(f'CREATE SEQUENCE public."{sequence_name}"')
-                    )
+                )
+
+                table_grants = (
                     await conn.execute(
                         text(
-                            f'CREATE FUNCTION public."{function_name}"() '
-                            "RETURNS integer LANGUAGE sql AS $$ SELECT 1 $$"
+                            f"""
+                            SELECT count(*)
+                            FROM (
+                                VALUES
+                                    ('anon', 'SELECT'), ('anon', 'INSERT'),
+                                    ('anon', 'UPDATE'), ('anon', 'DELETE'),
+                                    ('anon', 'TRUNCATE'), ('anon', 'REFERENCES'),
+                                    ('anon', 'TRIGGER'), ('anon', 'MAINTAIN'),
+                                    ('authenticated', 'SELECT'), ('authenticated', 'INSERT'),
+                                    ('authenticated', 'UPDATE'), ('authenticated', 'DELETE'),
+                                    ('authenticated', 'TRUNCATE'), ('authenticated', 'REFERENCES'),
+                                    ('authenticated', 'TRIGGER'), ('authenticated', 'MAINTAIN'),
+                                    ('service_role', 'SELECT'), ('service_role', 'INSERT'),
+                                    ('service_role', 'UPDATE'), ('service_role', 'DELETE'),
+                                    ('service_role', 'TRUNCATE'), ('service_role', 'REFERENCES'),
+                                    ('service_role', 'TRIGGER'), ('service_role', 'MAINTAIN')
+                            ) AS requested(role_name, privilege_name)
+                            WHERE has_table_privilege(
+                                requested.role_name, 'public."{table_name}"',
+                                requested.privilege_name
+                            )
+                            """
                         )
                     )
+                ).scalar_one()
+                assert table_grants == 0, "Client table grants leaked for the migration owner"
 
-                    table_grants = (
-                        await conn.execute(
-                            text(
-                                f"""
-                                SELECT count(*)
-                                FROM (
-                                    VALUES
-                                        ('anon', 'SELECT'), ('anon', 'INSERT'),
-                                        ('anon', 'UPDATE'), ('anon', 'DELETE'),
-                                        ('anon', 'TRUNCATE'), ('anon', 'REFERENCES'),
-                                        ('anon', 'TRIGGER'), ('anon', 'MAINTAIN'),
-                                        ('authenticated', 'SELECT'), ('authenticated', 'INSERT'),
-                                        ('authenticated', 'UPDATE'), ('authenticated', 'DELETE'),
-                                        ('authenticated', 'TRUNCATE'), ('authenticated', 'REFERENCES'),
-                                        ('authenticated', 'TRIGGER'), ('authenticated', 'MAINTAIN'),
-                                        ('service_role', 'SELECT'), ('service_role', 'INSERT'),
-                                        ('service_role', 'UPDATE'), ('service_role', 'DELETE'),
-                                        ('service_role', 'TRUNCATE'), ('service_role', 'REFERENCES'),
-                                        ('service_role', 'TRIGGER'), ('service_role', 'MAINTAIN')
-                                ) AS requested(role_name, privilege_name)
-                                WHERE has_table_privilege(
-                                    requested.role_name, 'public."{table_name}"',
-                                    requested.privilege_name
-                                )
-                                """
+                sequence_grants = (
+                    await conn.execute(
+                        text(
+                            f"""
+                            SELECT count(*)
+                            FROM (
+                                VALUES
+                                    ('anon', 'USAGE'), ('anon', 'SELECT'), ('anon', 'UPDATE'),
+                                    ('authenticated', 'USAGE'), ('authenticated', 'SELECT'), ('authenticated', 'UPDATE'),
+                                    ('service_role', 'USAGE'), ('service_role', 'SELECT'), ('service_role', 'UPDATE')
+                            ) AS requested(role_name, privilege_name)
+                            WHERE has_sequence_privilege(
+                                requested.role_name, 'public."{sequence_name}"',
+                                requested.privilege_name
                             )
+                            """
                         )
-                    ).scalar_one()
-                    assert table_grants == 0, "Client table grants leaked for the migration owner"
+                    )
+                ).scalar_one()
+                assert sequence_grants == 0, "Client sequence grants leaked for the migration owner"
 
-                    sequence_grants = (
-                        await conn.execute(
-                            text(
-                                f"""
-                                SELECT count(*)
-                                FROM (
-                                    VALUES
-                                        ('anon', 'USAGE'), ('anon', 'SELECT'), ('anon', 'UPDATE'),
-                                        ('authenticated', 'USAGE'), ('authenticated', 'SELECT'), ('authenticated', 'UPDATE'),
-                                        ('service_role', 'USAGE'), ('service_role', 'SELECT'), ('service_role', 'UPDATE')
-                                ) AS requested(role_name, privilege_name)
-                                WHERE has_sequence_privilege(
-                                    requested.role_name, 'public."{sequence_name}"',
-                                    requested.privilege_name
-                                )
-                                """
-                            )
+                function_grants = (
+                    await conn.execute(
+                        text(
+                            f"""
+                            SELECT
+                                has_function_privilege('anon', 'public."{function_name}"()', 'EXECUTE')
+                                OR has_function_privilege('authenticated', 'public."{function_name}"()', 'EXECUTE')
+                                OR has_function_privilege('service_role', 'public."{function_name}"()', 'EXECUTE')
+                            """
                         )
-                    ).scalar_one()
-                    assert sequence_grants == 0, "Client sequence grants leaked for the migration owner"
-
-                    function_grants = (
-                        await conn.execute(
-                            text(
-                                f"""
-                                SELECT
-                                    has_function_privilege('anon', 'public."{function_name}"()', 'EXECUTE')
-                                    OR has_function_privilege('authenticated', 'public."{function_name}"()', 'EXECUTE')
-                                    OR has_function_privilege('service_role', 'public."{function_name}"()', 'EXECUTE')
-                                """
-                            )
-                        )
-                    ).scalar_one()
-                    assert function_grants is False, "Client function EXECUTE leaked for the migration owner"
-                finally:
-                    await transaction.rollback()
+                    )
+                ).scalar_one()
+                assert function_grants is False, "Client function EXECUTE leaked for the migration owner"
+            finally:
+                await transaction.rollback()
     finally:
         await engine.dispose()
