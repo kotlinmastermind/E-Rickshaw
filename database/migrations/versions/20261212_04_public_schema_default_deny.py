@@ -136,10 +136,6 @@ def downgrade() -> None:
             f"ALTER DEFAULT PRIVILEGES FOR ROLE {migration_role} IN SCHEMA public "
             f"GRANT {table_privileges} ON TABLES TO {roles_sql}"
         )
-        op.execute(
-            f"ALTER DEFAULT PRIVILEGES FOR ROLE {migration_role} IN SCHEMA public "
-            f"GRANT EXECUTE ON FUNCTIONS TO {roles_sql}"
-        )
 
     op.execute("GRANT ALL PRIVILEGES ON ALL FUNCTIONS IN SCHEMA public TO PUBLIC")
     op.execute(
