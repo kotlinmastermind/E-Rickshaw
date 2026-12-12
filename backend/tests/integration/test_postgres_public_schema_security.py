@@ -106,68 +106,99 @@ async def test_public_schema_tables_have_rls_and_no_supabase_client_grants():
 
 @pytest.mark.asyncio
 async def test_new_public_objects_do_not_receive_client_privileges_by_default():
-    """Default ACLs must keep newly created public tables/functions private."""
+    """App and Supabase dashboard owners must both create private-by-default objects."""
     engine = create_async_engine(POSTGRES_TEST_URL, echo=False)
-    table_name = f"__public_acl_probe_{uuid.uuid4().hex}"
-    function_name = f"__public_acl_probe_{uuid.uuid4().hex}"
     try:
-        async with engine.connect() as conn:
-            transaction = await conn.begin()
-            try:
-                await conn.execute(
-                    text(f'CREATE TABLE public."{table_name}" (id integer PRIMARY KEY)')
-                )
-                await conn.execute(
-                    text(
-                        f'CREATE FUNCTION public."{function_name}"() '
-                        "RETURNS integer LANGUAGE sql AS $$ SELECT 1 $$"
-                    )
-                )
+        for creator_role in (None, "supabase_admin"):
+            suffix = uuid.uuid4().hex
+            table_name = f"__public_acl_probe_{suffix}"
+            sequence_name = f"__public_acl_sequence_{suffix}"
+            function_name = f"__public_acl_function_{suffix}"
 
-                table_grants = (
+            async with engine.connect() as conn:
+                transaction = await conn.begin()
+                try:
+                    if creator_role:
+                        await conn.execute(text("SET LOCAL ROLE supabase_admin"))
+
+                    await conn.execute(
+                        text(f'CREATE TABLE public."{table_name}" (id integer PRIMARY KEY)')
+                    )
+                    await conn.execute(
+                        text(f'CREATE SEQUENCE public."{sequence_name}"')
+                    )
                     await conn.execute(
                         text(
-                            f"""
-                            SELECT count(*)
-                            FROM (
-                                VALUES
-                                    ('anon', 'SELECT'), ('anon', 'INSERT'),
-                                    ('anon', 'UPDATE'), ('anon', 'DELETE'),
-                                    ('anon', 'TRUNCATE'), ('anon', 'REFERENCES'),
-                                    ('anon', 'TRIGGER'), ('anon', 'MAINTAIN'),
-                                    ('authenticated', 'SELECT'), ('authenticated', 'INSERT'),
-                                    ('authenticated', 'UPDATE'), ('authenticated', 'DELETE'),
-                                    ('authenticated', 'TRUNCATE'), ('authenticated', 'REFERENCES'),
-                                    ('authenticated', 'TRIGGER'), ('authenticated', 'MAINTAIN'),
-                                    ('service_role', 'SELECT'), ('service_role', 'INSERT'),
-                                    ('service_role', 'UPDATE'), ('service_role', 'DELETE'),
-                                    ('service_role', 'TRUNCATE'), ('service_role', 'REFERENCES'),
-                                    ('service_role', 'TRIGGER'), ('service_role', 'MAINTAIN')
-                            ) AS requested(role_name, privilege_name)
-                            WHERE has_table_privilege(
-                                requested.role_name, 'public."{table_name}"',
-                                requested.privilege_name
+                            f'CREATE FUNCTION public."{function_name}"() '
+                            "RETURNS integer LANGUAGE sql AS $$ SELECT 1 $$"
+                        )
+                    )
+
+                    table_grants = (
+                        await conn.execute(
+                            text(
+                                f"""
+                                SELECT count(*)
+                                FROM (
+                                    VALUES
+                                        ('anon', 'SELECT'), ('anon', 'INSERT'),
+                                        ('anon', 'UPDATE'), ('anon', 'DELETE'),
+                                        ('anon', 'TRUNCATE'), ('anon', 'REFERENCES'),
+                                        ('anon', 'TRIGGER'), ('anon', 'MAINTAIN'),
+                                        ('authenticated', 'SELECT'), ('authenticated', 'INSERT'),
+                                        ('authenticated', 'UPDATE'), ('authenticated', 'DELETE'),
+                                        ('authenticated', 'TRUNCATE'), ('authenticated', 'REFERENCES'),
+                                        ('authenticated', 'TRIGGER'), ('authenticated', 'MAINTAIN'),
+                                        ('service_role', 'SELECT'), ('service_role', 'INSERT'),
+                                        ('service_role', 'UPDATE'), ('service_role', 'DELETE'),
+                                        ('service_role', 'TRUNCATE'), ('service_role', 'REFERENCES'),
+                                        ('service_role', 'TRIGGER'), ('service_role', 'MAINTAIN')
+                                ) AS requested(role_name, privilege_name)
+                                WHERE has_table_privilege(
+                                    requested.role_name, 'public."{table_name}"',
+                                    requested.privilege_name
+                                )
+                                """
                             )
-                            """
                         )
-                    )
-                ).scalar_one()
-                assert table_grants == 0
+                    ).scalar_one()
+                    assert table_grants == 0, f"Client table grants leaked for owner {creator_role!r}"
 
-                function_grants = (
-                    await conn.execute(
-                        text(
-                            f"""
-                            SELECT
-                                has_function_privilege('anon', 'public."{function_name}"()', 'EXECUTE')
-                                OR has_function_privilege('authenticated', 'public."{function_name}"()', 'EXECUTE')
-                                OR has_function_privilege('service_role', 'public."{function_name}"()', 'EXECUTE')
-                            """
+                    sequence_grants = (
+                        await conn.execute(
+                            text(
+                                f"""
+                                SELECT count(*)
+                                FROM (
+                                    VALUES
+                                        ('anon', 'USAGE'), ('anon', 'SELECT'), ('anon', 'UPDATE'),
+                                        ('authenticated', 'USAGE'), ('authenticated', 'SELECT'), ('authenticated', 'UPDATE'),
+                                        ('service_role', 'USAGE'), ('service_role', 'SELECT'), ('service_role', 'UPDATE')
+                                ) AS requested(role_name, privilege_name)
+                                WHERE has_sequence_privilege(
+                                    requested.role_name, 'public."{sequence_name}"',
+                                    requested.privilege_name
+                                )
+                                """
+                            )
                         )
-                    )
-                ).scalar_one()
-                assert function_grants is False
-            finally:
-                await transaction.rollback()
+                    ).scalar_one()
+                    assert sequence_grants == 0, f"Client sequence grants leaked for owner {creator_role!r}"
+
+                    function_grants = (
+                        await conn.execute(
+                            text(
+                                f"""
+                                SELECT
+                                    has_function_privilege('anon', 'public."{function_name}"()', 'EXECUTE')
+                                    OR has_function_privilege('authenticated', 'public."{function_name}"()', 'EXECUTE')
+                                    OR has_function_privilege('service_role', 'public."{function_name}"()', 'EXECUTE')
+                                """
+                            )
+                        )
+                    ).scalar_one()
+                    assert function_grants is False, f"Client function EXECUTE leaked for owner {creator_role!r}"
+                finally:
+                    await transaction.rollback()
     finally:
         await engine.dispose()
