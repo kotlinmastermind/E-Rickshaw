@@ -46,6 +46,24 @@ def upgrade():
     assert "ENABLE ROW LEVEL SECURITY" in errors[0]
 
 
+def test_rls_comment_does_not_satisfy_public_table_policy():
+    sources = {
+        "baseline.py": BASELINE,
+        "new_table.py": '''
+revision = "20261212_05"
+down_revision = "20261212_04"
+def upgrade():
+    op.create_table("ride_receipts")
+    # ALTER TABLE public.ride_receipts ENABLE ROW LEVEL SECURITY
+''',
+    }
+
+    errors = validate_migration_sources(sources)
+
+    assert len(errors) == 1
+    assert "ride_receipts" in errors[0]
+
+
 def test_public_table_migration_passes_with_explicit_rls():
     sources = {
         "baseline.py": BASELINE,
