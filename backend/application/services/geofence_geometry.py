@@ -169,6 +169,16 @@ def parse_stored_geometry(coordinates_json: str) -> BaseGeometry:
     return geometry
 
 
+def extract_geometry_bbox(coordinates_json: str) -> tuple[float, float, float, float] | None:
+    """Return (min_lat, max_lat, min_lng, max_lng) for valid boundary JSON, else None."""
+    try:
+        geometry = parse_stored_geometry(coordinates_json)
+    except (TypeError, ValueError, KeyError, json.JSONDecodeError):
+        return None
+    min_lng, min_lat, max_lng, max_lat = geometry.bounds
+    return (float(min_lat), float(max_lat), float(min_lng), float(max_lng))
+
+
 def geometry_to_geojson(geometry: BaseGeometry) -> dict[str, Any]:
     return mapping(geometry)
 

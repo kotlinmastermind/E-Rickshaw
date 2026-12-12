@@ -8,6 +8,7 @@ configured operational coverage.
 from __future__ import annotations
 
 import asyncio
+from collections import OrderedDict
 from datetime import datetime, timezone
 import math
 import time
@@ -16,7 +17,7 @@ from typing import Any, Optional
 
 from shapely.geometry import GeometryCollection, LineString, MultiLineString, Point
 from shapely.strtree import STRtree
-from sqlalchemy import select
+from sqlalchemy import and_, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from fastapi import HTTPException
 
@@ -25,8 +26,11 @@ from backend.domain.models import GeofenceZone, MultiCityOperatingConfig
 
 _CACHE_TTL_SECONDS = 300.0
 _REBUILD_FETCH_BATCH_SIZE = 100
+_ZONE_LRU_MAX_ENTRIES = 48
 _CACHE: Optional["RouteAreaIndex"] = None
 _CACHE_LOCK = asyncio.Lock()
+_ZONE_LRU: OrderedDict[str, tuple[tuple, IndexedArea]] = OrderedDict()
+_ZONE_LRU_LOCK = asyncio.Lock()
 
 
 def _utc_key(value: Any) -> str:
@@ -339,6 +343,11 @@ def _build_route_area_index_sync(
     )
 
 
+def get_cached_route_area_index() -> Optional[RouteAreaIndex]:
+    """Return the current in-process index snapshot without triggering a DB query."""
+    return _CACHE
+
+
 async def get_route_area_index(db: AsyncSession) -> RouteAreaIndex:
     """Build/reuse the spatial index without re-reading polygon JSON on cache hits.
 
@@ -445,11 +454,292 @@ async def get_route_area_index(db: AsyncSession) -> RouteAreaIndex:
         return _CACHE
 
 
-def get_cached_route_area_index() -> Optional[RouteAreaIndex]:
-    """Return the current in-process index snapshot without triggering a DB query."""
-    return _CACHE
+def _parse_single_zone_to_indexed_area(
+    zone: Any,
+    directory: dict[str, tuple[Any, Any]],
+) -> Optional[IndexedArea]:
+    if not zone.city_code or not zone.city_code.strip():
+        if zone.is_active:
+            raise HTTPException(503, f"Active service area '{zone.name}' has no city/district mapping.")
+        return None
+    status = str(getattr(zone, "workflow_status", "") or "").strip().upper()
+    if zone.is_active and status != "ACTIVE":
+        raise HTTPException(503, f"Active service area '{zone.name}' has inconsistent approval state.")
+    try:
+        geometry = parse_stored_geometry(zone.coordinates_json)
+    except (TypeError, ValueError, KeyError) as exc:
+        if zone.is_active:
+            raise HTTPException(503, f"Active service area '{zone.name}' has invalid district geometry.") from exc
+        return None
+    city_upper = zone.city_code.strip().upper()
+    district_code, district_name = directory.get(city_upper, (None, None))
+    area_ref = OperationalAreaRef(
+        id=zone.id,
+        name=zone.name,
+        city_code=city_upper,
+        state_code=(zone.state_code or "").strip().upper(),
+        is_active=bool(zone.is_active),
+        workflow_status=status,
+        max_trip_distance_km=float(getattr(zone, "max_trip_distance_km", 50.0) or 50.0),
+        allow_cross_area_trips=bool(getattr(zone, "allow_cross_area_trips", True)),
+        allow_inter_city_trips=bool(getattr(zone, "allow_inter_city_trips", True)),
+        allow_inter_state_trips=bool(getattr(zone, "allow_inter_state_trips", False)),
+        outside_destination_policy=str(getattr(zone, "outside_destination_policy", "DENY") or "DENY"),
+        max_outside_drop_distance_km=getattr(zone, "max_outside_drop_distance_km", None),
+    )
+    return IndexedArea(
+        id=zone.id,
+        name=zone.name,
+        city_code=city_upper,
+        state_code=(zone.state_code or "").strip().upper(),
+        district_code=str(district_code).strip().upper() if district_code else None,
+        district_name=district_name,
+        is_active=bool(zone.is_active),
+        workflow_status=status,
+        geometry=geometry,
+        zone=area_ref,
+    )
+
+
+def _assemble_route_area_index_sync(
+    cache_key: tuple,
+    loaded_at: float,
+    areas: list[IndexedArea],
+) -> RouteAreaIndex:
+    active: list[IndexedArea] = []
+    inactive: list[IndexedArea] = []
+    geometries_by_id: dict[str, Any] = {}
+    for area in areas:
+        geometries_by_id[area.id] = area.geometry
+        (active if area.is_active else inactive).append(area)
+
+    active_geometries = [area.geometry for area in active]
+    inactive_geometries = [area.geometry for area in inactive]
+    active_tree = STRtree(active_geometries) if active else None
+    inactive_tree = STRtree(inactive_geometries) if inactive else None
+    if active_tree is not None:
+        for i, area in enumerate(active):
+            for raw_j in active_tree.query(area.geometry, predicate="intersects"):
+                j = int(raw_j)
+                if j <= i:
+                    continue
+                other = active[j]
+                if area.geometry.touches(other.geometry):
+                    continue
+                if area.geometry.intersection(other.geometry).area > 1e-12:
+                    raise HTTPException(
+                        503,
+                        f"Active service areas '{area.name}' and '{other.name}' overlap; booking is blocked until GIS topology is reconciled.",
+                    )
+
+    return RouteAreaIndex(
+        cache_key=cache_key,
+        loaded_at=loaded_at,
+        active=active,
+        inactive=inactive,
+        active_tree=active_tree,
+        inactive_tree=inactive_tree,
+        active_geometries=active_geometries,
+        inactive_geometries=inactive_geometries,
+        geometries_by_id=geometries_by_id,
+    )
+
+
+def _parse_zones_sync(
+    zone_rows: list[Any],
+    directory: dict[str, tuple[Any, Any]],
+) -> list[IndexedArea]:
+    parsed: list[IndexedArea] = []
+    for zone in zone_rows:
+        area = _parse_single_zone_to_indexed_area(zone, directory)
+        if area is not None:
+            parsed.append(area)
+    return parsed
+
+
+def _zone_signature(row: Any, district_code: Any, district_name: Any) -> tuple:
+    return (
+        row.id,
+        row.name,
+        row.city_code or "",
+        row.state_code or "",
+        bool(row.is_active),
+        str(getattr(row, "workflow_status", "") or ""),
+        _utc_key(getattr(row, "updated_at", None)),
+        float(getattr(row, "max_trip_distance_km", 50.0) or 50.0),
+        bool(getattr(row, "allow_cross_area_trips", True)),
+        bool(getattr(row, "allow_inter_city_trips", True)),
+        bool(getattr(row, "allow_inter_state_trips", False)),
+        str(getattr(row, "outside_destination_policy", "DENY") or "DENY"),
+        getattr(row, "max_outside_drop_distance_km", None),
+        str(district_code or ""),
+        str(district_name or ""),
+    )
+
+
+async def get_route_area_index_for_bbox(
+    db: AsyncSession,
+    min_lat: float,
+    max_lat: float,
+    min_lng: float,
+    max_lng: float,
+    *,
+    padding_deg: float = 0.05,
+) -> RouteAreaIndex:
+    """Build a bounded-memory spatial index using only SERVICE_AREA zones intersecting the trip bbox.
+
+    Zones whose bounding box is NULL (legacy/un-backfilled rows) are also fetched so fail-closed
+    validation still runs even before a backfill. Parsed polygons are kept in a small process-local
+    LRU cache to stay well within low-memory container limits while serving sub-second route lookups.
+    """
+    lo_lat = float(min(min_lat, max_lat)) - float(padding_deg)
+    hi_lat = float(max(min_lat, max_lat)) + float(padding_deg)
+    lo_lng = float(min(min_lng, max_lng)) - float(padding_deg)
+    hi_lng = float(max(min_lng, max_lng)) + float(padding_deg)
+
+    bbox_filter = or_(
+        GeofenceZone.bbox_min_lat.is_(None),
+        GeofenceZone.bbox_max_lat.is_(None),
+        GeofenceZone.bbox_min_lng.is_(None),
+        GeofenceZone.bbox_max_lng.is_(None),
+        and_(
+            GeofenceZone.bbox_max_lat >= lo_lat,
+            GeofenceZone.bbox_min_lat <= hi_lat,
+            GeofenceZone.bbox_max_lng >= lo_lng,
+            GeofenceZone.bbox_min_lng <= hi_lng,
+        ),
+    )
+
+    candidate_meta = (
+        await db.execute(
+            select(
+                GeofenceZone.id,
+                GeofenceZone.name,
+                GeofenceZone.city_code,
+                GeofenceZone.state_code,
+                GeofenceZone.is_active,
+                GeofenceZone.workflow_status,
+                GeofenceZone.updated_at,
+                GeofenceZone.max_trip_distance_km,
+                GeofenceZone.allow_cross_area_trips,
+                GeofenceZone.allow_inter_city_trips,
+                GeofenceZone.allow_inter_state_trips,
+                GeofenceZone.outside_destination_policy,
+                GeofenceZone.max_outside_drop_distance_km,
+            )
+            .where(GeofenceZone.zone_type == "SERVICE_AREA", bbox_filter)
+            .order_by(GeofenceZone.id)
+        )
+    ).all()
+
+    city_codes = sorted({
+        str(row.city_code).strip().upper()
+        for row in candidate_meta
+        if row.city_code and row.city_code.strip()
+    })
+    directory: dict[str, tuple[Any, Any]] = {}
+    if city_codes:
+        dir_rows = (
+            await db.execute(
+                select(
+                    MultiCityOperatingConfig.city_code,
+                    MultiCityOperatingConfig.district_code,
+                    MultiCityOperatingConfig.district_name,
+                ).where(MultiCityOperatingConfig.city_code.in_(city_codes))
+            )
+        ).all()
+        directory = {
+            str(r.city_code).strip().upper(): (r.district_code, r.district_name)
+            for r in dir_rows
+            if r.city_code
+        }
+
+    cached_areas: dict[str, IndexedArea] = {}
+    missing_rows: list[Any] = []
+    expected_sigs: dict[str, tuple] = {}
+    async with _ZONE_LRU_LOCK:
+        for row in candidate_meta:
+            city_key = str(row.city_code or "").strip().upper()
+            d_code, d_name = directory.get(city_key, (None, None))
+            sig = _zone_signature(row, d_code, d_name)
+            expected_sigs[row.id] = sig
+            hit = _ZONE_LRU.get(row.id)
+            if hit is not None and hit[0] == sig:
+                _ZONE_LRU.move_to_end(row.id)
+                cached_areas[row.id] = hit[1]
+            else:
+                missing_rows.append(row)
+
+    newly_parsed: dict[str, IndexedArea] = {}
+    if missing_rows:
+        missing_ids = [row.id for row in missing_rows]
+        batch_size = 20
+        for idx in range(0, len(missing_ids), batch_size):
+            id_slice = missing_ids[idx : idx + batch_size]
+            zone_rows = (
+                await db.execute(
+                    select(
+                        GeofenceZone.id,
+                        GeofenceZone.name,
+                        GeofenceZone.city_code,
+                        GeofenceZone.state_code,
+                        GeofenceZone.is_active,
+                        GeofenceZone.workflow_status,
+                        GeofenceZone.updated_at,
+                        GeofenceZone.max_trip_distance_km,
+                        GeofenceZone.allow_cross_area_trips,
+                        GeofenceZone.allow_inter_city_trips,
+                        GeofenceZone.allow_inter_state_trips,
+                        GeofenceZone.outside_destination_policy,
+                        GeofenceZone.max_outside_drop_distance_km,
+                        GeofenceZone.coordinates_json,
+                    )
+                    .where(GeofenceZone.id.in_(id_slice))
+                    .order_by(GeofenceZone.id)
+                )
+            ).all()
+            parsed_slice = await asyncio.to_thread(_parse_zones_sync, zone_rows, directory)
+            for area in parsed_slice:
+                newly_parsed[area.id] = area
+
+        async with _ZONE_LRU_LOCK:
+            for row in missing_rows:
+                area = newly_parsed.get(row.id)
+                sig = expected_sigs[row.id]
+                if area is not None:
+                    _ZONE_LRU[row.id] = (sig, area)
+                    _ZONE_LRU.move_to_end(row.id)
+                    while len(_ZONE_LRU) > _ZONE_LRU_MAX_ENTRIES:
+                        _ZONE_LRU.popitem(last=False)
+
+    all_areas: list[IndexedArea] = []
+    for row in candidate_meta:
+        area = cached_areas.get(row.id) or newly_parsed.get(row.id)
+        if area is not None:
+            all_areas.append(area)
+
+    return await asyncio.to_thread(
+        _assemble_route_area_index_sync,
+        tuple(expected_sigs.get(row.id) for row in candidate_meta),
+        time.monotonic(),
+        all_areas,
+    )
+
+
+def get_cached_zone_geometry(zone_id: str, updated_at: Any) -> Any:
+    """Return a cached prepared geometry if present in either index cache with matching updated_at."""
+    cached = _CACHE.cached_geometry_for(zone_id, updated_at) if _CACHE is not None else None
+    if cached is not None:
+        return cached
+    hit = _ZONE_LRU.get(zone_id)
+    if hit is not None:
+        sig, area = hit
+        if len(sig) > 6 and sig[6] == _utc_key(updated_at):
+            return area.geometry
+    return None
 
 
 def invalidate_route_area_index_cache() -> None:
     global _CACHE
     _CACHE = None
+    _ZONE_LRU.clear()

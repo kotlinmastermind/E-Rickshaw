@@ -3,7 +3,7 @@ import secrets
 from datetime import datetime, timezone
 from typing import Optional, List
 from sqlalchemy import (
-    String, Integer, Float, Boolean, DateTime, ForeignKey, Text, Index, UniqueConstraint, CheckConstraint, text
+    String, Integer, Float, Boolean, DateTime, ForeignKey, Text, Index, UniqueConstraint, CheckConstraint, text, event
 )
 from sqlalchemy.orm import Mapped, mapped_column, relationship, relationship as orm_relationship
 from backend.infrastructure.database.session import Base
@@ -989,6 +989,10 @@ class GeofenceZone(Base):
     state_code: Mapped[Optional[str]] = mapped_column(String(8), nullable=True, index=True)
     zone_type: Mapped[str] = mapped_column(String(30), default="SERVICE_AREA")  # SERVICE_AREA, SURGE_ZONE, RESTRICTED
     coordinates_json: Mapped[str] = mapped_column(Text, nullable=False)  # legacy [{lat,lng}] ring or GeoJSON Polygon/MultiPolygon
+    bbox_min_lat: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    bbox_max_lat: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    bbox_min_lng: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    bbox_max_lng: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True)
     workflow_status: Mapped[str] = mapped_column(String(20), default="ACTIVE", server_default="ACTIVE", nullable=False, index=True)
     submitted_by: Mapped[Optional[str]] = mapped_column(String(36), nullable=True)
@@ -1014,7 +1018,33 @@ class GeofenceZone(Base):
             "name",
             "id",
         ),
+        Index(
+            "ix_geofence_zones_type_bbox",
+            "zone_type",
+            "bbox_min_lat",
+            "bbox_max_lat",
+            "bbox_min_lng",
+            "bbox_max_lng",
+        ),
     )
+
+
+@event.listens_for(GeofenceZone, "before_insert")
+@event.listens_for(GeofenceZone, "before_update")
+def _sync_geofence_zone_bbox(mapper, connection, target: GeofenceZone) -> None:
+    """Keep bounding-box columns synchronized with coordinates_json for spatial SQL prefiltering."""
+    raw = getattr(target, "coordinates_json", None)
+    if not raw:
+        return
+    from backend.application.services.geofence_geometry import extract_geometry_bbox
+    bbox = extract_geometry_bbox(raw)
+    if bbox is not None:
+        target.bbox_min_lat, target.bbox_max_lat, target.bbox_min_lng, target.bbox_max_lng = bbox
+    else:
+        target.bbox_min_lat = None
+        target.bbox_max_lat = None
+        target.bbox_min_lng = None
+        target.bbox_max_lng = None
 
 
 class SavedLocationPin(Base):
