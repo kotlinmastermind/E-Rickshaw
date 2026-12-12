@@ -39,6 +39,11 @@ def upgrade() -> None:
         op.create_index("ix_admin_invitations_token_hash", "admin_invitations", ["token_hash"], unique=True)
         op.create_index("ix_admin_invitations_expires_at", "admin_invitations", ["expires_at"])
 
+    # Revision 20261212_04 only enables RLS for tables that already exist.
+    # This table is introduced afterwards, so lock it down in this migration.
+    if bind.dialect.name == "postgresql":
+        op.execute("ALTER TABLE public.admin_invitations ENABLE ROW LEVEL SECURITY")
+
     if not {"admin_permissions", "admin_roles", "admin_role_permissions", "admin_user_roles"}.issubset(tables):
         raise RuntimeError("Admin RBAC tables are missing; cannot provision KYC Reviewer permissions.")
     for key, description, category in _PERMISSIONS:
