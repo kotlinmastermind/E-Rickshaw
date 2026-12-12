@@ -4857,7 +4857,6 @@
                         ? '<div class="text-[9px] font-bold text-emerald-glow mt-1">ACTIVE ASSIGNMENT</div>'
                         : '');
                 const safeDriverId = escHtml(driver.id || '');
-                const isPendingKyc = (driver.approval_status === 'PENDING' || driver.status === 'PENDING');
                 tr.innerHTML = `
                     <td class="py-3.5 px-4 font-semibold text-white flex items-center gap-2.5">
                         <div class="w-7 h-7 rounded-lg bg-surface flex items-center justify-center text-xs">👨‍✈️</div>
@@ -4879,15 +4878,14 @@
                     <td class="py-3.5 px-4">${dutyBadge}</td>
                     <td class="py-3.5 px-4">${kycBadge}</td>
                     <td class="py-3.5 px-4 text-right">
-                        ${isPendingKyc ? `
+                        <div class="flex flex-wrap justify-end gap-2">
                             <button type="button" data-review-kyc="${safeDriverId}" class="px-3 py-1 rounded-lg bg-cyan-glow text-black font-extrabold text-[11px] hover:opacity-90 transition-all shadow-sm">
-                                Review KYC
+                                View KYC &amp; Documents
                             </button>
-                        ` : `
                             <button type="button" data-locate-driver="${safeDriverId}" class="px-2.5 py-1 rounded-lg bg-surface hover:bg-card border border-border text-slate-300 hover:text-cyan-glow text-[11px] transition-all">
                                 Locate on Map
                             </button>
-                        `}
+                        </div>
                     </td>
                 `;
                 tr.querySelector('[data-review-kyc]')?.addEventListener('click', () => openKycModal(driver.id, driver.name, driver.phone, driver.category));
