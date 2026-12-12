@@ -20,7 +20,7 @@ _BASELINE_RLS_TABLES = {"users", "support_ticket_escalation_logs"}
 def _postgres_context():
     bind = op.get_bind()
     if bind.dialect.name != "postgresql":
-        return None, None, []
+        return None, None, [], []
     current_role = bind.execute(sa.text("SELECT current_user")).scalar_one()
     quote = bind.dialect.identifier_preparer.quote
     role_identifier = quote(current_role)
