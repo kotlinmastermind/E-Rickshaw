@@ -84,17 +84,21 @@ def _is_op_call(call: ast.Call, method: str) -> bool:
 
 
 def _static_strings(node: ast.AST) -> Iterable[str]:
-    for child in ast.walk(node):
-        if isinstance(child, ast.Constant) and isinstance(child.value, str):
-            yield child.value
-        elif isinstance(child, ast.JoinedStr):
-            # Keep literal pieces for diagnostics; interpolated identifiers are
-            # deliberately not guessed by this static policy check.
-            yield "".join(
-                value.value if isinstance(value, ast.Constant) and isinstance(value.value, str) else "{}"
-                for value in child.values
-            )
-
+    """Yield complete static SQL strings without splitting f-string expressions."""
+    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        yield node.value
+        return
+    if isinstance(node, ast.JoinedStr):
+        # Preserve the full SQL statement while marking interpolated values as
+        # dynamic. Never yield child constants separately: partial SQL such as
+        # "CREATE TABLE public." can otherwise be misread as a literal table.
+        yield "".join(
+            value.value if isinstance(value, ast.Constant) and isinstance(value.value, str) else "{}"
+            for value in node.values
+        )
+        return
+    for child in ast.iter_child_nodes(node):
+        yield from _static_strings(child)
 
 def _public_schema(schema_node: ast.AST | None, *, path: str, object_name: str) -> bool:
     if schema_node is None or (isinstance(schema_node, ast.Constant) and schema_node.value is None):
