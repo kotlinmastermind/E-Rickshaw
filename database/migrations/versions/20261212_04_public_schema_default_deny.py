@@ -58,9 +58,9 @@ def upgrade() -> None:
             f"REVOKE ALL PRIVILEGES ON ALL FUNCTIONS IN SCHEMA public FROM {roles_sql}"
         )
 
-        # Future tables, sequences and functions must be opt-in for every
-        # role that creates objects in public (the app migration role and
-        # Supabase's dashboard owner).
+        # Future tables, sequences and functions created by the current
+        # Alembic/database role must be opt-in. PostgreSQL only permits changing
+        # another role's defaults when the current role is a member of it.
         for default_owner in default_owner_roles:
             op.execute(
                 f"ALTER DEFAULT PRIVILEGES FOR ROLE {default_owner} IN SCHEMA public "
@@ -75,8 +75,8 @@ def upgrade() -> None:
                 f"REVOKE ALL PRIVILEGES ON FUNCTIONS FROM {roles_sql}"
             )
 
-    # PostgreSQL grants EXECUTE on new functions to PUBLIC by default. Revoke
-    # this default for each owner rather than only for the Alembic role.
+    # PostgreSQL grants EXECUTE on new functions to PUBLIC by default. Remove
+    # that default for the migration role so future app-owned RPCs are private.
     op.execute("REVOKE ALL PRIVILEGES ON ALL FUNCTIONS IN SCHEMA public FROM PUBLIC")
     for default_owner in default_owner_roles:
         op.execute(
