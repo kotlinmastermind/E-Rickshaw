@@ -106,7 +106,7 @@ async def test_public_schema_tables_have_rls_and_no_supabase_client_grants():
 
 @pytest.mark.asyncio
 async def test_new_public_objects_do_not_receive_client_privileges_by_default():
-    """App and Supabase dashboard owners must both create private-by-default objects."""
+    """Objects created by the migration/database owner must be private by default."""
     engine = create_async_engine(POSTGRES_TEST_URL, echo=False)
     try:
         # The test user owns the public schema and creates objects using its
