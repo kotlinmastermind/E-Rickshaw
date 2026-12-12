@@ -118,19 +118,15 @@ jobs:
       - name: Provision Supabase API roles for PostgreSQL security tests
         run: |
           psql "postgresql://erickshaw_test:erickshaw_test_password@127.0.0.1:5432/erickshaw_test_db" -v ON_ERROR_STOP=1 <<'SQL'
-          DO $
-          BEGIN
-              IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'anon') THEN
-                  CREATE ROLE anon NOLOGIN;
-              END IF;
-              IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'authenticated') THEN
-                  CREATE ROLE authenticated NOLOGIN;
-              END IF;
-              IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'service_role') THEN
-                  CREATE ROLE service_role NOLOGIN BYPASSRLS;
-              END IF;
-          END
-          $;
+          SELECT 'CREATE ROLE anon NOLOGIN'
+          WHERE NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'anon')
+          \gexec
+          SELECT 'CREATE ROLE authenticated NOLOGIN'
+          WHERE NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'authenticated')
+          \gexec
+          SELECT 'CREATE ROLE service_role NOLOGIN BYPASSRLS'
+          WHERE NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'service_role')
+          \gexec
           SQL
 
       - name: Validate Alembic migrations against PostgreSQL 18
