@@ -75,23 +75,36 @@ def upgrade() -> None:
     # Defense in depth: a missing/accidental future GRANT must not expose rows.
     # RLS is intentionally policy-free here because application data operations
     # are performed by the trusted FastAPI database owner, not client JWT roles.
-    table_names = bind.execute(
-        sa.text(
-            """
-            SELECT c.relname
-            FROM pg_class AS c
-            JOIN pg_namespace AS n ON n.oid = c.relnamespace
-            WHERE n.nspname = 'public'
-              AND c.relkind IN ('r', 'p')
-            ORDER BY c.relname
-            """
-        )
-    ).scalars()
+    table_names = list(
+        bind.execute(
+            sa.text(
+                """
+                SELECT c.relname
+                FROM pg_class AS c
+                JOIN pg_namespace AS n ON n.oid = c.relnamespace
+                WHERE n.nspname = 'public'
+                  AND c.relkind IN ('r', 'p')
+                ORDER BY c.relname
+                """
+            )
+        ).scalars()
+    )
     quote = bind.dialect.identifier_preparer.quote
-    for table_name in table_names:
-        op.execute(
-            f"ALTER TABLE public.{quote(table_name)} ENABLE ROW LEVEL SECURITY"
-        )
+
+    # Do not accumulate ACCESS EXCLUSIVE locks across the schema while live
+    # booking/dispatch transactions are active. Each ALTER TABLE is committed
+    # independently, releasing its relation lock before the next table. This
+    # also makes an interrupted retry safe: ENABLE ROW LEVEL SECURITY is
+    # idempotent, and the Alembic version remains unchanged until completion.
+    with op.get_context().autocommit_block():
+        op.execute("SET lock_timeout = '5s'")
+        try:
+            for table_name in table_names:
+                op.execute(
+                    f"ALTER TABLE public.{quote(table_name)} ENABLE ROW LEVEL SECURITY"
+                )
+        finally:
+            op.execute("RESET lock_timeout")
 
 
 def downgrade() -> None:
