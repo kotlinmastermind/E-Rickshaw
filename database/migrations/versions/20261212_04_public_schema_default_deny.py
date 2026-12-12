@@ -28,19 +28,16 @@ def _postgres_context():
         bind.execute(
             sa.text(
                 "SELECT rolname FROM pg_roles "
-                "WHERE rolname IN ('anon', 'authenticated', 'service_role', 'supabase_admin')"
+                "WHERE rolname IN ('anon', 'authenticated', 'service_role')"
             )
         ).scalars()
     )
     quoted_client_roles = [quote(role) for role in _CLIENT_ROLES if role in existing_roles]
 
-    # The Supabase dashboard/API can create objects as supabase_admin, while
-    # application migrations use the current database role (postgres in prod).
-    # Both owners must have safe defaults or new objects can regain client grants.
-    default_owner_names = [current_role]
-    if "supabase_admin" in existing_roles and "supabase_admin" != current_role:
-        default_owner_names.append("supabase_admin")
-    quoted_default_owners = [quote(role) for role in default_owner_names]
+    # ALTER DEFAULT PRIVILEGES is limited to the current role and roles of
+    # which it is a member. In production, postgres is not a member of
+    # supabase_admin, so do not assume it can rewrite that role's defaults.
+    quoted_default_owners = [quote(current_role)]
     return bind, role_identifier, quoted_client_roles, quoted_default_owners
 
 
@@ -160,28 +157,13 @@ def downgrade() -> None:
         op.execute(
             f"GRANT {table_privileges} ON ALL TABLES IN SCHEMA public TO {roles_sql}"
         )
-        for default_owner in default_owner_roles:
-            if default_owner == migration_role:
-                # Restore the application owner's audited pre-migration defaults.
-                op.execute(
-                    f"ALTER DEFAULT PRIVILEGES FOR ROLE {default_owner} IN SCHEMA public "
-                    f"GRANT {table_privileges} ON TABLES TO {roles_sql}"
-                )
-            else:
-                # Restore the audited Supabase dashboard-owner defaults so a
-                # downgrade fully returns to the prior database ACL state.
-                op.execute(
-                    f"ALTER DEFAULT PRIVILEGES FOR ROLE {default_owner} IN SCHEMA public "
-                    f"GRANT ALL PRIVILEGES ON TABLES TO {roles_sql}"
-                )
-                op.execute(
-                    f"ALTER DEFAULT PRIVILEGES FOR ROLE {default_owner} IN SCHEMA public "
-                    f"GRANT SELECT, UPDATE, USAGE ON SEQUENCES TO {roles_sql}"
-                )
-                op.execute(
-                    f"ALTER DEFAULT PRIVILEGES FOR ROLE {default_owner} IN SCHEMA public "
-                    f"GRANT EXECUTE ON FUNCTIONS TO {roles_sql}"
-                )
+        # Restore only defaults owned by the migration role. A deployment
+        # role cannot restore or change another owner's defaults without
+        # membership in that role.
+        op.execute(
+            f"ALTER DEFAULT PRIVILEGES FOR ROLE {migration_role} IN SCHEMA public "
+            f"GRANT {table_privileges} ON TABLES TO {roles_sql}"
+        )
 
     op.execute("GRANT ALL PRIVILEGES ON ALL FUNCTIONS IN SCHEMA public TO PUBLIC")
     for default_owner in default_owner_roles:
