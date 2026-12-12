@@ -207,6 +207,10 @@
                 class="tab-btn px-3 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 text-slate-400 hover:text-white transition-all whitespace-nowrap">
                 <i data-lucide="shield-check" class="w-3.5 h-3.5 text-cyan-glow"></i> Audit & System
             </button>
+            <button onclick="switchTab('admin-access')" id="tab-btn-admin-access"
+                class="tab-btn hidden px-3 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 text-slate-400 hover:text-white transition-all whitespace-nowrap">
+                <i data-lucide="user-plus" class="w-3.5 h-3.5 text-cyan-glow"></i> Admin Access
+            </button>
             <button onclick="switchTab('audio')" id="tab-btn-audio"
                 class="tab-btn px-3 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 text-slate-400 hover:text-white transition-all whitespace-nowra            p">
                 <i data-lucide="mic" class="w-3.5 h-3.5 text-crimson-glow"></i> Audio Safety Desk
@@ -2192,6 +2196,79 @@
             
         </section>
 
+        <!-- Super Administrator: least-privilege administrator invitations -->
+        <section id="section-admin-access" class="tab-section hidden flex-1 p-6 overflow-y-auto space-y-6">
+            <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div>
+                    <h2 class="text-xl font-bold text-white flex items-center gap-2">
+                        <i data-lucide="user-plus" class="w-6 h-6 text-cyan-glow"></i>
+                        Administrator Access
+                    </h2>
+                    <p class="text-xs text-slate-400 mt-1">Invite a least-privilege KYC Reviewer. Only a Super Administrator can issue invitations.</p>
+                </div>
+                <span class="text-[10px] font-mono px-2.5 py-1 rounded-lg bg-cyan-dim text-cyan-glow border border-cyan-glow/30">24-HOUR · SINGLE-USE</span>
+            </div>
+            <div class="grid grid-cols-1 xl:grid-cols-2 gap-4">
+                <div class="glass-card rounded-2xl border border-border p-5 space-y-4">
+                    <div>
+                        <h3 class="text-sm font-bold text-white">Invite KYC Reviewer</h3>
+                        <p class="text-[11px] text-slate-400 mt-1">The invitee must set their own password and enroll authenticator MFA before console access.</p>
+                    </div>
+                    <form id="admin-invitation-form" onsubmit="submitAdminInvitation(event)" class="space-y-3">
+                        <div>
+                            <label for="admin-invite-name" class="block text-[11px] text-slate-300 font-semibold mb-1">Full name</label>
+                            <input id="admin-invite-name" type="text" required minlength="2" maxlength="128" autocomplete="name" value="Raushan Kumar"
+                                class="w-full bg-card border border-border rounded-xl px-3 py-2.5 text-xs text-white focus:outline-none focus:border-cyan-glow">
+                        </div>
+                        <div>
+                            <label for="admin-invite-email" class="block text-[11px] text-slate-300 font-semibold mb-1">Email</label>
+                            <input id="admin-invite-email" type="email" required maxlength="255" autocomplete="email" value="sunil756208@gmail.com"
+                                class="w-full bg-card border border-border rounded-xl px-3 py-2.5 text-xs text-white focus:outline-none focus:border-cyan-glow">
+                        </div>
+                        <div>
+                            <label for="admin-invite-phone" class="block text-[11px] text-slate-300 font-semibold mb-1">Mobile number</label>
+                            <input id="admin-invite-phone" type="tel" required minlength="10" maxlength="20" autocomplete="tel" value="7562084180"
+                                class="w-full bg-card border border-border rounded-xl px-3 py-2.5 text-xs text-white focus:outline-none focus:border-cyan-glow">
+                        </div>
+                        <div class="rounded-xl bg-surface border border-border p-3 space-y-1">
+                            <p class="text-[11px] text-slate-300 font-semibold">Assigned role: KYC Reviewer</p>
+                            <p class="text-[10px] text-slate-400">Can read driver records, review documents and complete safety verification. Cannot manage administrators, approve drivers, or access finance controls.</p>
+                        </div>
+                        <button id="admin-invitation-submit" type="submit"
+                            class="w-full py-2.5 rounded-xl bg-cyan-glow text-black font-extrabold text-xs hover:opacity-90 transition-all">
+                            Create One-Time Invitation
+                        </button>
+                    </form>
+                </div>
+                <div class="glass-card rounded-2xl border border-border p-5 space-y-4">
+                    <div>
+                        <h3 class="text-sm font-bold text-white">Invitation Token</h3>
+                        <p class="text-[11px] text-slate-400 mt-1">Share this token with the invitee through a verified private channel. It is displayed once and is not stored in this browser.</p>
+                    </div>
+                    <div id="admin-invitation-empty" class="rounded-xl border border-dashed border-border p-5 text-center">
+                        <i data-lucide="key-round" class="w-7 h-7 text-slate-500 mx-auto mb-2"></i>
+                        <p class="text-xs text-slate-400">No new invitation token has been generated in this session.</p>
+                    </div>
+                    <div id="admin-invitation-result" class="hidden space-y-3">
+                        <div class="rounded-xl bg-emerald-500/10 border border-emerald-500/30 p-3">
+                            <p class="text-xs font-semibold text-emerald-300">Invitation created</p>
+                            <p id="admin-invitation-result-email" class="text-[11px] text-slate-300 mt-1"></p>
+                            <p class="text-[10px] text-slate-400 mt-1">Expires in 24 hours. This token cannot be retrieved again after leaving this screen.</p>
+                        </div>
+                        <div>
+                            <label for="admin-invitation-token" class="block text-[11px] text-slate-300 font-semibold mb-1">One-time invitation token</label>
+                            <textarea id="admin-invitation-token" readonly rows="4" spellcheck="false"
+                                class="w-full bg-card border border-border rounded-xl px-3 py-2 text-[11px] leading-relaxed text-cyan-glow font-mono break-all resize-y"></textarea>
+                        </div>
+                        <button type="button" onclick="copyAdminInvitationToken()"
+                            class="w-full py-2.5 rounded-xl bg-surface border border-cyan-glow/40 text-cyan-glow text-xs font-bold hover:bg-card">
+                            <i data-lucide="copy" class="w-3.5 h-3.5 inline-block mr-1"></i> Copy Token
+                        </button>
+                    </div>
+                </div>
+            </div>
+        </section>
+
         <!-- Section: Gift Cards & Commuter Vouchers -->
         <section id="section-giftcards" class="tab-section hidden p-6 space-y-6 flex-1 overflow-y-auto">
             <!-- Header & Metrics -->
@@ -2962,6 +3039,39 @@
                 </button>
             </form>
 
+            <div id="admin-invitation-toggle" class="text-center">
+                <button type="button" onclick="showAdminInvitationAcceptance()"
+                    class="text-[11px] text-cyan-glow hover:text-white underline underline-offset-4">
+                    Have an administrator invitation? Accept it here
+                </button>
+            </div>
+
+            <form id="admin-invitation-accept-step" onsubmit="submitAdminInvitationAcceptance(event)" class="hidden space-y-3">
+                <p class="text-xs text-slate-300">Paste the one-time invitation token supplied by your Super Administrator, then create your private password.</p>
+                <div>
+                    <label for="admin-invitation-accept-token" class="block text-[11px] text-slate-300 font-semibold mb-1">Invitation token</label>
+                    <textarea id="admin-invitation-accept-token" required minlength="30" maxlength="256" rows="3" autocomplete="off" spellcheck="false"
+                        class="w-full bg-card border border-border rounded-xl px-3 py-2 text-[11px] text-white font-mono break-all focus:outline-none focus:border-cyan-glow"></textarea>
+                </div>
+                <div>
+                    <label for="admin-invitation-new-password" class="block text-[11px] text-slate-300 font-semibold mb-1">Create password (minimum 12 characters)</label>
+                    <input id="admin-invitation-new-password" type="password" required minlength="12" maxlength="256" autocomplete="new-password"
+                        class="w-full bg-card border border-border rounded-xl px-3 py-2 text-xs text-white focus:outline-none focus:border-cyan-glow">
+                </div>
+                <button id="admin-invitation-accept-submit" type="submit"
+                    class="w-full py-2.5 rounded-xl bg-cyan-glow text-black font-extrabold text-xs hover:opacity-90">
+                    Accept Invitation &amp; Set Password
+                </button>
+                <div id="admin-invitation-accept-success" class="hidden rounded-xl bg-emerald-500/10 border border-emerald-500/30 p-3 text-xs text-emerald-200">
+                    <p class="font-semibold">Invitation accepted and password saved.</p>
+                    <p class="mt-1 text-[11px] text-emerald-100/80">Return to Sign In. You must complete authenticator MFA enrollment before accessing the Admin Console.</p>
+                </div>
+                <button type="button" onclick="returnToAdminLogin()"
+                    class="w-full py-2 rounded-xl bg-card border border-border text-xs text-slate-300">
+                    Back to Sign In
+                </button>
+            </form>
+
             <form id="admin-mfa-challenge-step" onsubmit="submitAdminMfaChallenge(event)" class="hidden space-y-3">
                 <p class="text-xs text-slate-300">Enter the 6-digit TOTP code from your authenticator app.</p>
                 <div>
@@ -3072,6 +3182,7 @@
         document.addEventListener('DOMContentLoaded', () => {
             lucide.createIcons();
             updateAdminProfileBadge();
+            refreshAdminInvitationAccess();
             initCommandMapSearch();
             initMapboxMap();
             loadInitialData();
@@ -3169,9 +3280,11 @@
             if (refreshToken) localStorage.setItem('mobility_admin_refresh_token', refreshToken);
             else localStorage.removeItem('mobility_admin_refresh_token');
             updateAdminProfileBadge();
+            refreshAdminInvitationAccess();
         }
 
         function clearAdminSessionState() {
+            clearAdminInvitationToken();
             setAdminSessionTokens(null, null, null);
         }
 
@@ -3191,6 +3304,145 @@
                 if (roleEl) roleEl.innerText = STATE.adminToken ? 'Active Session' : 'Admin MFA';
                 if (initEl) initEl.innerText = 'AD';
                 if (btnEl) btnEl.innerText = STATE.adminToken ? 'Sign Out' : 'Sign In';
+            }
+        }
+
+        async function refreshAdminInvitationAccess() {
+            const tab = document.getElementById('tab-btn-admin-access');
+            if (!tab) return;
+            tab.classList.add('hidden');
+            if (!STATE.adminToken) return;
+            try {
+                // This RBAC-protected endpoint reveals the tab only to role managers.
+                const response = await _nativeFetch('/api/v1/admin/roles', {
+                    headers: { Authorization: 'Bearer ' + STATE.adminToken }
+                });
+                if (response.ok) tab.classList.remove('hidden');
+            } catch (_) {
+                tab.classList.add('hidden');
+            }
+        }
+
+        function clearAdminInvitationToken() {
+            const tokenField = document.getElementById('admin-invitation-token');
+            const tokenPanel = document.getElementById('admin-invitation-result');
+            const emptyPanel = document.getElementById('admin-invitation-empty');
+            if (tokenField) tokenField.value = '';
+            if (tokenPanel) tokenPanel.classList.add('hidden');
+            if (emptyPanel) emptyPanel.classList.remove('hidden');
+        }
+
+        async function submitAdminInvitation(event) {
+            event.preventDefault();
+            const button = document.getElementById('admin-invitation-submit');
+            const tokenPanel = document.getElementById('admin-invitation-result');
+            const emptyPanel = document.getElementById('admin-invitation-empty');
+            const tokenField = document.getElementById('admin-invitation-token');
+            if (!STATE.adminToken) {
+                showToast('Sign in with administrator MFA before creating an invitation.', 'error');
+                openAdminLoginModal();
+                return;
+            }
+            const payload = {
+                full_name: document.getElementById('admin-invite-name').value.trim(),
+                email: document.getElementById('admin-invite-email').value.trim(),
+                phone_number: document.getElementById('admin-invite-phone').value.trim()
+            };
+            tokenField.value = '';
+            tokenPanel.classList.add('hidden');
+            emptyPanel.classList.remove('hidden');
+            button.disabled = true;
+            button.textContent = 'Creating Invitation...';
+            try {
+                const response = await fetch('/api/v1/admin/admin-invitations', {
+                    method: 'POST',
+                    headers: _adminHeaders(true),
+                    body: JSON.stringify(payload)
+                });
+                const body = await response.json().catch(() => ({}));
+                if (!response.ok || !body.invitation_token) {
+                    showToast(body.detail || 'Administrator invitation could not be created.', 'error');
+                    return;
+                }
+                tokenField.value = body.invitation_token;
+                document.getElementById('admin-invitation-result-email').textContent = body.email || payload.email;
+                emptyPanel.classList.add('hidden');
+                tokenPanel.classList.remove('hidden');
+                showToast('One-time KYC Reviewer invitation created.');
+                lucide.createIcons();
+            } catch (_) {
+                showToast('Network error while creating the administrator invitation.', 'error');
+            } finally {
+                button.disabled = false;
+                button.textContent = 'Create One-Time Invitation';
+            }
+        }
+
+        async function copyAdminInvitationToken() {
+            const token = document.getElementById('admin-invitation-token')?.value || '';
+            if (!token) {
+                showToast('There is no invitation token to copy.', 'error');
+                return;
+            }
+            try {
+                await navigator.clipboard.writeText(token);
+                showToast('Invitation token copied. Share it only through a verified private channel.');
+            } catch (_) {
+                const field = document.getElementById('admin-invitation-token');
+                field.focus();
+                field.select();
+                showToast('Clipboard access was blocked. Select and copy the token manually.', 'error');
+            }
+        }
+
+        function showAdminInvitationAcceptance() {
+            showAdminLoginError('');
+            document.getElementById('admin-credentials-step')?.classList.add('hidden');
+            document.getElementById('admin-invitation-toggle')?.classList.add('hidden');
+            document.getElementById('admin-mfa-challenge-step')?.classList.add('hidden');
+            document.getElementById('admin-mfa-enroll-step')?.classList.add('hidden');
+            document.getElementById('admin-invitation-accept-step')?.classList.remove('hidden');
+            document.getElementById('admin-invitation-accept-success')?.classList.add('hidden');
+            document.getElementById('admin-invitation-accept-submit')?.classList.remove('hidden');
+        }
+
+        function returnToAdminLogin() {
+            document.getElementById('admin-invitation-accept-step')?.classList.add('hidden');
+            document.getElementById('admin-invitation-toggle')?.classList.remove('hidden');
+            document.getElementById('admin-credentials-step')?.classList.remove('hidden');
+            document.getElementById('admin-invitation-accept-token').value = '';
+            document.getElementById('admin-invitation-new-password').value = '';
+            showAdminLoginError('');
+        }
+
+        async function submitAdminInvitationAcceptance(event) {
+            event.preventDefault();
+            showAdminLoginError('');
+            const button = document.getElementById('admin-invitation-accept-submit');
+            const invitationToken = document.getElementById('admin-invitation-accept-token').value.trim();
+            const newPassword = document.getElementById('admin-invitation-new-password').value;
+            button.disabled = true;
+            button.textContent = 'Verifying Invitation...';
+            try {
+                const response = await _nativeFetch('/api/v1/auth/admin/invitations/accept', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ invitation_token: invitationToken, new_password: newPassword })
+                });
+                const body = await response.json().catch(() => ({}));
+                if (!response.ok || body.status !== 'INVITATION_ACCEPTED') {
+                    showAdminLoginError(body.detail || 'Invitation could not be accepted. Check the token and expiry.');
+                    return;
+                }
+                document.getElementById('admin-invitation-accept-token').value = '';
+                document.getElementById('admin-invitation-new-password').value = '';
+                document.getElementById('admin-invitation-accept-success')?.classList.remove('hidden');
+                button.classList.add('hidden');
+            } catch (_) {
+                showAdminLoginError('Network error while accepting the administrator invitation.');
+            } finally {
+                button.disabled = false;
+                if (!button.classList.contains('hidden')) button.textContent = 'Accept Invitation & Set Password';
             }
         }
 
@@ -3245,6 +3497,9 @@
             document.getElementById('admin-credentials-step')?.classList.remove('hidden');
             document.getElementById('admin-mfa-challenge-step')?.classList.add('hidden');
             document.getElementById('admin-mfa-enroll-step')?.classList.add('hidden');
+            document.getElementById('admin-invitation-accept-step')?.classList.add('hidden');
+            document.getElementById('admin-invitation-toggle')?.classList.remove('hidden');
+            document.getElementById('admin-invitation-accept-success')?.classList.add('hidden');
         }
 
         function openAdminLoginModal() {
@@ -3281,6 +3536,7 @@
                 if (body.mfa_required && body.mfa_token) {
                     STATE.mfaChallengeToken = body.mfa_token;
                     document.getElementById('admin-credentials-step').classList.add('hidden');
+                    document.getElementById('admin-invitation-toggle').classList.add('hidden');
                     document.getElementById('admin-mfa-challenge-step').classList.remove('hidden');
                     return;
                 }
@@ -3299,6 +3555,7 @@
                     document.getElementById('admin-mfa-enroll-secret').innerText = setupData.secret || '';
                     document.getElementById('admin-mfa-enroll-uri').innerText = setupData.totp_uri || '';
                     document.getElementById('admin-credentials-step').classList.add('hidden');
+                    document.getElementById('admin-invitation-toggle').classList.add('hidden');
                     document.getElementById('admin-mfa-enroll-step').classList.remove('hidden');
                 }
             } catch (err) {
@@ -3354,6 +3611,9 @@
 
         // Tab Switching Logic
         function switchTab(tabId) {
+            if (STATE.currentTab === 'admin-access' && tabId !== 'admin-access') {
+                clearAdminInvitationToken();
+            }
             STATE.currentTab = tabId;
             document.querySelectorAll('.tab-section').forEach(sec => sec.classList.add('hidden'));
             document.querySelectorAll('.tab-btn').forEach(btn => {
@@ -3400,6 +3660,8 @@
             } else if (tabId === 'audit') {
                 loadAuditLogsData();
                 loadSystemHealth();
+            } else if (tabId === 'admin-access') {
+                refreshAdminInvitationAccess();
             } else if (tabId === 'giftcards') {
                 loadGiftCards();
             } else if (tabId === 'audio') {
