@@ -2943,7 +2943,7 @@ async def create_admin_invitation(
         raise HTTPException(status_code=409, detail="An account already exists for this email or phone number.") from exc
     db.add(AdminUserRole(user_id=user.id, role_id=role.id, assigned_by=admin.id))
     raw_token = secrets.token_urlsafe(32)
-    invitation = AdminInvitation(user_id=user.id, token_hash=hash_secret(raw_token), expires_at=datetime.now(timezone.utc) + timedelta(hours=24), created_by=admin.id)
+    invitation = AdminInvitation(id=str(uuid.uuid4()), user_id=user.id, token_hash=hash_secret(raw_token), expires_at=datetime.now(timezone.utc) + timedelta(hours=24), created_by=admin.id)
     db.add(invitation)
     db.add(AuditLog(actor_id=admin.id, actor_role="admin", action="ADMIN_INVITATION_CREATED", target_resource="admin_invitations", target_id=invitation.id, status="SUCCESS", ip_address=request.client.host if request.client else None, user_agent=request.headers.get("user-agent"), metadata_json=json.dumps({"email": email, "role": role.name, "expires_in_hours": 24})))
     try:
