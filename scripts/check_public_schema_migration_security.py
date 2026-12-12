@@ -22,7 +22,7 @@ MIGRATIONS_DIR = Path(__file__).resolve().parents[1] / "database" / "migrations"
 _CREATE_TABLE_RE = re.compile(
     r"\bCREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?"
     r"(?:(?P<schema>[A-Za-z_][\w$]*|\"[^\"]+\")\s*\.\s*)?"
-    r"(?P<table>[A-Za-z_][\w$]*|\"[^\"]+\")",
+    r"(?P<table>[A-Za-z_][\\w$]*|\\"[^\\"]+\\")(?:$|(?=[\\s(;]))",
     re.IGNORECASE,
 )
 
