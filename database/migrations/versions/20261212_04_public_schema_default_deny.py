@@ -28,16 +28,24 @@ def _postgres_context():
         bind.execute(
             sa.text(
                 "SELECT rolname FROM pg_roles "
-                "WHERE rolname IN ('anon', 'authenticated', 'service_role')"
+                "WHERE rolname IN ('anon', 'authenticated', 'service_role', 'supabase_admin')"
             )
         ).scalars()
     )
     quoted_client_roles = [quote(role) for role in _CLIENT_ROLES if role in existing_roles]
-    return bind, role_identifier, quoted_client_roles
+
+    # The Supabase dashboard/API can create objects as supabase_admin, while
+    # application migrations use the current database role (postgres in prod).
+    # Both owners must have safe defaults or new objects can regain client grants.
+    default_owner_names = [current_role]
+    if "supabase_admin" in existing_roles and "supabase_admin" != current_role:
+        default_owner_names.append("supabase_admin")
+    quoted_default_owners = [quote(role) for role in default_owner_names]
+    return bind, role_identifier, quoted_client_roles, quoted_default_owners
 
 
 def upgrade() -> None:
-    bind, migration_role, client_roles = _postgres_context()
+    bind, migration_role, client_roles, default_owner_roles = _postgres_context()
     if bind is None:
         return
 
@@ -53,24 +61,31 @@ def upgrade() -> None:
             f"REVOKE ALL PRIVILEGES ON ALL FUNCTIONS IN SCHEMA public FROM {roles_sql}"
         )
 
-        # Future objects created by the migration/database owner must be opt-in.
-        op.execute(
-            f"ALTER DEFAULT PRIVILEGES FOR ROLE {migration_role} IN SCHEMA public "
-            f"REVOKE ALL PRIVILEGES ON TABLES FROM {roles_sql}"
-        )
-        op.execute(
-            f"ALTER DEFAULT PRIVILEGES FOR ROLE {migration_role} IN SCHEMA public "
-            f"REVOKE ALL PRIVILEGES ON FUNCTIONS FROM {roles_sql}"
-        )
+        # Future tables, sequences and functions must be opt-in for every
+        # role that creates objects in public (the app migration role and
+        # Supabase's dashboard owner).
+        for default_owner in default_owner_roles:
+            op.execute(
+                f"ALTER DEFAULT PRIVILEGES FOR ROLE {default_owner} IN SCHEMA public "
+                f"REVOKE ALL PRIVILEGES ON TABLES FROM {roles_sql}"
+            )
+            op.execute(
+                f"ALTER DEFAULT PRIVILEGES FOR ROLE {default_owner} IN SCHEMA public "
+                f"REVOKE ALL PRIVILEGES ON SEQUENCES FROM {roles_sql}"
+            )
+            op.execute(
+                f"ALTER DEFAULT PRIVILEGES FOR ROLE {default_owner} IN SCHEMA public "
+                f"REVOKE ALL PRIVILEGES ON FUNCTIONS FROM {roles_sql}"
+            )
 
-    # PostgreSQL grants EXECUTE on new functions to PUBLIC by default. The
-    # platform has no Supabase RPC business API; future routines need explicit
-    # grants after an access review. This default is global for this owner role.
+    # PostgreSQL grants EXECUTE on new functions to PUBLIC by default. Revoke
+    # this default for each owner rather than only for the Alembic role.
     op.execute("REVOKE ALL PRIVILEGES ON ALL FUNCTIONS IN SCHEMA public FROM PUBLIC")
-    op.execute(
-        f"ALTER DEFAULT PRIVILEGES FOR ROLE {migration_role} "
-        "REVOKE EXECUTE ON FUNCTIONS FROM PUBLIC"
-    )
+    for default_owner in default_owner_roles:
+        op.execute(
+            f"ALTER DEFAULT PRIVILEGES FOR ROLE {default_owner} "
+            "REVOKE EXECUTE ON FUNCTIONS FROM PUBLIC"
+        )
 
     # Defense in depth: a missing/accidental future GRANT must not expose rows.
     # RLS is intentionally policy-free here because application data operations
@@ -145,13 +160,32 @@ def downgrade() -> None:
         op.execute(
             f"GRANT {table_privileges} ON ALL TABLES IN SCHEMA public TO {roles_sql}"
         )
-        op.execute(
-            f"ALTER DEFAULT PRIVILEGES FOR ROLE {migration_role} IN SCHEMA public "
-            f"GRANT {table_privileges} ON TABLES TO {roles_sql}"
-        )
+        for default_owner in default_owner_roles:
+            if default_owner == migration_role:
+                # Restore the application owner's audited pre-migration defaults.
+                op.execute(
+                    f"ALTER DEFAULT PRIVILEGES FOR ROLE {default_owner} IN SCHEMA public "
+                    f"GRANT {table_privileges} ON TABLES TO {roles_sql}"
+                )
+            else:
+                # Restore the audited Supabase dashboard-owner defaults so a
+                # downgrade fully returns to the prior database ACL state.
+                op.execute(
+                    f"ALTER DEFAULT PRIVILEGES FOR ROLE {default_owner} IN SCHEMA public "
+                    f"GRANT ALL PRIVILEGES ON TABLES TO {roles_sql}"
+                )
+                op.execute(
+                    f"ALTER DEFAULT PRIVILEGES FOR ROLE {default_owner} IN SCHEMA public "
+                    f"GRANT SELECT, UPDATE, USAGE ON SEQUENCES TO {roles_sql}"
+                )
+                op.execute(
+                    f"ALTER DEFAULT PRIVILEGES FOR ROLE {default_owner} IN SCHEMA public "
+                    f"GRANT EXECUTE ON FUNCTIONS TO {roles_sql}"
+                )
 
     op.execute("GRANT ALL PRIVILEGES ON ALL FUNCTIONS IN SCHEMA public TO PUBLIC")
-    op.execute(
-        f"ALTER DEFAULT PRIVILEGES FOR ROLE {migration_role} "
-        "GRANT EXECUTE ON FUNCTIONS TO PUBLIC"
-    )
+    for default_owner in default_owner_roles:
+        op.execute(
+            f"ALTER DEFAULT PRIVILEGES FOR ROLE {default_owner} "
+            "GRANT EXECUTE ON FUNCTIONS TO PUBLIC"
+        )
