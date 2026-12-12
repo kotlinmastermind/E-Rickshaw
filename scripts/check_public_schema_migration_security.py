@@ -178,7 +178,7 @@ def validate_migration_sources(sources: dict[str, str]) -> list[str]:
             elif _is_op_call(node, "execute") and node.args:
                 sql_fragments = list(_static_strings(node.args[0]))
                 for sql in sql_fragments:
-                    if not re.search(r"\\bCREATE\\s+TABLE\\b", sql, flags=re.IGNORECASE):
+                    if not re.search(r"\bCREATE\s+TABLE\b", sql, flags=re.IGNORECASE):
                         continue
                     match = _CREATE_TABLE_RE.search(sql)
                     if not match:
