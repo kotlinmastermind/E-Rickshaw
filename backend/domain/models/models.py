@@ -1358,6 +1358,17 @@ class AdminUserRole(Base):
     __table_args__ = (UniqueConstraint("user_id", "role_id", name="uq_admin_user_role"),)
 
 
+class AdminInvitation(Base):
+    __tablename__ = "admin_invitations"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=generate_uuid)
+    user_id: Mapped[str] = mapped_column(String(36), ForeignKey("users.id", ondelete="CASCADE"), nullable=False, unique=True)
+    token_hash: Mapped[str] = mapped_column(String(64), nullable=False, unique=True, index=True)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, index=True)
+    accepted_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_by: Mapped[str] = mapped_column(String(36), ForeignKey("users.id"), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
+
+
 class SupportEscalationPolicy(Base):
     __tablename__ = "support_escalation_policies"
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=generate_uuid)

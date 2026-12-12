@@ -1,7 +1,8 @@
 from typing import Optional
+import json
 from sqlalchemy import update
 from sqlalchemy import select
-from backend.domain.models import User, CustomerProfile, Session
+from backend.domain.models import User, CustomerProfile, Session, AdminInvitation, AuditLog, AdminRole, AdminUserRole
 from fastapi import APIRouter, Body, Depends, Header, Request, HTTPException, status
 from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -43,6 +44,7 @@ from backend.infrastructure.security.crypto import (
     verify_password_async,
     hash_password_async,
     validate_password_strength,
+    hash_secret,
 )
 router = APIRouter(prefix="/auth", tags=["Authentication"])
 
@@ -196,6 +198,46 @@ async def login_password(payload: PasswordLoginPayload, request: Request, db: As
         ip_address=ip,
         user_agent=ua
     )
+
+class AdminInvitationAcceptPayload(BaseModel):
+    invitation_token: str = Field(..., min_length=30, max_length=256)
+    new_password: str = Field(..., min_length=12, max_length=256)
+
+
+@router.post("/admin/invitations/accept", dependencies=[Depends(auth_rate_limiter)])
+async def accept_admin_invitation(payload: AdminInvitationAcceptPayload, db: AsyncSession = Depends(get_db)):
+    """Redeem a single-use administrator invitation and set the invitee's password."""
+    from datetime import datetime, timezone
+    from backend.infrastructure.security.crypto import validate_password_strength
+    try:
+        validate_password_strength(payload.new_password)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
+    invitation = (await db.execute(select(AdminInvitation).where(AdminInvitation.token_hash == hash_secret(payload.invitation_token)).with_for_update())).scalar_one_or_none()
+    now = datetime.now(timezone.utc)
+    expires_at = invitation.expires_at if invitation else None
+    if expires_at is not None and expires_at.tzinfo is None:
+        expires_at = expires_at.replace(tzinfo=timezone.utc)
+    if not invitation or invitation.accepted_at is not None or expires_at <= now:
+        raise HTTPException(status_code=400, detail="Administrator invitation is invalid, expired, or already used.")
+    user = await db.get(User, invitation.user_id)
+    if not user or user.role != "admin" or user.is_active or user.password_hash:
+        raise HTTPException(status_code=409, detail="Administrator invitation is no longer valid for this account.")
+    reviewer_role = (await db.execute(
+        select(AdminRole.id)
+        .join(AdminUserRole, AdminUserRole.role_id == AdminRole.id)
+        .where(AdminUserRole.user_id == user.id, AdminRole.name == "KYC Reviewer", AdminRole.is_superuser.is_(False))
+        .limit(1)
+    )).scalar_one_or_none()
+    if not reviewer_role:
+        raise HTTPException(status_code=409, detail="KYC Reviewer role assignment changed; request a new administrator invitation.")
+    user.password_hash = await hash_password_async(payload.new_password)
+    user.is_active = True
+    invitation.accepted_at = now
+    db.add(AuditLog(actor_id=user.id, actor_role="admin", action="ADMIN_INVITATION_ACCEPTED", target_resource="admin_invitations", target_id=invitation.id, status="SUCCESS", metadata_json=json.dumps({"credential_set": True, "mfa_required_next": True})))
+    await db.commit()
+    return {"status": "INVITATION_ACCEPTED", "email": user.email, "message": "Password set. Sign in at the Admin login and complete mandatory authenticator MFA enrollment before accessing the console."}
+
 
 @router.post("/admin/password/login", dependencies=[Depends(auth_rate_limiter)])
 async def admin_password_login(payload: PasswordLoginPayload, request: Request, db: AsyncSession = Depends(get_db)):
