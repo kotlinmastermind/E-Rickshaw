@@ -411,6 +411,8 @@ class CustomerBookingAndOtpUiTest {
 
     @Test
     fun mapHome_hidesVehicleCategoriesUntilPickupAndDestinationAreConfirmed() {
+        // RiderRepository is a process-wide singleton; clear prior tests' destination and fare state.
+        RiderRepository.resetBookingDraftForTesting()
         RiderRepository.updatePickupLocation(25.6093, 85.1376, "Patna Junction", PickupSource.MAP_PIN)
         var requestedRoute: String? = null
         composeRule.setContent {
