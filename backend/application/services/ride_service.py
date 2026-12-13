@@ -407,6 +407,20 @@ class RideService:
             notes="Scheduled ride requested" if is_scheduled else "Ride requested by guest"
         )
         self.db.add(event)
+
+        # Persist route geometry in the same database transaction as the booking.
+        # If a customer selected an alternative that is no longer available, the
+        # entire booking rolls back instead of creating an undispatchable ride.
+        intermediate_coords = [
+            (float(s["latitude"]), float(s["longitude"]))
+            for s in (stops or [])
+            if s.get("latitude") is not None and s.get("longitude") is not None
+        ] or None
+        selected_route = await self.persist_ride_route(
+            ride,
+            intermediate_stops=intermediate_coords,
+            selected_route_index=selected_route_index,
+        )
         await self.db.commit()
         await self.db.refresh(ride)
 
@@ -420,18 +434,6 @@ class RideService:
             "destination_address": ride.destination_address,
             "requested_at": ride.requested_at.isoformat(),
         }
-
-        # MAP-008: Persist planned RideRoute geometry without ever failing booking if routing degrades
-        intermediate_coords = [
-            (float(s["latitude"]), float(s["longitude"]))
-            for s in (stops or [])
-            if s.get("latitude") is not None and s.get("longitude") is not None
-        ] or None
-        selected_route = await self.persist_ride_route(
-            ride,
-            intermediate_stops=intermediate_coords,
-            selected_route_index=selected_route_index,
-        )
         if selected_route is not None:
             ride_snapshot["selected_route_index"] = selected_route_index
             ride_snapshot["route_label"] = selected_route.route_label
@@ -451,44 +453,83 @@ class RideService:
         intermediate_stops: Optional[List[Tuple[float, float]]] = None,
         selected_route_index: int = 0,
     ):
-        """Persist the selected planned RideRoute geometry without blocking booking if routing degrades."""
+        """Persist the exact requested road alternative atomically with its booking."""
+        idx = int(selected_route_index or 0)
+        if idx < 0 or idx > 2:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail="selected_route_index must be between 0 and 2.",
+            )
+
         try:
             from backend.application.services.mapbox_modular_services import MapRoutingService
+            from backend.domain.models import RideRoute
+
             routing_service = MapRoutingService()
-            idx = int(selected_route_index or 0)
-            if idx < 0 or idx > 2:
-                raise ValueError(f"selected_route_index must be between 0 and 2 (got {idx})")
             route_data = await routing_service.calculate_route(
                 origin=(ride.pickup_latitude, ride.pickup_longitude),
                 destination=(ride.destination_latitude, ride.destination_longitude),
                 intermediate_stops=intermediate_stops,
                 alternatives=(idx > 0),
+                allow_estimated_fallback=False,
             )
-            chosen_data = route_data
-            routes = route_data.get("routes") if isinstance(route_data, dict) else None
-            if isinstance(routes, list) and routes and idx > 0:
-                effective_idx = min(idx, len(routes) - 1)
-                if isinstance(routes[effective_idx], dict):
-                    chosen_data = {**routes[effective_idx], "success": True}
-            if isinstance(chosen_data, dict) and chosen_data.get("success", True):
-                saved = await routing_service.save_ride_route(self.db, ride.id, chosen_data)
+            if not isinstance(route_data, dict) or not route_data.get("success"):
+                raise ValueError("Verified road routing is unavailable.")
+
+            routes = route_data.get("routes")
+            if isinstance(routes, list) and routes:
+                if idx >= len(routes):
+                    raise HTTPException(
+                        status_code=status.HTTP_409_CONFLICT,
+                        detail="The selected route alternative is no longer available. Refresh route options before booking.",
+                    )
+                chosen_data = routes[idx]
+            elif idx == 0:
+                chosen_data = route_data
+            else:
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail="The selected route alternative is no longer available. Refresh route options before booking.",
+                )
+
+            points = chosen_data.get("points") if isinstance(chosen_data, dict) else None
+            if not isinstance(points, list) or len(points) < 2:
+                raise ValueError("The selected road route has no verified geometry.")
+
+            saved = RideRoute(
+                ride_id=ride.id,
+                polyline=str(chosen_data.get("polyline") or ""),
+                waypoints_json=json.dumps(points),
+                distance_km=float(chosen_data.get("distance_km") or 0.0),
+                duration_minutes=float(chosen_data.get("duration_minutes") or 0.0),
+                traffic_aware=chosen_data.get("provider") == "MAPBOX_DIRECTIONS_API",
+                route_label=(
+                    str(chosen_data.get("route_label") or "").strip()
+                    or str(chosen_data.get("provider") or "").strip()
+                    or "Mapbox Road Route"
+                )[:64],
+            )
+            # A savepoint keeps the booking transaction intact if the optional
+            # primary-route preview fails; selected alternatives remain fail-closed.
+            async with self.db.begin_nested():
+                self.db.add(saved)
+                await self.db.flush()
                 if idx > 0:
-                    dist_km = float(chosen_data.get("distance_km") or 0.0)
-                    dur_min = float(chosen_data.get("duration_minutes") or 0.0)
-                    if dist_km > 0.0:
-                        ride.estimated_distance_km = dist_km
-                    if dur_min > 0.0:
-                        ride.estimated_duration_minutes = dur_min
+                    ride.estimated_distance_km = float(chosen_data.get("distance_km") or ride.estimated_distance_km)
+                    ride.estimated_duration_minutes = float(chosen_data.get("duration_minutes") or ride.estimated_duration_minutes)
                     ride.route_preference = str(chosen_data.get("route_label") or f"Alternative {idx}")[:32]
-                    await self.db.commit()
-                return saved
+                    await self.db.flush()
+            return saved
+        except HTTPException:
+            raise
         except Exception as route_err:
             logger.warning("Failed to persist planned RideRoute for ride %s: %s", ride.id, route_err)
-            try:
-                await self.db.rollback()
-            except Exception:
-                pass
-        return None
+            if idx > 0:
+                raise HTTPException(
+                    status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                    detail="The selected route could not be persisted. The booking was not created; refresh route options and try again.",
+                ) from route_err
+            return None
 
     @staticmethod
     def _is_testing_env() -> bool:
