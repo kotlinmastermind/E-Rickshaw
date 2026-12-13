@@ -1,22 +1,33 @@
 """
 Unit and lifecycle tests for SmartDispatchService.
 """
+import json
 import uuid
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
-from unittest.mock import AsyncMock
+
 import pytest
 from fastapi import HTTPException
-from datetime import datetime, timezone, timedelta
 from sqlalchemy import select
 
-from backend.domain.models import (
-    Ride, RideAssignment, DriverProfile, DriverAvailability,
-    User, CustomerProfile, VehicleCategory, FareRule, Vehicle, DriverVehicleAssignment,
-    GeofenceZone, DriverServiceAreaAssignment
-)
-from backend.application.services.smart_dispatch_service import SmartDispatchService
 from backend.application.services.live_location_service import LiveLocationService
+from backend.application.services.smart_dispatch_service import SmartDispatchService
+from backend.domain.models import (
+    CustomerProfile,
+    DriverAvailability,
+    DriverProfile,
+    DriverServiceAreaAssignment,
+    DriverVehicleAssignment,
+    FareRule,
+    GeofenceZone,
+    Notification,
+    Ride,
+    RideAssignment,
+    User,
+    Vehicle,
+    VehicleCategory,
+)
 from backend.infrastructure.cache.redis_client import redis_client
 
 
@@ -143,11 +154,35 @@ async def test_smart_dispatch_lifecycle(db_session, monkeypatch):
     from backend.application.services import smart_dispatch_service as dispatch_module
     ride_broadcast = AsyncMock()
     monkeypatch.setattr(dispatch_module.ws_manager, "broadcast_to_ride", ride_broadcast)
+    scheduled_task_names = []
+
+    def capture_dispatch_task(coro, name):
+        scheduled_task_names.append(name)
+        coro.close()
+
+    monkeypatch.setattr(dispatch_module, "_track_dispatch_task", capture_dispatch_task)
     assignment = await dispatch_svc.search_and_dispatch(ride.id, max_rings=2)
 
     assert assignment is not None
     assert assignment.status == "OFFERED"
     assert assignment.driver_id == driver_profile.id
+
+    offer_notice = (
+        await db_session.execute(
+            select(Notification).where(
+                Notification.dedupe_key == f"dispatch-offer:{assignment.id}:{driver_user.id}"
+            )
+        )
+    ).scalar_one()
+    assert offer_notice.event_type == "DISPATCH_OFFER"
+    assert offer_notice.delivery_status == "QUEUED"
+    assert offer_notice.critical is False
+    offer_payload = json.loads(offer_notice.data_json)
+    assert offer_payload["event_type"] == "DISPATCH_OFFER"
+    assert offer_payload["ride_id"] == ride.id
+    assert offer_payload["assignment_id"] == assignment.id
+    assert "expires_at" in offer_payload
+    assert f"dispatch-offer-push:{assignment.id}" in scheduled_task_names
 
     # Verify atomic lock in Redis
     assert await redis_client.exists(f"dispatch:lock:{driver_profile.id}") is True

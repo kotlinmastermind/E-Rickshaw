@@ -7,13 +7,13 @@ from typing import Any, Dict, Optional
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from fastapi import HTTPException, status
-from sqlalchemy import and_, desc, func, or_, select
+from sqlalchemy import desc, func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.domain.models import (
     AdministrativeAuditLog, DeviceToken, Notification, NotificationConsentAudit,
-    NotificationDeliveryAttempt, NotificationTemplate, User, UserNotificationSettings,
+    NotificationDeliveryAttempt, NotificationTemplate, UserNotificationSettings,
     UserPreferences,
 )
 from backend.integrations.notifications.provider import (
@@ -376,6 +376,47 @@ class NotificationService:
         if target <= local_now: target += timedelta(days=1)
         return target.astimezone(timezone.utc)
 
+    async def deliver_now(self, notification_id: str, *, ignore_quiet_hours: bool = False) -> bool:
+        """Deliver one queued notification immediately without racing the periodic worker."""
+        row = (await self.db.execute(
+            select(Notification)
+            .where(
+                Notification.id == notification_id,
+                Notification.delivery_status.in_(["QUEUED", "RETRY"]),
+            )
+            .with_for_update(skip_locked=True)
+        )).scalar_one_or_none()
+        if not row:
+            return False
+
+        now = datetime.now(timezone.utc)
+        if row.next_attempt_at and row.next_attempt_at > now:
+            return False
+        if row.scheduled_at and row.scheduled_at > now:
+            return False
+
+        try:
+            await self._deliver(row, now, ignore_quiet_hours=ignore_quiet_hours)
+        except Exception as exc:
+            row.last_error = str(exc)[:500]
+            row.attempt_count += 1
+            row.last_attempt_at = now
+            row.delivery_status = "FAILED" if row.attempt_count >= 5 else "RETRY"
+            row.next_attempt_at = now + timedelta(minutes=min(60, 2 ** row.attempt_count))
+            self.db.add(NotificationDeliveryAttempt(
+                notification_id=row.id,
+                channel="PUSH",
+                attempt_number=row.attempt_count,
+                status="FAILED",
+                error_code="WORKER_ERROR",
+                error_message=str(exc)[:500],
+                attempted_at=now,
+                completed_at=now,
+            ))
+        delivered = row.delivery_status == "DELIVERED"
+        await self.db.commit()
+        return delivered
+
     async def process_due(self, limit: int = 100) -> int:
         now = datetime.now(timezone.utc)
         rows = (await self.db.execute(select(Notification).where(
@@ -399,10 +440,10 @@ class NotificationService:
         await self.db.commit()
         return processed
 
-    async def _deliver(self, row: Notification, now: datetime) -> None:
+    async def _deliver(self, row: Notification, now: datetime, *, ignore_quiet_hours: bool = False) -> None:
         settings = await self.get_or_create_settings(row.user_id)
         critical = row.critical or row.event_type in CRITICAL_EVENTS
-        if not critical:
+        if not critical and not ignore_quiet_hours:
             deferred = self._quiet_end(settings, now)
             if deferred:
                 row.next_attempt_at = deferred

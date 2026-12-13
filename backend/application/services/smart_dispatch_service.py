@@ -15,7 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.domain.models import (
     Ride, RideAssignment, DriverProfile, DriverAvailability, RideStatusEvent,
-    User, Vehicle, VehicleCategory, DriverVehicleAssignment, PooledTrip
+    User, Vehicle, VehicleCategory, DriverVehicleAssignment, PooledTrip, Notification
 )
 from backend.domain.state_machine.ride_state_machine import RideStateMachine, RideStatus, ActorRole
 from backend.application.services.live_location_service import LiveLocationService
@@ -28,7 +28,7 @@ from backend.api.routes.ws import ws_manager
 
 logger = logging.getLogger("backend.dispatch.smart_engine")
 
-DEFAULT_OFFER_TIMEOUT_SECONDS: int = 20
+DEFAULT_OFFER_TIMEOUT_SECONDS: int = 60
 SAFETY_WATCHDOG_OFFSET_SECONDS: int = 2
 COOLDOWN_TTL_SECONDS: int = 60
 
@@ -52,6 +52,19 @@ def _track_dispatch_task(coro, name: str) -> Optional[asyncio.Task]:
     _ACTIVE_WATCHDOG_TASKS.add(task)
     task.add_done_callback(_on_tracked_task_done)
     return task
+
+
+
+async def _deliver_dispatch_offer_notification(notification_id: str) -> None:
+    """Deliver an offer push outside the ride-dispatch lock and its DB session."""
+    from backend.infrastructure.database.session import async_session_maker
+    from backend.application.services.notification_service import NotificationService
+
+    async with async_session_maker() as session:
+        await NotificationService(session).deliver_now(
+            notification_id,
+            ignore_quiet_hours=True,
+        )
 
 
 def utc_now() -> datetime:
@@ -371,6 +384,47 @@ class SmartDispatchService:
             "timestamp": utc_now().isoformat()
         }
         await ws_manager.broadcast_to_ride(ride.id, passenger_payload)
+
+        # Persist a push for the selected, persisted offer only. The old booking-time
+        # fan-out notified every online driver before an offer existed and relied on
+        # a 30-second worker; the offer could expire before that push was sent.
+        notification_id = None
+        if getattr(candidate, "user_id", None):
+            try:
+                notification = Notification(
+                    user_id=candidate.user_id,
+                    title="New ride request",
+                    body="A nearby ride request is waiting. Open DriverGo to review and accept it.",
+                    event_type="DISPATCH_OFFER",
+                    data_json=json.dumps({
+                        "type": "DISPATCH_OFFER",
+                        "event_type": "DISPATCH_OFFER",
+                        "ride_id": ride.id,
+                        "assignment_id": assignment.id,
+                        "expires_at": expires_at.isoformat() if expires_at else None,
+                        "timeout_seconds": remaining_seconds,
+                    }),
+                    dedupe_key=f"dispatch-offer:{assignment.id}:{candidate.user_id}",
+                    delivery_status="QUEUED",
+                    channel="IN_APP",
+                )
+                self.db.add(notification)
+                await self.db.commit()
+                await self.db.refresh(notification)
+                notification_id = notification.id
+            except Exception as notification_err:
+                await self.db.rollback()
+                logger.warning(
+                    "Could not persist push notification for dispatch offer %s: %s",
+                    assignment.id,
+                    notification_err,
+                )
+
+        if notification_id:
+            _track_dispatch_task(
+                _deliver_dispatch_offer_notification(notification_id),
+                name=f"dispatch-offer-push:{assignment.id}",
+            )
 
     async def _transition_ride_to_exhausted(self, ride: Ride) -> None:
         """Transitions ride to EXPIRED when all drivers/rings have been exhausted."""

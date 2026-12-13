@@ -1472,9 +1472,9 @@ object DriverRepository {
         _activeOffer.value = null
     }
 
-    fun acceptOffer(rideId: String, onComplete: (Boolean) -> Unit = {}) {
+    fun acceptOffer(rideId: String, onComplete: (Boolean, String?) -> Unit = { _, _ -> }) {
         if (rideId.isBlank()) {
-            onComplete(false)
+            onComplete(false, "Ride offer is no longer available.")
             return
         }
         val assignmentId = _activeOffer.value
@@ -1489,9 +1489,17 @@ object DriverRepository {
                     _activeOffer.value = null
                     DriverWebSocketClient.connectRideTracking(rideId)
                     fetchActiveRide()
-                    withContext(Dispatchers.Main) { onComplete(true) }
+                    withContext(Dispatchers.Main) { onComplete(true, null) }
                 } else {
-                    Log.w(TAG, "acceptRide failed with HTTP ${res.code()}: ${res.errorBody()?.string()}")
+                    val responseBody = res.errorBody()?.string()
+                    val failureMessage = parseApiErrorMessage(
+                        responseBody,
+                        when (res.code()) {
+                            404, 409, 410 -> "This ride offer has expired or is no longer available."
+                            else -> "Could not accept the ride. Please try again."
+                        }
+                    )
+                    Log.w(TAG, "acceptRide failed with HTTP " + res.code() + ": " + failureMessage)
                     if (shouldClearOfferOnAcceptFailure(res.code())) {
                         if (_activeOffer.value?.rideId == rideId) {
                             _activeOffer.value = null
@@ -1499,11 +1507,13 @@ object DriverRepository {
                         fetchActiveOffers()
                         fetchActiveRide()
                     }
-                    withContext(Dispatchers.Main) { onComplete(false) }
+                    withContext(Dispatchers.Main) { onComplete(false, failureMessage) }
                 }
             } catch (e: Exception) {
-                Log.e(TAG, "Exception calling acceptRide: ${e.message}")
-                withContext(Dispatchers.Main) { onComplete(false) }
+                Log.e(TAG, "Exception calling acceptRide: " + (e.message ?: "unknown error"))
+                withContext(Dispatchers.Main) {
+                    onComplete(false, e.message ?: "Could not accept the ride.")
+                }
             }
         }
     }
