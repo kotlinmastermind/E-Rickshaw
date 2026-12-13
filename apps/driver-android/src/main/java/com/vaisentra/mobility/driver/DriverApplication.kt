@@ -39,7 +39,9 @@ class DriverApplication : Application() {
             DriverRepository.initProfilePhoto()
             DriverFcmManager.syncTokenIfAuthenticated(this@DriverApplication)
             delay(2_000L)
-            DriverRepository.ensureMapboxTokenReady(context = this@DriverApplication)
+            if (DriverNetworkClient.isAuthenticated()) {
+                DriverRepository.ensureMapboxTokenReady(context = this@DriverApplication)
+            }
         }
 
         // Retrofit and WebSocket clients both read DriverNetworkClient.baseUrl.

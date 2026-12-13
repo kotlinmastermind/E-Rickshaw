@@ -27,7 +27,9 @@ class RiderApplication : Application() {
             RiderFcmManager.init(this@RiderApplication)
             RiderFcmManager.syncTokenIfAuthenticated(this@RiderApplication)
             delay(2_000L)
-            RiderRepository.ensureMapboxTokenReady(context = this@RiderApplication)
+            if (NetworkClient.isAuthenticated()) {
+                RiderRepository.ensureMapboxTokenReady(context = this@RiderApplication)
+            }
         }
 
         warmupAndKeepAliveBackend(NetworkClient.baseUrl)

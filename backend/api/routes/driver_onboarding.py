@@ -572,7 +572,7 @@ async def submit_driver_service_area_request(
     await NotificationService(db).notify_admins_of_driver_location_event(
         event_type="DRIVER_AREA_REQUEST_SUBMITTED",
         title=(
-            f"Driver auto-assigned to {request.city_name or request.locality_name}"
+            f"Driver auto-assigned to {request.locality_name or request.district_name}"
             if request.status == "APPROVED"
             else f"Driver service-area request: {request.locality_name}, {request.district_name}"
         ),
@@ -590,8 +590,8 @@ async def submit_driver_service_area_request(
             "service_area_id": request.service_area_id,
             "state_name": request.state_name,
             "district_name": request.district_name,
-            "city_name": request.city_name,
             "locality_name": request.locality_name,
+            "postal_code": request.postal_code,
             "latitude": request.latitude,
             "longitude": request.longitude,
         },
