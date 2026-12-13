@@ -205,6 +205,9 @@ private fun MapboxErrorOverlay(
     }
 }
 
+internal fun usableRoadRouteGeometry(points: List<Point>): List<Point> =
+    points.takeIf { it.size >= 2 }.orEmpty()
+
 /**
  * Native Android Mapbox SDK (Kotlin + Jetpack Compose) Implementation.
  * Supports real road route polylines, intermediate stops, live driver markers,
@@ -223,6 +226,7 @@ fun MapboxLiveView(
     dropLabel: String = "Destination",
     nearbyVehicles: List<NearbyVehicleDto> = emptyList(),
     routePoints: List<Point> = emptyList(),
+    alternativeRoutePoints: List<List<Point>> = emptyList(),
     intermediateStops: List<MapRouteStop> = emptyList(),
     driverLat: Double? = null,
     driverLng: Double? = null,
@@ -279,18 +283,13 @@ fun MapboxLiveView(
         }
     }
 
-    val effectivePolylinePoints = remember(routePoints, pickupPoint, dropPoint, validStops) {
-        if (routePoints.size >= 2) {
-            routePoints
-        } else if (pickupPoint != null && dropPoint != null) {
-            buildList {
-                add(pickupPoint)
-                validStops.forEach { add(Point.fromLngLat(it.longitude, it.latitude)) }
-                add(dropPoint)
-            }
-        } else {
-            emptyList()
-        }
+    // A route line is rendered only from road-router geometry. Never connect pickup/drop
+    // with a straight segment when a routing response is missing or unavailable.
+    val effectivePolylinePoints = remember(routePoints) {
+        usableRoadRouteGeometry(routePoints)
+    }
+    val effectiveAlternativeRoutes = remember(alternativeRoutePoints) {
+        alternativeRoutePoints.filter { it.size >= 2 }
     }
 
     // Only fit bounds when coordinates/route change so user pan/zoom gestures are never fought
@@ -299,13 +298,14 @@ fun MapboxLiveView(
         dropLat, dropLng,
         driverLat, driverLng,
         showRoute,
-        effectivePolylinePoints.size,
+        effectivePolylinePoints,
+        effectiveAlternativeRoutes,
         validStops.size
     ) {
         listOf(
             pickupLat, pickupLng, dropLat, dropLng,
             driverLat ?: 0.0, driverLng ?: 0.0,
-            showRoute, effectivePolylinePoints.size, validStops.size
+            showRoute, effectivePolylinePoints.hashCode(), effectiveAlternativeRoutes.hashCode(), validStops.size
         ).joinToString(":")
     }
 
@@ -370,6 +370,14 @@ fun MapboxLiveView(
                                     effectivePolylinePoints.forEachIndexed { idx, pt ->
                                         if (idx == 0 || idx == effectivePolylinePoints.lastIndex || idx % step == 0) {
                                             add(pt)
+                                        }
+                                    }
+                                }
+                                effectiveAlternativeRoutes.forEach { route ->
+                                    val step = (route.size / 12).coerceAtLeast(1)
+                                    route.forEachIndexed { idx, point ->
+                                        if (idx == 0 || idx == route.lastIndex || idx % step == 0) {
+                                            add(point)
                                         }
                                     }
                                 }
@@ -444,13 +452,22 @@ fun MapboxLiveView(
                             }
                         }
 
+                        effectiveAlternativeRoutes.forEachIndexed { index, points ->
+                            key("alternative-road-route-$index") {
+                                PolylineAnnotation(points = points) {
+                                    lineColor = Color(0xFF78909C)
+                                    lineWidth = 3.5
+                                    lineOpacity = 0.72
+                                }
+                            }
+                        }
                         if (effectivePolylinePoints.size >= 2) {
                             PolylineAnnotation(
                                 points = effectivePolylinePoints
                             ) {
                                 lineColor = Color(0xFF00F2FE)
-                                lineWidth = 5.5
-                                lineOpacity = 0.95
+                                lineWidth = 6.0
+                                lineOpacity = 1.0
                             }
                         }
                     }

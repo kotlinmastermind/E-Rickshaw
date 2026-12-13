@@ -143,16 +143,40 @@ async def test_part18_routing_eta_and_restrictions(db_session):
     """Features 434, 435, 436, 442, 443, 446: Alternatives, ETA, Restrictions, Accuracy, Guide, Caching."""
     service = LocationOpsService(db_session)
 
-    # 434. Route alternative comparison
-    routes = await service.get_route_alternatives(28.6139, 77.2090, 28.5355, 77.3910)
-    assert routes["routes_count"] >= 3
-    tags = [r["tag"] for r in routes["routes"]]
-    assert "RECOMMENDED" in tags
-    assert "SMOOTHEST" in tags
-    assert "LOW_EMISSION" in tags
+    # 434. Route alternatives must be supplied by a road router; never manufacture paths.
+    from unittest.mock import AsyncMock, MagicMock, patch
+
+    actual_road_options = [
+        {
+            "provider": "MAPBOX_DIRECTIONS_V5",
+            "distance_km": 18.2,
+            "duration_minutes": 39.0,
+            "points": [{"latitude": 28.61, "longitude": 77.20}, {"latitude": 28.62, "longitude": 77.21}],
+            "polyline": "28.61,77.20;28.62,77.21",
+        },
+        {
+            "provider": "MAPBOX_DIRECTIONS_V5",
+            "distance_km": 19.4,
+            "duration_minutes": 42.0,
+            "points": [{"latitude": 28.61, "longitude": 77.20}, {"latitude": 28.615, "longitude": 77.205}, {"latitude": 28.62, "longitude": 77.21}],
+            "polyline": "28.61,77.20;28.615,77.205;28.62,77.21",
+        },
+    ]
+    mock_provider = MagicMock()
+    mock_provider.get_route_alternatives = AsyncMock(return_value=actual_road_options)
+    with patch("backend.application.services.location_ops_service.get_maps_provider", return_value=mock_provider):
+        routes = await service.get_route_alternatives(28.6139, 77.2090, 28.5355, 77.3910)
+    assert routes["routes_count"] == 2
+    assert [r["tag"] for r in routes["routes"]] == ["RECOMMENDED", "ALTERNATIVE"]
+    assert routes["routes"][1]["distance_km"] == 19.4
+
+    mock_provider.get_route_alternatives = AsyncMock(return_value=[])
+    with patch("backend.application.services.location_ops_service.get_maps_provider", return_value=mock_provider):
+        no_route_options = await service.get_route_alternatives(28.6139, 77.2090, 28.5355, 77.3910)
+    assert no_route_options["routes_count"] == 0
+    assert no_route_options["routes"] == []
 
     # 435. Traffic-aware ETA refresh (via RoadETAService / MapboxService)
-    from unittest.mock import AsyncMock, patch
     with patch(
         "backend.application.services.location_ops_service.road_eta_service.compute_pickup_eta",
         new=AsyncMock(return_value={

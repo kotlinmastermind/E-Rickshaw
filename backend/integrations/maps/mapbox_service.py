@@ -192,6 +192,47 @@ class MapboxService:
             return False
         return bool(t.startswith("pk.") or t.startswith("sk."))
 
+    @staticmethod
+    def _serialize_directions_route(
+        route: Dict[str, Any],
+        *,
+        provider: str,
+        route_index: int,
+        latency_ms: float,
+    ) -> Dict[str, Any]:
+        geometry = route.get("geometry") or {}
+        coordinates = geometry.get("coordinates") if isinstance(geometry, dict) else []
+        points = [
+            {"latitude": round(float(coord[1]), 6), "longitude": round(float(coord[0]), 6)}
+            for coord in (coordinates or [])
+            if isinstance(coord, (list, tuple)) and len(coord) >= 2
+        ]
+        polyline = ";".join(f"{point['latitude']},{point['longitude']}" for point in points)
+
+        steps = []
+        for leg in route.get("legs", []) or []:
+            for step in leg.get("steps", []) or []:
+                maneuver = step.get("maneuver") or {}
+                steps.append({
+                    "instruction": step.get("name") or maneuver.get("instruction") or "Proceed",
+                    "maneuver": maneuver.get("type", "turn"),
+                    "modifier": maneuver.get("modifier", "straight"),
+                    "distance_meters": round(float(step.get("distance", 0.0)), 1),
+                    "duration_seconds": round(float(step.get("duration", 0.0)), 1),
+                })
+
+        return {
+            "route_index": route_index,
+            "route_label": "Fastest route" if route_index == 0 else f"Alternative {route_index}",
+            "distance_km": round(float(route.get("distance", 0.0)) / 1000.0, 2),
+            "duration_minutes": round(float(route.get("duration", 0.0)) / 60.0, 1),
+            "polyline": polyline,
+            "points": points,
+            "steps": steps,
+            "provider": provider,
+            "latency_ms": round(latency_ms, 2),
+        }
+
     async def get_directions(
         self,
         coordinates: List[Tuple[float, float]],  # List of (latitude, longitude)
@@ -199,173 +240,142 @@ class MapboxService:
         geometries: str = "geojson",
         steps: bool = True,
         overview: str = "full",
+        alternatives: bool = False,
+        allow_estimated_fallback: bool = True,
     ) -> Dict[str, Any]:
+        """Return road-network route geometry, optionally including up to two real alternatives.
+
+        When ``allow_estimated_fallback`` is false, an unavailable road router is reported
+        as unavailable; no straight-line or interpolated geometry is presented as a road.
         """
-        Calls Mapbox Directions API for multi-stop road routes.
-        Coordinates passed as [(lat, lng), ...], formatted as {lng},{lat};... for Mapbox.
-        """
+        if len(coordinates) < 2:
+            return {"success": False, "provider": "NO_ROAD_ROUTE", "error": "At least two coordinates are required", "points": [], "routes": []}
+
         token = self._get_active_token()
         formatted_coords = ";".join([f"{lng:.6f},{lat:.6f}" for lat, lng in coordinates])
         url = f"{MAPBOX_BASE_URL}/directions/v5/{profile}/{formatted_coords}"
-
         params = {
             "access_token": token,
             "geometries": geometries,
             "steps": str(steps).lower(),
             "overview": overview,
             "annotations": "duration,distance,speed",
+            "alternatives": str(alternatives).lower(),
         }
 
         start_time = time.time()
         if self.has_valid_token():
             try:
                 client = await _resolve_http_client()
-                resp = await client.get(url, params=params, timeout=10.0)
+                response = await client.get(url, params=params, timeout=10.0)
                 latency_ms = (time.time() - start_time) * 1000.0
-
-                if resp.status_code == 200:
-                    data = resp.json()
-                    routes = data.get("routes", [])
-                    if routes:
-                        route0 = routes[0]
-                        dist_km = round(float(route0.get("distance", 0)) / 1000.0, 2)
-                        dur_min = round(float(route0.get("duration", 0)) / 60.0, 1)
-
-                        geom_coords = route0.get("geometry", {}).get("coordinates", [])
-                        decoded_points = [
-                            {"latitude": round(c[1], 6), "longitude": round(c[0], 6)}
-                            for c in geom_coords
-                        ]
-                        poly_str = ";".join(
-                            [f"{pt['latitude']},{pt['longitude']}" for pt in decoded_points]
+                if response.status_code == 200:
+                    routes = response.json().get("routes", [])
+                    serialized = [
+                        self._serialize_directions_route(
+                            route,
+                            provider="MAPBOX_DIRECTIONS_API",
+                            route_index=index,
+                            latency_ms=latency_ms,
                         )
-
-                        maneuver_steps = []
-                        for leg in route0.get("legs", []):
-                            for s in leg.get("steps", []):
-                                man = s.get("maneuver", {})
-                                instr = s.get("name") or man.get("instruction") or "Proceed"
-                                maneuver_steps.append({
-                                    "instruction": instr,
-                                    "maneuver": man.get("type", "turn"),
-                                    "modifier": man.get("modifier", "straight"),
-                                    "distance_meters": round(float(s.get("distance", 0)), 1),
-                                    "duration_seconds": round(float(s.get("duration", 0)), 1),
-                                })
-
+                        for index, route in enumerate(routes[:3])
+                    ]
+                    if serialized and len(serialized[0]["points"]) >= 2:
                         return {
+                            **serialized[0],
                             "success": True,
-                            "provider": "MAPBOX_DIRECTIONS_API",
-                            "distance_km": dist_km,
-                            "duration_minutes": dur_min,
-                            "polyline": poly_str,
-                            "points": decoded_points,
-                            "steps": maneuver_steps,
-                            "latency_ms": round(latency_ms, 2),
+                            "routes": serialized,
+                            "alternatives": serialized[1:],
                         }
-            except Exception as e:
-                logger.warning(f"Mapbox Directions API error: {e}, falling back to OSRM road geometry")
+            except Exception as error:
+                logger.warning("Mapbox Directions API error: %s; trying OSRM road routing", error)
 
-        return await self._fallback_driving_route(coordinates)
+        return await self._fallback_driving_route(
+            coordinates,
+            alternatives=alternatives,
+            allow_estimated_fallback=allow_estimated_fallback,
+        )
 
-    async def _fallback_driving_route(self, coordinates: List[Tuple[float, float]]) -> Dict[str, Any]:
-        """Fallback to open road geometry when Mapbox API token is unconfigured or rate limited."""
+    async def _fallback_driving_route(
+        self,
+        coordinates: List[Tuple[float, float]],
+        *,
+        alternatives: bool = False,
+        allow_estimated_fallback: bool = True,
+    ) -> Dict[str, Any]:
+        """Use OSRM road geometry; only retain approximate geometry for legacy callers that opt in."""
         if len(coordinates) < 2:
-            return {"success": False, "error": "At least 2 points required"}
+            return {"success": False, "provider": "NO_ROAD_ROUTE", "error": "At least two coordinates are required", "points": [], "routes": []}
 
         formatted_coords = ";".join([f"{lng:.6f},{lat:.6f}" for lat, lng in coordinates])
         osrm_url = (
             f"https://router.project-osrm.org/route/v1/driving/{formatted_coords}"
-            "?overview=full&geometries=geojson&steps=true"
+            f"?overview=full&geometries=geojson&steps=true&alternatives={'true' if alternatives else 'false'}"
         )
         headers = {"User-Agent": "RideGoMobility/2.0 (admin@ridego.in)"}
 
         try:
             client = await _resolve_http_client()
-            resp = await client.get(osrm_url, headers=headers, timeout=6.0)
-            if resp.status_code == 200:
-                data = resp.json()
-                routes = data.get("routes", [])
-                if routes:
-                    r0 = routes[0]
-                    dist_km = round(float(r0.get("distance", 0)) / 1000.0, 2)
-                    dur_min = round(float(r0.get("duration", 0)) / 60.0, 1)
-                    geom = r0.get("geometry", {}).get("coordinates", [])
-                    points = [{"latitude": round(pt[1], 6), "longitude": round(pt[0], 6)} for pt in geom]
-                    poly_str = ";".join([f"{pt['latitude']},{pt['longitude']}" for pt in points])
-
-                    steps = []
-                    for leg in r0.get("legs", []):
-                        for s in leg.get("steps", []):
-                            man = s.get("maneuver", {})
-                            instr = s.get("name") or man.get("type", "Proceed")
-                            steps.append({
-                                "instruction": instr,
-                                "maneuver": man.get("type", "turn"),
-                                "modifier": man.get("modifier", "straight"),
-                                "distance_meters": round(float(s.get("distance", 0)), 1),
-                                "duration_seconds": round(float(s.get("duration", 0)), 1),
-                            })
-
+            response = await client.get(osrm_url, headers=headers, timeout=8.0)
+            if response.status_code == 200:
+                routes = response.json().get("routes", [])
+                serialized = [
+                    self._serialize_directions_route(
+                        route,
+                        provider="OSRM_ROAD_FALLBACK",
+                        route_index=index,
+                        latency_ms=120.0,
+                    )
+                    for index, route in enumerate(routes[:3])
+                ]
+                if serialized and len(serialized[0]["points"]) >= 2:
                     return {
+                        **serialized[0],
                         "success": True,
-                        "provider": "OSRM_ROAD_FALLBACK",
-                        "distance_km": dist_km,
-                        "duration_minutes": dur_min,
-                        "polyline": poly_str,
-                        "points": points,
-                        "steps": steps,
-                        "latency_ms": 120.0,
+                        "routes": serialized,
+                        "alternatives": serialized[1:],
                     }
-        except Exception:
-            pass
+        except Exception as error:
+            logger.warning("OSRM road routing unavailable: %s", error)
+
+        if not allow_estimated_fallback:
+            return {
+                "success": False,
+                "provider": "NO_ROAD_ROUTE",
+                "error": "Road-network routing is temporarily unavailable for these locations.",
+                "distance_km": 0.0,
+                "duration_minutes": 0.0,
+                "polyline": "",
+                "points": [],
+                "steps": [],
+                "routes": [],
+                "alternatives": [],
+            }
 
         origin_lat, origin_lng = coordinates[0]
         dest_lat, dest_lng = coordinates[-1]
-        r = 6371.0
-        dlat = math.radians(dest_lat - origin_lat)
-        dlng = math.radians(dest_lng - origin_lng)
-        a = (
-            math.sin(dlat / 2) ** 2
-            + math.cos(math.radians(origin_lat)) * math.cos(math.radians(dest_lat)) * math.sin(dlng / 2) ** 2
-        )
-        c = 2 * math.atan2(math.sqrt(a), math.sqrt(max(0.0, 1.0 - a)))
-        dist_km = round(max(r * c * 1.25, 0.5), 2)
-        dur_min = round(max((dist_km / 22.0) * 60.0, 3.0), 1)
-
-        points = []
-        for i in range(16):
-            t = i / 15.0
-            bend = math.sin(t * math.pi) * 0.002 * (1 if dest_lat >= origin_lat else -1)
-            p_lat = origin_lat + t * (dest_lat - origin_lat) + bend
-            p_lng = origin_lng + t * (dest_lng - origin_lng) + (bend * 0.7)
-            points.append({"latitude": round(p_lat, 6), "longitude": round(p_lng, 6)})
-
-        poly_str = ";".join([f"{p['latitude']},{p['longitude']}" for p in points])
+        straight_distance_km = _haversine_km(origin_lat, origin_lng, dest_lat, dest_lng)
+        distance_km = round(max(straight_distance_km * 1.25, 0.5), 2)
+        duration_minutes = round(max((distance_km / 22.0) * 60.0, 3.0), 1)
+        points = [
+            {"latitude": round(origin_lat, 6), "longitude": round(origin_lng, 6)},
+            {"latitude": round(dest_lat, 6), "longitude": round(dest_lng, 6)},
+        ]
+        polyline = ";".join(f"{point['latitude']},{point['longitude']}" for point in points)
         return {
             "success": True,
-            "provider": "GEOMETRIC_ROAD_INTERPOLATION",
-            "distance_km": dist_km,
-            "duration_minutes": dur_min,
-            "polyline": poly_str,
+            "provider": "GEODESIC_DIRECT_ESTIMATE",
+            "distance_km": distance_km,
+            "duration_minutes": duration_minutes,
+            "polyline": polyline,
             "points": points,
             "steps": [
-                {
-                    "instruction": "Start along route",
-                    "maneuver": "depart",
-                    "modifier": "straight",
-                    "distance_meters": 150.0,
-                    "duration_seconds": 30.0,
-                },
-                {
-                    "instruction": "Proceed to destination",
-                    "maneuver": "arrive",
-                    "modifier": "straight",
-                    "distance_meters": dist_km * 1000.0,
-                    "duration_seconds": dur_min * 60.0,
-                },
+                {"instruction": "Estimated direct distance only; road routing is unavailable", "maneuver": "approximate", "distance_meters": distance_km * 1000.0},
             ],
+            "routes": [],
+            "alternatives": [],
             "latency_ms": 1.0,
+            "is_approximate": True,
         }
 
     # =========================================================================

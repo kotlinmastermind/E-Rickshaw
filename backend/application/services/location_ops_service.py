@@ -462,64 +462,41 @@ class LocationOpsService:
     # 434. ROUTE ALTERNATIVE COMPARISON
     # =========================================================================
     async def get_route_alternatives(self, origin_lat: float, origin_lng: float, dest_lat: float, dest_lng: float) -> Dict[str, Any]:
+        """Return only distinct routes supplied by a real road-network provider."""
         provider = get_maps_provider()
         raw_routes = await provider.get_route_alternatives(origin_lat, origin_lng, dest_lat, dest_lng)
-        
-        base_route = raw_routes[0] if raw_routes else None
-        base_dist = float(base_route.get("distance_km", 12.0)) if base_route else 12.0
-        base_dur = float(base_route.get("duration_minutes", 28.0)) if base_route else 28.0
-
-        alternatives = [
-            {
-                "route_id": "alt_fastest",
-                "route_label": "Fastest Expressway",
-                "tag": "RECOMMENDED",
-                "distance_km": round(base_dist, 2),
-                "duration_minutes": round(base_dur, 1),
-                "static_duration_minutes": round(max(base_dur * 0.85, 5.0), 1),
-                "traffic_delay_minutes": round(max(base_dur * 0.15, 0.0), 1),
-                "toll_count": 1,
-                "est_toll_inr": 125,
-                "co2_grams_per_km": 115,
-                "polyline": base_route.get("polyline") if base_route else f"{origin_lat},{origin_lng};{dest_lat},{dest_lng}",
-                "description": "Utilizes express flyovers and elevated toll corridors for highest arrival certainty."
-            },
-            {
-                "route_id": "alt_scenic",
-                "route_label": "Scenic Boulevard",
-                "tag": "SMOOTHEST",
-                "distance_km": round(base_dist * 1.15, 2),
-                "duration_minutes": round(base_dur * 1.12, 1),
-                "static_duration_minutes": round(base_dur * 1.05, 1),
-                "traffic_delay_minutes": round(base_dur * 0.07, 1),
-                "toll_count": 0,
-                "est_toll_inr": 0,
-                "co2_grams_per_km": 128,
-                "polyline": f"{origin_lat},{origin_lng};{(origin_lat*0.7+dest_lat*0.3)},{(origin_lng*0.7+dest_lng*0.3)};{dest_lat},{dest_lng}",
-                "description": "Tree-lined diplomatic enclave route. Superior ride comfort with minimal braking."
-            },
-            {
-                "route_id": "alt_eco",
-                "route_label": "Eco Green Corridor",
-                "tag": "LOW_EMISSION",
-                "distance_km": round(base_dist * 0.98, 2),
-                "duration_minutes": round(base_dur * 1.25, 1),
-                "static_duration_minutes": round(base_dur * 0.95, 1),
-                "traffic_delay_minutes": round(base_dur * 0.30, 1),
-                "toll_count": 0,
-                "est_toll_inr": 0,
-                "co2_grams_per_km": 94,
-                "polyline": f"{origin_lat},{origin_lng};{(origin_lat*0.4+dest_lat*0.6)},{(origin_lng*0.4+dest_lng*0.6)};{dest_lat},{dest_lng}",
-                "description": "Zero toll expenditure. Optimized for steady EV regenerative battery efficiency."
-            }
-        ]
+        road_providers = {
+            "MAPBOX_DIRECTIONS_V5",
+            "MAPBOX_DIRECTIONS_API",
+            "OSRM_WORLDWIDE_DRIVING",
+            "OSRM_ROAD_FALLBACK",
+        }
+        routes: List[Dict[str, Any]] = []
+        for raw_route in raw_routes or []:
+            route_provider = str(raw_route.get("provider") or "")
+            points = raw_route.get("points") or []
+            if route_provider not in road_providers or len(points) < 2:
+                continue
+            route_index = len(routes)
+            routes.append({
+                "route_id": f"road_route_{route_index + 1}",
+                "route_index": route_index,
+                "route_label": "Fastest road route" if route_index == 0 else f"Alternative {route_index}",
+                "tag": "RECOMMENDED" if route_index == 0 else "ALTERNATIVE",
+                "distance_km": round(float(raw_route.get("distance_km", 0.0)), 2),
+                "duration_minutes": round(float(raw_route.get("duration_minutes", 0.0)), 1),
+                "polyline": raw_route.get("polyline") or "",
+                "points": points,
+                "provider": route_provider,
+                "traffic_aware": bool(raw_route.get("traffic_aware", route_provider.startswith("MAPBOX"))),
+            })
 
         return {
             "origin": {"latitude": origin_lat, "longitude": origin_lng},
             "destination": {"latitude": dest_lat, "longitude": dest_lng},
-            "routes_count": len(alternatives),
-            "routes": alternatives,
-            "generated_at": datetime.now(timezone.utc).isoformat()
+            "routes_count": len(routes),
+            "routes": routes[:3],
+            "generated_at": datetime.now(timezone.utc).isoformat(),
         }
 
     # =========================================================================

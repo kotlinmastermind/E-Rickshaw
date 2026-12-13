@@ -287,6 +287,32 @@ class OtpAndMapSearchContractTest {
                   "distance_meters": 450.0,
                   "duration_seconds": 65.0
                 }
+              ],
+              "routes": [
+                {
+                  "route_index": 0,
+                  "route_label": "Fastest road route",
+                  "distance_km": 8.75,
+                  "duration_minutes": 21.5,
+                  "provider": "MAPBOX_DIRECTIONS_API",
+                  "points": [
+                    {"latitude": 28.6139, "longitude": 77.2090},
+                    {"latitude": 28.6220, "longitude": 77.2130},
+                    {"latitude": 28.6315, "longitude": 77.2167}
+                  ]
+                },
+                {
+                  "route_index": 1,
+                  "route_label": "Alternative 1",
+                  "distance_km": 9.1,
+                  "duration_minutes": 23.0,
+                  "provider": "MAPBOX_DIRECTIONS_API",
+                  "points": [
+                    {"latitude": 28.6139, "longitude": 77.2090},
+                    {"latitude": 28.6180, "longitude": 77.2150},
+                    {"latitude": 28.6315, "longitude": 77.2167}
+                  ]
+                }
               ]
             }
         """.trimIndent()
@@ -304,5 +330,9 @@ class OtpAndMapSearchContractTest {
         assertEquals("Head north on Janpath", parsed.steps[0].instruction)
         assertEquals("depart", parsed.steps[0].maneuver)
         assertEquals(450.0, parsed.steps[0].distanceMeters, 1e-6)
+        assertEquals(2, parsed.routes.size)
+        assertEquals("Fastest road route", parsed.routes[0].routeLabel)
+        assertEquals(9.1, parsed.routes[1].distanceKm, 1e-6)
+        assertEquals(3, parsed.routes[1].points.size)
     }
 }
