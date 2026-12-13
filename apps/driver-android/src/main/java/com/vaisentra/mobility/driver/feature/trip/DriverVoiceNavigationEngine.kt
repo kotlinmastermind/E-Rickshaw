@@ -186,43 +186,54 @@ object DriverVoiceNavigationEngine : TextToSpeech.OnInitListener {
         rideId: String? = null
     ) {
         scope.launch {
-            var persistedPoints: List<Point> = emptyList()
             try {
-                // Prefer the rider-confirmed RideRoute geometry when starting an assigned in-trip route.
+                // For an assigned ride, the persisted customer-selected route is
+                // authoritative. Do not combine its geometry with maneuvers from a
+                // separately recalculated route: those instructions may describe
+                // different roads.
                 if (!isReroute && !rideId.isNullOrBlank()) {
-                    try {
-                        val persistedRes = DriverNetworkClient.apiService.getRidePersistedRoute(rideId)
-                        if (persistedRes.isSuccessful && persistedRes.body() != null) {
-                            persistedPoints = persistedRes.body()!!.points.map {
-                                Point.fromLngLat(it.longitude, it.latitude)
-                            }
+                    val persistedRes = DriverNetworkClient.apiService.getRidePersistedRoute(rideId)
+                    val persistedBody = persistedRes.body()
+                    val persistedPoints = if (persistedRes.isSuccessful && persistedBody != null) {
+                        persistedBody.points.map {
+                            Point.fromLngLat(it.longitude, it.latitude)
                         }
-                    } catch (_: Exception) {
-                        persistedPoints = emptyList()
+                    } else {
+                        emptyList()
+                    }
+                    if (persistedPoints.size >= 2) {
+                        _routePoints.value = persistedPoints
+                        _navSteps.value = emptyList()
+                        _currentStepIndex.value = 0
+                        _currentInstruction.value = "Follow the selected road route displayed on the map"
+                        _currentManeuver.value = "STRAIGHT"
+                        _distanceToNextManeuverMeters.value = 0
+                        resetAnnouncementGates()
+                        speak("Follow the selected road route displayed on the map to $destinationTitle.")
+                        return@launch
                     }
                 }
 
-                // 1. Fetch live maneuvers and fallback polyline from backend
+                // No persisted route is available (or this is an off-route refresh).
+                // Accept live guidance only when it contains real road geometry and
+                // explicit maneuvers; never fabricate a straight-line route or turns.
                 val res = DriverNetworkClient.apiService.getNavigationGuidance(
                     originLat = originLat,
                     originLng = originLng,
                     destLat = destLat,
                     destLng = destLng
                 )
+                val data = res.body()
+                val guidancePoints = if (res.isSuccessful && data != null) {
+                    data.points.map { Point.fromLngLat(it.longitude, it.latitude) }
+                } else {
+                    emptyList()
+                }
+                val guidanceSteps = data?.steps.orEmpty()
 
-                if (res.isSuccessful && res.body() != null) {
-                    val data = res.body()!!
-                    val guidancePts = data.points.map { Point.fromLngLat(it.longitude, it.latitude) }
-                    _routePoints.value = when {
-                        persistedPoints.size >= 2 -> persistedPoints
-                        guidancePts.isNotEmpty() -> guidancePts
-                        else -> listOf(
-                            Point.fromLngLat(originLng, originLat),
-                            Point.fromLngLat(destLng, destLat)
-                        )
-                    }
-                    val steps = if (data.steps.isNotEmpty()) data.steps else generateFallbackSteps(originLat, originLng, destLat, destLng)
-                    _navSteps.value = steps
+                if (guidancePoints.size >= 2 && guidanceSteps.isNotEmpty()) {
+                    _routePoints.value = guidancePoints
+                    _navSteps.value = guidanceSteps
                     _currentStepIndex.value = 0
                     resetAnnouncementGates()
                     applyStep(0)
@@ -232,26 +243,24 @@ object DriverVoiceNavigationEngine : TextToSpeech.OnInitListener {
                         speak("Starting route to $destinationTitle. In ${_distanceToNextManeuverMeters.value} meters, ${_currentInstruction.value}.")
                     }
                 } else if (!isReroute) {
-                    // Fallback local steps while retaining persisted route geometry if available
-                    _navSteps.value = generateFallbackSteps(originLat, originLng, destLat, destLng)
-                    _routePoints.value = if (persistedPoints.size >= 2) {
-                        persistedPoints
-                    } else {
-                        listOf(Point.fromLngLat(originLng, originLat), Point.fromLngLat(destLng, destLat))
-                    }
-                    applyStep(0)
-                    speak("Proceed towards $destinationTitle")
+                    _routePoints.value = emptyList()
+                    _navSteps.value = emptyList()
+                    _isNavigating.value = false
+                    _currentInstruction.value = "Verified road route unavailable. Navigation stopped."
+                    _currentManeuver.value = "NONE"
+                    _distanceToNextManeuverMeters.value = 0
+                    speak("Verified road route unavailable. Navigation has been stopped.")
                 }
             } catch (e: Exception) {
                 Log.w(TAG, "getNavigationGuidance error: ${e.message}")
                 if (!isReroute) {
-                    _navSteps.value = generateFallbackSteps(originLat, originLng, destLat, destLng)
-                    _routePoints.value = if (persistedPoints.size >= 2) {
-                        persistedPoints
-                    } else {
-                        listOf(Point.fromLngLat(originLng, originLat), Point.fromLngLat(destLng, destLat))
-                    }
-                    applyStep(0)
+                    _routePoints.value = emptyList()
+                    _navSteps.value = emptyList()
+                    _isNavigating.value = false
+                    _currentInstruction.value = "Verified road route unavailable. Navigation stopped."
+                    _currentManeuver.value = "NONE"
+                    _distanceToNextManeuverMeters.value = 0
+                    speak("Verified road route unavailable. Navigation has been stopped.")
                 }
             } finally {
                 isRerouting = false
