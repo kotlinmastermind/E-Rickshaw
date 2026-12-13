@@ -210,11 +210,19 @@ object DriverVoiceNavigationEngine : TextToSpeech.OnInitListener {
                         _distanceToNextManeuverMeters.value = 0
                         resetAnnouncementGates()
                         speak("Follow the selected road route displayed on the map to $destinationTitle.")
-                        return@launch
+                    } else {
+                        _routePoints.value = emptyList()
+                        _navSteps.value = emptyList()
+                        _isNavigating.value = false
+                        _currentInstruction.value = "The customer's selected road route is unavailable. Navigation stopped."
+                        _currentManeuver.value = "NONE"
+                        _distanceToNextManeuverMeters.value = 0
+                        speak("The selected road route is unavailable. Navigation has been stopped.")
                     }
+                    return@launch
                 }
 
-                // No persisted route is available (or this is an off-route refresh).
+                // Non-ride navigation and off-route refreshes may use live guidance.
                 // Accept live guidance only when it contains real road geometry and
                 // explicit maneuvers; never fabricate a straight-line route or turns.
                 val res = DriverNetworkClient.apiService.getNavigationGuidance(
