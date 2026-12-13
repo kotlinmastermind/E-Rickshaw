@@ -13,7 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.domain.models import (
     AdministrativeAuditLog, DeviceToken, Notification, NotificationConsentAudit,
-    NotificationDeliveryAttempt, NotificationTemplate, UserNotificationSettings,
+    NotificationDeliveryAttempt, NotificationTemplate, User, UserNotificationSettings,
     UserPreferences,
 )
 from backend.integrations.notifications.provider import (
@@ -57,6 +57,35 @@ class NotificationService:
         self.db.add(row)
         await self.db.flush()
         return row
+
+    async def notify_admins_of_driver_location_event(
+        self,
+        *,
+        event_type: str,
+        title: str,
+        body: str,
+        data: Dict[str, Any],
+        dedupe_key: str,
+    ) -> int:
+        """Persist in-app admin notifications when a driver registers or requests a locality."""
+        admin_ids = (await self.db.execute(
+            select(User.id).where(
+                User.is_active.is_(True),
+                func.lower(User.role).in_(["admin", "superadmin", "super administrator"]),
+            )
+        )).scalars().all()
+        notified = 0
+        for admin_id in admin_ids:
+            await self.create_notification(
+                user_id=admin_id,
+                event_type=event_type,
+                title=title,
+                body=body,
+                data=data,
+                dedupe_key=f"{dedupe_key}:{admin_id}",
+            )
+            notified += 1
+        return notified
 
     @staticmethod
     def settings_payload(row: UserNotificationSettings) -> Dict[str, Any]:
@@ -360,6 +389,35 @@ class NotificationService:
                 if prior: return prior
             raise
         return row
+
+    async def notify_admins_of_driver_location_event(
+        self,
+        *,
+        event_type: str,
+        title: str,
+        body: str,
+        data: Dict[str, Any],
+        dedupe_key: str,
+    ) -> int:
+        """Persist in-app admin notifications when a driver registers or requests a locality."""
+        admin_ids = (await self.db.execute(
+            select(User.id).where(
+                User.is_active.is_(True),
+                func.lower(User.role).in_(["admin", "superadmin", "super administrator"]),
+            )
+        )).scalars().all()
+        notified = 0
+        for admin_id in admin_ids:
+            await self.create_notification(
+                user_id=admin_id,
+                event_type=event_type,
+                title=title,
+                body=body,
+                data=data,
+                dedupe_key=f"{dedupe_key}:{admin_id}",
+            )
+            notified += 1
+        return notified
 
     @staticmethod
     def _quiet_end(row: UserNotificationSettings, now: datetime) -> Optional[datetime]:

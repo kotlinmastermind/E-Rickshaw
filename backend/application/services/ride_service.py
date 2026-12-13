@@ -118,6 +118,7 @@ class RideService:
         booking_mode: str = "STANDARD",
         business_cost_center: Optional[str] = None,
         stops: Optional[List[Dict[str, Any]]] = None,
+        selected_route_index: int = 0,
         booking_idempotency_key: Optional[str] = None,
         booking_request_hash: Optional[str] = None
     ) -> Dict[str, Any]:
@@ -421,7 +422,17 @@ class RideService:
             for s in (stops or [])
             if s.get("latitude") is not None and s.get("longitude") is not None
         ] or None
-        await self.persist_ride_route(ride, intermediate_stops=intermediate_coords)
+        selected_route = await self.persist_ride_route(
+            ride,
+            intermediate_stops=intermediate_coords,
+            selected_route_index=selected_route_index,
+        )
+        if selected_route is not None:
+            ride_snapshot["selected_route_index"] = selected_route_index
+            ride_snapshot["route_label"] = selected_route.route_label
+            ride_snapshot["estimated_distance_km"] = round(float(ride.estimated_distance_km), 2)
+            ride_snapshot["estimated_duration_minutes"] = round(float(ride.estimated_duration_minutes), 1)
+            ride_snapshot["route_polyline"] = selected_route.polyline
 
         # Trigger Smart Dispatch Engine immediately for on-demand ride booking
         if not is_scheduled:
@@ -433,8 +444,9 @@ class RideService:
         self,
         ride: Ride,
         intermediate_stops: Optional[List[Tuple[float, float]]] = None,
-    ) -> None:
-        """Persist planned RideRoute geometry on booking or destination update without blocking flow."""
+        selected_route_index: int = 0,
+    ):
+        """Persist the selected planned RideRoute geometry without blocking booking if routing degrades."""
         try:
             from backend.application.services.mapbox_modular_services import MapRoutingService
             routing_service = MapRoutingService()
@@ -442,15 +454,32 @@ class RideService:
                 origin=(ride.pickup_latitude, ride.pickup_longitude),
                 destination=(ride.destination_latitude, ride.destination_longitude),
                 intermediate_stops=intermediate_stops,
+                alternatives=(int(selected_route_index or 0) > 0),
             )
-            if isinstance(route_data, dict) and route_data.get("success", True):
-                await routing_service.save_ride_route(self.db, ride.id, route_data)
+            chosen_data = route_data
+            routes = route_data.get("routes") if isinstance(route_data, dict) else None
+            idx = max(0, int(selected_route_index or 0))
+            if isinstance(routes, list) and 0 <= idx < len(routes) and isinstance(routes[idx], dict):
+                chosen_data = {**routes[idx], "success": True}
+            if isinstance(chosen_data, dict) and chosen_data.get("success", True):
+                saved = await routing_service.save_ride_route(self.db, ride.id, chosen_data)
+                if idx > 0:
+                    dist_km = float(chosen_data.get("distance_km") or 0.0)
+                    dur_min = float(chosen_data.get("duration_minutes") or 0.0)
+                    if dist_km > 0.0:
+                        ride.estimated_distance_km = dist_km
+                    if dur_min > 0.0:
+                        ride.estimated_duration_minutes = dur_min
+                    ride.route_preference = str(chosen_data.get("route_label") or f"Alternative {idx}")[:32]
+                    await self.db.commit()
+                return saved
         except Exception as route_err:
             logger.warning("Failed to persist planned RideRoute for ride %s: %s", ride.id, route_err)
             try:
                 await self.db.rollback()
             except Exception:
                 pass
+        return None
 
     @staticmethod
     def _is_testing_env() -> bool:

@@ -92,6 +92,9 @@ interface RiderApiService {
     @GET("api/v1/rides/{ride_id}")
     suspend fun getRideDetails(@Path("ride_id") rideId: String): Response<ActiveRideDto>
 
+    @GET("api/v1/rides/{ride_id}/route-preview")
+    suspend fun getRidePersistedRoute(@Path("ride_id") rideId: String): Response<RidePersistedRouteResponse>
+
     @POST("api/v1/dispatch/search")
     suspend fun triggerDispatchSearch(@Body request: DispatchSearchRequest): Response<DispatchSearchResponseDto>
 

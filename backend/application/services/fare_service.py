@@ -8,7 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, or_
 from fastapi import HTTPException, status
 from backend.domain.models import FareRule, FareEstimate, VehicleCategory, SurgeRule, GeofenceZone, MultiCityOperatingConfig
-from backend.integrations.maps.provider import get_maps_provider
+from backend.integrations.maps.provider import RouteDetails, get_maps_provider
 
 from backend.application.services.geofence_geometry import parse_stored_geometry
 
@@ -220,6 +220,7 @@ class FareService:
         dest_lat: float,
         dest_lng: float,
         city_code: Optional[str] = None,
+        route_index: int = 0,
     ) -> _RoutePricingContext:
         from backend.application.services.route_area_index import get_route_area_index_for_bbox
         from backend.application.services.service_area_service import ServiceAreaService
@@ -264,7 +265,24 @@ class FareService:
             restricted_polygons=restricted_polygons,
         )
         resolved_city = preliminary.origin_city_code
-        route = await self.maps_provider.get_route(pickup_lat, pickup_lng, dest_lat, dest_lng)
+        route = None
+        if route_index > 0 and hasattr(self.maps_provider, "get_route_alternatives"):
+            alternatives = await self.maps_provider.get_route_alternatives(
+                pickup_lat, pickup_lng, dest_lat, dest_lng
+            )
+            if alternatives:
+                chosen = alternatives[min(route_index, len(alternatives) - 1)]
+                route = RouteDetails(
+                    distance_km=float(chosen.get("distance_km", 0.0)),
+                    duration_minutes=float(chosen.get("duration_minutes", 0.0)),
+                    polyline=str(chosen.get("polyline") or ""),
+                    provider=str(chosen.get("provider") or "MAPBOX_DIRECTIONS_V5"),
+                    traffic_aware=bool(chosen.get("traffic_aware", True)),
+                    route_label=str(chosen.get("route_label") or f"Route {route_index + 1}"),
+                    points=list(chosen.get("points") or []),
+                )
+        if route is None:
+            route = await self.maps_provider.get_route(pickup_lat, pickup_lng, dest_lat, dest_lng)
 
         # Expand the spatial bbox if the road route detours outside the pickup-to-destination box.
         route_points_raw = getattr(route, "points", None)
@@ -352,6 +370,7 @@ class FareService:
         dest_lat: float, dest_lng: float,
         city_code: Optional[str] = None,
         *,
+        route_index: int = 0,
         _pricing_context: Optional[_RoutePricingContext] = None,
         _category: Optional[VehicleCategory] = None,
     ) -> Dict[str, Any]:
@@ -362,6 +381,7 @@ class FareService:
             dest_lat=dest_lat,
             dest_lng=dest_lng,
             city_code=city_code,
+            route_index=route_index,
         )
         preliminary = pricing.preliminary
         serviceability = pricing.serviceability
@@ -612,7 +632,8 @@ class FareService:
         self,
         pickup_lat: float, pickup_lng: float,
         dest_lat: float, dest_lng: float,
-        city_code: Optional[str] = None
+        city_code: Optional[str] = None,
+        route_index: int = 0,
     ) -> List[Dict[str, Any]]:
         """Feature 78: Compare fare estimates across all active vehicle classes with a single route fetch."""
         is_unpatched = (
@@ -627,6 +648,7 @@ class FareService:
                 dest_lat=dest_lat,
                 dest_lng=dest_lng,
                 city_code=city_code,
+                route_index=route_index,
             )
             resolved_city = pricing_context.resolved_city
         else:
@@ -646,6 +668,7 @@ class FareService:
                     dest_lat=dest_lat,
                     dest_lng=dest_lng,
                     city_code=resolved_city,
+                    route_index=route_index,
                     _pricing_context=pricing_context,
                     _category=cat,
                 )

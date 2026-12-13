@@ -49,6 +49,7 @@ class RideRequestPayload(BaseModel):
     booking_mode: str = "STANDARD"
     business_cost_center: Optional[str] = None
     stops: Optional[List[IntermediateStopInput]] = None
+    selected_route_index: int = Field(0, ge=0, le=2)
 
 class AdvancedRideRequestPayload(BaseModel):
     estimate_id: str
@@ -313,6 +314,7 @@ async def create_ride_request(
             booking_mode=getattr(payload, "booking_mode", "STANDARD"),
             business_cost_center=getattr(payload, "business_cost_center", None),
             stops=stops_data,
+            selected_route_index=getattr(payload, "selected_route_index", 0),
             booking_idempotency_key=clean_key,
             booking_request_hash=request_hash if clean_key else None
         )
@@ -406,6 +408,7 @@ async def schedule_ride(
             booking_mode=getattr(payload, "booking_mode", "STANDARD"),
             business_cost_center=getattr(payload, "business_cost_center", None),
             stops=stops_data,
+            selected_route_index=getattr(payload, "selected_route_index", 0),
             booking_idempotency_key=clean_key,
             booking_request_hash=request_hash if clean_key else None
         )

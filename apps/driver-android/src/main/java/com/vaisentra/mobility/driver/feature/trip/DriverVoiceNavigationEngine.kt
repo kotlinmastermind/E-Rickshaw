@@ -157,7 +157,8 @@ object DriverVoiceNavigationEngine : TextToSpeech.OnInitListener {
         originLng: Double,
         destLat: Double,
         destLng: Double,
-        destinationTitle: String = "Destination"
+        destinationTitle: String = "Destination",
+        rideId: String? = null
     ) {
         init(context)
         destinationLat = destLat
@@ -172,7 +173,7 @@ object DriverVoiceNavigationEngine : TextToSpeech.OnInitListener {
         _currentStepIndex.value = 0
         resetAnnouncementGates()
 
-        fetchGuidance(originLat, originLng, destLat, destLng, destinationTitle, isReroute = false)
+        fetchGuidance(originLat, originLng, destLat, destLng, destinationTitle, isReroute = false, rideId = rideId)
     }
 
     private fun fetchGuidance(
@@ -181,11 +182,27 @@ object DriverVoiceNavigationEngine : TextToSpeech.OnInitListener {
         destLat: Double,
         destLng: Double,
         destinationTitle: String,
-        isReroute: Boolean
+        isReroute: Boolean,
+        rideId: String? = null
     ) {
         scope.launch {
+            var persistedPoints: List<Point> = emptyList()
             try {
-                // 1. Fetch live maneuvers and polyline from backend
+                // Prefer the rider-confirmed RideRoute geometry when starting an assigned in-trip route.
+                if (!isReroute && !rideId.isNullOrBlank()) {
+                    try {
+                        val persistedRes = DriverNetworkClient.apiService.getRidePersistedRoute(rideId)
+                        if (persistedRes.isSuccessful && persistedRes.body() != null) {
+                            persistedPoints = persistedRes.body()!!.points.map {
+                                Point.fromLngLat(it.longitude, it.latitude)
+                            }
+                        }
+                    } catch (_: Exception) {
+                        persistedPoints = emptyList()
+                    }
+                }
+
+                // 1. Fetch live maneuvers and fallback polyline from backend
                 val res = DriverNetworkClient.apiService.getNavigationGuidance(
                     originLat = originLat,
                     originLng = originLng,
@@ -195,11 +212,15 @@ object DriverVoiceNavigationEngine : TextToSpeech.OnInitListener {
 
                 if (res.isSuccessful && res.body() != null) {
                     val data = res.body()!!
-                    val pts = data.points.map { Point.fromLngLat(it.longitude, it.latitude) }
-                    _routePoints.value = if (pts.isNotEmpty()) pts else listOf(
-                        Point.fromLngLat(originLng, originLat),
-                        Point.fromLngLat(destLng, destLat)
-                    )
+                    val guidancePts = data.points.map { Point.fromLngLat(it.longitude, it.latitude) }
+                    _routePoints.value = when {
+                        persistedPoints.size >= 2 -> persistedPoints
+                        guidancePts.isNotEmpty() -> guidancePts
+                        else -> listOf(
+                            Point.fromLngLat(originLng, originLat),
+                            Point.fromLngLat(destLng, destLat)
+                        )
+                    }
                     val steps = if (data.steps.isNotEmpty()) data.steps else generateFallbackSteps(originLat, originLng, destLat, destLng)
                     _navSteps.value = steps
                     _currentStepIndex.value = 0
@@ -211,9 +232,13 @@ object DriverVoiceNavigationEngine : TextToSpeech.OnInitListener {
                         speak("Starting route to $destinationTitle. In ${_distanceToNextManeuverMeters.value} meters, ${_currentInstruction.value}.")
                     }
                 } else if (!isReroute) {
-                    // Fallback local steps
+                    // Fallback local steps while retaining persisted route geometry if available
                     _navSteps.value = generateFallbackSteps(originLat, originLng, destLat, destLng)
-                    _routePoints.value = listOf(Point.fromLngLat(originLng, originLat), Point.fromLngLat(destLng, destLat))
+                    _routePoints.value = if (persistedPoints.size >= 2) {
+                        persistedPoints
+                    } else {
+                        listOf(Point.fromLngLat(originLng, originLat), Point.fromLngLat(destLng, destLat))
+                    }
                     applyStep(0)
                     speak("Proceed towards $destinationTitle")
                 }
@@ -221,7 +246,11 @@ object DriverVoiceNavigationEngine : TextToSpeech.OnInitListener {
                 Log.w(TAG, "getNavigationGuidance error: ${e.message}")
                 if (!isReroute) {
                     _navSteps.value = generateFallbackSteps(originLat, originLng, destLat, destLng)
-                    _routePoints.value = listOf(Point.fromLngLat(originLng, originLat), Point.fromLngLat(destLng, destLat))
+                    _routePoints.value = if (persistedPoints.size >= 2) {
+                        persistedPoints
+                    } else {
+                        listOf(Point.fromLngLat(originLng, originLat), Point.fromLngLat(destLng, destLat))
+                    }
                     applyStep(0)
                 }
             } finally {

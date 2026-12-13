@@ -234,4 +234,30 @@ class DriverOtpAndContractTest {
         assertEquals(2, active.size)
         assertEquals(listOf("cat-1", "cat-2"), active.map { it.id })
     }
+
+    @Test
+    fun ridePersistedRouteDto_deserializesPersistedWaypointsAndMetadata() {
+        val json = """
+            {
+              "ride_id": "ride-42",
+              "route_preference": "Alternative 1",
+              "route_label": "Alternative via JP Setu",
+              "distance_km": 18.4,
+              "estimated_minutes": 39.0,
+              "polyline": "encoded_poly",
+              "traffic_aware": true,
+              "points": [
+                {"latitude": 25.6093, "longitude": 85.1376},
+                {"latitude": 25.6420, "longitude": 85.1710},
+                {"latitude": 25.6850, "longitude": 85.2050}
+              ]
+            }
+        """.trimIndent()
+        val parsed = gson.fromJson(json, RidePersistedRouteDto::class.java)
+        assertEquals("ride-42", parsed.rideId)
+        assertEquals("Alternative via JP Setu", parsed.routeLabel)
+        assertEquals(18.4, parsed.distanceKm, 0.01)
+        assertEquals(3, parsed.points.size)
+        assertEquals(25.6420, parsed.points[1].latitude, 1e-6)
+    }
 }

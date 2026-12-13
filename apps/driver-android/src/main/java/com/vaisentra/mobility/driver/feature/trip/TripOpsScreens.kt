@@ -849,7 +849,8 @@ fun InTripNavScreen(
                 originLng = driverLng,
                 destLat = targetLat!!,
                 destLng = targetLng!!,
-                destinationTitle = activeRide?.destinationAddress ?: "Passenger Destination"
+                destinationTitle = activeRide?.destinationAddress ?: "Passenger Destination",
+                rideId = activeRide?.id ?: rideId
             )
         }
     }

@@ -318,7 +318,7 @@ fun DriverGoLoginScreen(
                     onClick = { onRegisterClick() },
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(50.dp),
+                        .heightIn(min = 54.dp),
                     shape = RoundedCornerShape(16.dp),
                     colors = ButtonDefaults.outlinedButtonColors(
                         contentColor = Color(0xFF141210)
@@ -328,7 +328,8 @@ fun DriverGoLoginScreen(
                         text = "New Pilot? Register with Vehicle Category →",
                         fontSize = 14.sp,
                         fontWeight = FontWeight.Bold,
-                        color = Color(0xFF141210)
+                        color = Color(0xFF141210),
+                        textAlign = TextAlign.Center
                     )
                 }
 

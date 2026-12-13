@@ -732,6 +732,34 @@ class AuthService:
 
         self.db.add(DriverAvailability(driver_id=driver_prof.id, is_online=False, is_busy=False))
 
+        from backend.application.services.notification_service import NotificationService
+        location_parts = [p for p in [clean_locality_name, clean_city_name, clean_state_name] if p]
+        location_summary = ", ".join(location_parts) or "India (location details pending)"
+        await NotificationService(self.db).notify_admins_of_driver_location_event(
+            event_type="DRIVER_REGISTRATION_SUBMITTED",
+            title=f"New driver registration ({clean_state_name or 'India'})",
+            body=(
+                f"{name_clean} registered as {category.code} driver from {location_summary}"
+                + (f" [{clean_postal_code}]" if clean_postal_code else "")
+                + ". Approval required before service-area activation."
+            ),
+            data={
+                "admin_tab": "drivers",
+                "driver_profile_id": driver_prof.id,
+                "user_id": user.id,
+                "approval_status": driver_prof.approval_status,
+                "vehicle_category_code": category.code,
+                "state_code": clean_state_code,
+                "state_name": clean_state_name,
+                "city_name": clean_city_name,
+                "locality_name": clean_locality_name,
+                "postal_code": clean_postal_code,
+                "home_latitude": home_latitude,
+                "home_longitude": home_longitude,
+            },
+            dedupe_key=f"driver-reg:{driver_prof.id}",
+        )
+
         await self.db.commit()
 
         return {

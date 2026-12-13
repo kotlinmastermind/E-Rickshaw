@@ -24,6 +24,9 @@ interface DriverApiService {
         @Query("dest_lng") destLng: Double
     ): Response<NavigationGuidanceResponseDto>
 
+    @GET("api/v1/rides/{ride_id}/route-preview")
+    suspend fun getRidePersistedRoute(@Path("ride_id") rideId: String): Response<RidePersistedRouteDto>
+
     @POST("api/v1/location/reverse-geocode")
     suspend fun reverseGeocode(@Body request: DriverReverseGeocodeRequest): Response<DriverReverseGeocodeResponse>
 

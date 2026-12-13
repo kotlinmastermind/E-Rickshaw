@@ -2176,7 +2176,8 @@ fun VehicleFareMatrixScreen(onNavigate: (String) -> Unit) {
     }
     var fareComparisons by remember { mutableStateOf<List<com.vaisentra.mobility.rider.data.VehicleFareComparisonDto>>(emptyList()) }
     var routePreview by remember { mutableStateOf<RoadRoutePreviewData?>(null) }
-    var selectedRouteIndex by remember { mutableIntStateOf(0) }
+    var selectedRouteIndex by remember { mutableIntStateOf(bookingDraft.selectedRouteIndex) }
+    var comparedRouteIndex by remember { mutableStateOf<Int?>(null) }
     var roadRouteError by remember { mutableStateOf<String?>(null) }
     var isLoading by remember { mutableStateOf(true) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
@@ -2191,61 +2192,7 @@ fun VehicleFareMatrixScreen(onNavigate: (String) -> Unit) {
 
     var retryTrigger by remember { mutableIntStateOf(0) }
 
-    // Re-run only when the confirmed route, stops, or explicit retry changes.
-    // LaunchedEffect cancellation prevents an older route response overwriting a newer trip.
-    LaunchedEffect(
-        bookingDraft.pickupLat,
-        bookingDraft.pickupLng,
-        bookingDraft.pickupAddress,
-        bookingDraft.destinationLat,
-        bookingDraft.destinationLng,
-        bookingDraft.destinationAddress,
-        bookingDraft.stops,
-        retryTrigger
-    ) {
-        fareComparisons = emptyList()
-        routePreview = null
-        selectedRouteIndex = 0
-        roadRouteError = null
-        RiderRepository.updateQuotedFare(null)
-        if (!bookingDraft.hasCompleteTrip) {
-            isLoading = false
-            errorMessage = null
-            isNetworkError = false
-            return@LaunchedEffect
-        }
-
-        isLoading = true
-        errorMessage = null
-        isNetworkError = false
-        val (resolvedRoute, fareResult) = coroutineScope {
-            val routeRequest = async(Dispatchers.IO) {
-                BookingLocationBridge.fetchRoadRoutePreview(
-                    originLat = bookingDraft.pickupLat,
-                    originLng = bookingDraft.pickupLng,
-                    destLat = bookingDraft.destinationLat,
-                    destLng = bookingDraft.destinationLng,
-                    stops = bookingDraft.stops
-                )
-            }
-            val fareRequest = async(Dispatchers.IO) {
-                RiderRepository.compareFares(
-                    bookingDraft.pickupLat,
-                    bookingDraft.pickupLng,
-                    bookingDraft.destinationLat,
-                    bookingDraft.destinationLng
-                )
-            }
-            routeRequest.await() to fareRequest.await()
-        }
-        routePreview = resolvedRoute
-        selectedRouteIndex = resolvedRoute?.routes?.firstOrNull()?.routeIndex ?: 0
-        roadRouteError = if (resolvedRoute == null) {
-            "Road route unavailable right now. A direct shortcut line will not be shown."
-        } else {
-            null
-        }
-        isLoading = false
+    fun applyFareResult(fareResult: Result<List<com.vaisentra.mobility.rider.data.VehicleFareComparisonDto>>) {
         fareResult.onSuccess { serverComparisons ->
             // Only genuine, route-based estimates with a capacity and fare are selectable.
             val pricedComparisons = serverComparisons.filter { tier ->
@@ -2285,6 +2232,107 @@ fun VehicleFareMatrixScreen(onNavigate: (String) -> Unit) {
             isNetworkError = err is RiderRepository.FareCompareException.NetworkError ||
                 (err.message?.contains("Network", ignoreCase = true) == true)
         }
+    }
+
+    // Re-run only when the confirmed route, stops, or explicit retry changes.
+    // LaunchedEffect cancellation prevents an older route response overwriting a newer trip.
+    LaunchedEffect(
+        bookingDraft.pickupLat,
+        bookingDraft.pickupLng,
+        bookingDraft.pickupAddress,
+        bookingDraft.destinationLat,
+        bookingDraft.destinationLng,
+        bookingDraft.destinationAddress,
+        bookingDraft.stops,
+        retryTrigger
+    ) {
+        fareComparisons = emptyList()
+        routePreview = null
+        val initialRouteIdx = bookingDraft.selectedRouteIndex.coerceIn(0, 2)
+        selectedRouteIndex = initialRouteIdx
+        comparedRouteIndex = initialRouteIdx
+        roadRouteError = null
+        RiderRepository.updateQuotedFare(null)
+        if (!bookingDraft.hasCompleteTrip) {
+            isLoading = false
+            errorMessage = null
+            isNetworkError = false
+            return@LaunchedEffect
+        }
+
+        isLoading = true
+        errorMessage = null
+        isNetworkError = false
+        val (resolvedRoute, fareResult) = coroutineScope {
+            val routeRequest = async(Dispatchers.IO) {
+                BookingLocationBridge.fetchRoadRoutePreview(
+                    originLat = bookingDraft.pickupLat,
+                    originLng = bookingDraft.pickupLng,
+                    destLat = bookingDraft.destinationLat,
+                    destLng = bookingDraft.destinationLng,
+                    stops = bookingDraft.stops
+                )
+            }
+            val fareRequest = async(Dispatchers.IO) {
+                RiderRepository.compareFares(
+                    bookingDraft.pickupLat,
+                    bookingDraft.pickupLng,
+                    bookingDraft.destinationLat,
+                    bookingDraft.destinationLng,
+                    routeIndex = initialRouteIdx
+                )
+            }
+            routeRequest.await() to fareRequest.await()
+        }
+        routePreview = resolvedRoute
+        val chosenRoute = resolvedRoute?.routes?.firstOrNull { it.routeIndex == initialRouteIdx }
+            ?: resolvedRoute?.routes?.firstOrNull()
+        val resolvedIdx = chosenRoute?.routeIndex ?: 0
+        selectedRouteIndex = resolvedIdx
+        comparedRouteIndex = resolvedIdx
+        if (chosenRoute != null) {
+            RiderRepository.selectRouteOption(
+                routeIndex = chosenRoute.routeIndex,
+                label = chosenRoute.label,
+                distanceKm = chosenRoute.distanceKm,
+                durationMinutes = chosenRoute.durationMinutes,
+                points = chosenRoute.points.map {
+                    com.vaisentra.mobility.rider.data.RoutePointDto(
+                        latitude = it.latitude(),
+                        longitude = it.longitude()
+                    )
+                }
+            )
+        }
+        roadRouteError = if (resolvedRoute == null) {
+            "Road route unavailable right now. A direct shortcut line will not be shown."
+        } else {
+            null
+        }
+        isLoading = false
+        applyFareResult(fareResult)
+    }
+
+    LaunchedEffect(selectedRouteIndex) {
+        if (!bookingDraft.hasCompleteTrip || routePreview == null || comparedRouteIndex == selectedRouteIndex) {
+            return@LaunchedEffect
+        }
+        comparedRouteIndex = selectedRouteIndex
+        isLoading = true
+        errorMessage = null
+        isNetworkError = false
+        RiderRepository.updateQuotedFare(null)
+        val fareResult = withContext(Dispatchers.IO) {
+            RiderRepository.compareFares(
+                bookingDraft.pickupLat,
+                bookingDraft.pickupLng,
+                bookingDraft.destinationLat,
+                bookingDraft.destinationLng,
+                routeIndex = selectedRouteIndex
+            )
+        }
+        isLoading = false
+        applyFareResult(fareResult)
     }
 
     val destTitle = bookingDraft.destinationAddress.ifBlank { "Selected Destination" }
@@ -2413,7 +2461,23 @@ fun VehicleFareMatrixScreen(onNavigate: (String) -> Unit) {
                                         color = if (isSelected) ElectricCyan else BorderSubtle,
                                         shape = RoundedCornerShape(12.dp)
                                     )
-                                    .clickable { selectedRouteIndex = route.routeIndex }
+                                    .clickable {
+                                        if (selectedRouteIndex != route.routeIndex) {
+                                            selectedRouteIndex = route.routeIndex
+                                            RiderRepository.selectRouteOption(
+                                                routeIndex = route.routeIndex,
+                                                label = route.label,
+                                                distanceKm = route.distanceKm,
+                                                durationMinutes = route.durationMinutes,
+                                                points = route.points.map {
+                                                    com.vaisentra.mobility.rider.data.RoutePointDto(
+                                                        latitude = it.latitude(),
+                                                        longitude = it.longitude()
+                                                    )
+                                                }
+                                            )
+                                        }
+                                    }
                                     .padding(horizontal = 10.dp, vertical = 8.dp),
                                 verticalArrangement = Arrangement.spacedBy(3.dp)
                             ) {
@@ -2825,7 +2889,8 @@ fun VehicleFareMatrixScreen(onNavigate: (String) -> Unit) {
                                 pickupLat = bookingDraft.pickupLat,
                                 pickupLng = bookingDraft.pickupLng,
                                 destLat = bookingDraft.destinationLat,
-                                destLng = bookingDraft.destinationLng
+                                destLng = bookingDraft.destinationLng,
+                                selectedRouteIndex = selectedRoadRoute?.routeIndex ?: selectedRouteIndex
                             )
                             isBooking = false
                             result.onSuccess {
