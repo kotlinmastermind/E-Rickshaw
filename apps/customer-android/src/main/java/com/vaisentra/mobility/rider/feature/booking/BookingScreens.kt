@@ -82,11 +82,22 @@ private val categoryImageClient = OkHttpClient.Builder()
     .readTimeout(10, TimeUnit.SECONDS)
     .build()
 
-internal data class RoadRoutePreviewData(
+internal data class RoadRouteOptionData(
+    val routeIndex: Int,
+    val label: String,
     val points: List<Point>,
-    val distanceKm: Double? = null,
-    val durationMinutes: Double? = null
+    val distanceKm: Double?,
+    val durationMinutes: Double?,
+    val provider: String?
 )
+
+internal data class RoadRoutePreviewData(
+    val routes: List<RoadRouteOptionData>
+) {
+    val points: List<Point> get() = routes.firstOrNull()?.points.orEmpty()
+    val distanceKm: Double? get() = routes.firstOrNull()?.distanceKm
+    val durationMinutes: Double? get() = routes.firstOrNull()?.durationMinutes
+}
 
 internal fun MapSearchResult.stableResultKey(): String =
     mapboxId.ifBlank { id }.ifBlank { "$name|$fullAddress|$latitude|$longitude" }
@@ -111,91 +122,53 @@ internal object BookingLocationBridge {
             .map { RoutePointDto(latitude = it.latitude, longitude = it.longitude) }
 
         val response = runCatching {
-            if (validStopPoints.isNotEmpty()) {
-                val res = NetworkClient.apiService.getRoutePreviewMapbox(
-                    MapRoutePreviewRequest(
-                        origin_lat = originLat,
-                        origin_lng = originLng,
-                        destination_lat = destLat,
-                        destination_lng = destLng,
-                        intermediate_stops = validStopPoints
-                    )
+            NetworkClient.apiService.getRoutePreviewMapbox(
+                MapRoutePreviewRequest(
+                    origin_lat = originLat,
+                    origin_lng = originLng,
+                    destination_lat = destLat,
+                    destination_lng = destLng,
+                    intermediate_stops = validStopPoints.takeIf { it.isNotEmpty() }
                 )
-                if (res.isSuccessful) res.body() else null
-            } else {
-                RiderRepository.getMapboxRoutePreview(originLat, originLng, destLat, destLng)
-            }
+            ).let { result -> if (result.isSuccessful) result.body() else null }
         }.getOrNull() ?: return@withContext null
 
-        val pts = buildList {
-            response.points.forEach { pt ->
-                if (NativeLocationEvaluator.isValidCoordinate(pt.latitude, pt.longitude)) {
-                    add(Point.fromLngLat(pt.longitude, pt.latitude))
-                }
-            }
-            if (size < 2) {
-                clear()
-                response.coordinates?.forEach { pair ->
-                    if (pair.size >= 2) {
-                        val lng = pair[0]
-                        val lat = pair[1]
-                        if (NativeLocationEvaluator.isValidCoordinate(lat, lng)) {
-                            add(Point.fromLngLat(lng, lat))
-                        }
-                    }
-                }
-            }
-            if (size < 2) {
-                clear()
-                response.polyline?.takeIf { it.isNotBlank() }?.let { addAll(decodePolyline(it)) }
-            }
+        if (!response.success) return@withContext null
+        val routeCandidates = response.routes.ifEmpty {
+            listOf(
+                com.vaisentra.mobility.rider.data.MapRouteOptionDto(
+                    routeIndex = 0,
+                    routeLabel = "Fastest road route",
+                    distanceKm = response.distanceKm,
+                    durationMinutes = response.durationMinutes,
+                    points = response.points,
+                    provider = response.provider
+                )
+            )
         }
-
-        RoadRoutePreviewData(
-            points = pts,
-            distanceKm = response.distanceKm.takeIf { it > 0.0 },
-            durationMinutes = response.durationMinutes.takeIf { it > 0.0 }
-        )
+        val routes = routeCandidates.take(3).mapNotNull { route ->
+            val points = route.points.mapNotNull { point ->
+                if (NativeLocationEvaluator.isValidCoordinate(point.latitude, point.longitude)) {
+                    Point.fromLngLat(point.longitude, point.latitude)
+                } else null
+            }
+            if (points.size < 2) return@mapNotNull null
+            RoadRouteOptionData(
+                routeIndex = route.routeIndex,
+                label = route.routeLabel.ifBlank {
+                    if (route.routeIndex == 0) "Fastest road route" else "Alternative ${route.routeIndex}"
+                },
+                points = points,
+                distanceKm = route.distanceKm.takeIf { it > 0.0 },
+                durationMinutes = route.durationMinutes.takeIf { it > 0.0 },
+                provider = route.provider ?: response.provider
+            )
+        }
+        if (routes.isEmpty()) return@withContext null
+        RoadRoutePreviewData(routes = routes)
     }
 
-    internal fun decodePolyline(encoded: String): List<Point> {
-        val poly = ArrayList<Point>()
-        var index = 0
-        val len = encoded.length
-        var lat = 0
-        var lng = 0
-        while (index < len) {
-            var b: Int
-            var shift = 0
-            var result = 0
-            do {
-                if (index >= len) return poly
-                b = encoded[index++].code - 63
-                result = result or ((b and 0x1f) shl shift)
-                shift += 5
-            } while (b >= 0x20)
-            val dlat = if ((result and 1) != 0) (result shr 1).inv() else (result shr 1)
-            lat += dlat
 
-            shift = 0
-            result = 0
-            do {
-                if (index >= len) return poly
-                b = encoded[index++].code - 63
-                result = result or ((b and 0x1f) shl shift)
-                shift += 5
-            } while (b >= 0x20)
-            val dlng = if ((result and 1) != 0) (result shr 1).inv() else (result shr 1)
-            lng += dlng
-
-            val latDeg = lat / 1E5
-            val lngDeg = lng / 1E5
-            if (NativeLocationEvaluator.isValidCoordinate(latDeg, lngDeg)) {
-                poly.add(Point.fromLngLat(lngDeg, latDeg))
-            }
-        }
-        return poly
-    }
 }
 
 private fun decodeSampledImageBitmap(bytes: ByteArray, targetSizePx: Int = 192): ImageBitmap? {
@@ -2203,6 +2176,8 @@ fun VehicleFareMatrixScreen(onNavigate: (String) -> Unit) {
     }
     var fareComparisons by remember { mutableStateOf<List<com.vaisentra.mobility.rider.data.VehicleFareComparisonDto>>(emptyList()) }
     var routePreview by remember { mutableStateOf<RoadRoutePreviewData?>(null) }
+    var selectedRouteIndex by remember { mutableIntStateOf(0) }
+    var roadRouteError by remember { mutableStateOf<String?>(null) }
     var isLoading by remember { mutableStateOf(true) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
     var isNetworkError by remember { mutableStateOf(false) }
@@ -2230,6 +2205,8 @@ fun VehicleFareMatrixScreen(onNavigate: (String) -> Unit) {
     ) {
         fareComparisons = emptyList()
         routePreview = null
+        selectedRouteIndex = 0
+        roadRouteError = null
         RiderRepository.updateQuotedFare(null)
         if (!bookingDraft.hasCompleteTrip) {
             isLoading = false
@@ -2241,58 +2218,33 @@ fun VehicleFareMatrixScreen(onNavigate: (String) -> Unit) {
         isLoading = true
         errorMessage = null
         isNetworkError = false
-        val hasIntermediateStops = bookingDraft.stops.isNotEmpty()
-        val (resolvedRoute, fareResult) = if (hasIntermediateStops) {
-            coroutineScope {
-                val routeRequest = async(Dispatchers.IO) {
-                    BookingLocationBridge.fetchRoadRoutePreview(
-                        originLat = bookingDraft.pickupLat,
-                        originLng = bookingDraft.pickupLng,
-                        destLat = bookingDraft.destinationLat,
-                        destLng = bookingDraft.destinationLng,
-                        stops = bookingDraft.stops
-                    )
-                }
-                val fareRequest = async(Dispatchers.IO) {
-                    RiderRepository.compareFares(
-                        bookingDraft.pickupLat,
-                        bookingDraft.pickupLng,
-                        bookingDraft.destinationLat,
-                        bookingDraft.destinationLng
-                    )
-                }
-                routeRequest.await() to fareRequest.await()
-            }
-        } else {
-            // Single backend fare comparison already calculates road geometry; only call
-            // /location/route-preview if polyline geometry is missing, halving routing traffic.
-            val fares = RiderRepository.compareFares(
-                bookingDraft.pickupLat,
-                bookingDraft.pickupLng,
-                bookingDraft.destinationLat,
-                bookingDraft.destinationLng
-            )
-            val estimate = fares.getOrNull()?.firstOrNull { !it.estimate?.routePolyline.isNullOrBlank() }?.estimate
-            val decoded = estimate?.routePolyline?.let { BookingLocationBridge.decodePolyline(it) }.orEmpty()
-            val derivedPreview = if (decoded.size >= 2) {
-                RoadRoutePreviewData(
-                    points = decoded,
-                    distanceKm = estimate?.distanceKm?.takeIf { it > 0.0 },
-                    durationMinutes = estimate?.estimatedDurationMinutes?.takeIf { it > 0.0 }
-                )
-            } else if (fares.isSuccess) {
+        val (resolvedRoute, fareResult) = coroutineScope {
+            val routeRequest = async(Dispatchers.IO) {
                 BookingLocationBridge.fetchRoadRoutePreview(
                     originLat = bookingDraft.pickupLat,
                     originLng = bookingDraft.pickupLng,
                     destLat = bookingDraft.destinationLat,
-                    destLng = bookingDraft.destinationLng
+                    destLng = bookingDraft.destinationLng,
+                    stops = bookingDraft.stops
                 )
-            } else {
-                null
             }
-            derivedPreview to fares
+            val fareRequest = async(Dispatchers.IO) {
+                RiderRepository.compareFares(
+                    bookingDraft.pickupLat,
+                    bookingDraft.pickupLng,
+                    bookingDraft.destinationLat,
+                    bookingDraft.destinationLng
+                )
+            }
+            routeRequest.await() to fareRequest.await()
         }
         routePreview = resolvedRoute
+        selectedRouteIndex = resolvedRoute?.routes?.firstOrNull()?.routeIndex ?: 0
+        roadRouteError = if (resolvedRoute == null) {
+            "Road route unavailable right now. A direct shortcut line will not be shown."
+        } else {
+            null
+        }
         isLoading = false
         fareResult.onSuccess { serverComparisons ->
             // Only genuine, route-based estimates with a capacity and fare are selectable.
@@ -2335,13 +2287,18 @@ fun VehicleFareMatrixScreen(onNavigate: (String) -> Unit) {
         }
     }
 
-    val firstEstimate = fareComparisons.firstOrNull()?.estimate
     val destTitle = bookingDraft.destinationAddress.ifBlank { "Selected Destination" }
     val mapStops = remember(bookingDraft.stops) {
         bookingDraft.stops.map {
             MapRouteStop(latitude = it.latitude, longitude = it.longitude, label = it.address)
         }
     }
+    val routeOptions = routePreview?.routes.orEmpty()
+    val selectedRoadRoute = routeOptions.firstOrNull { it.routeIndex == selectedRouteIndex }
+        ?: routeOptions.firstOrNull()
+    val alternativeRoadRoutePoints = routeOptions
+        .filterNot { it.routeIndex == selectedRoadRoute?.routeIndex }
+        .map { it.points }
     val sheetMaxHeight = remember(screenHeightDp, isSheetExpanded) {
         val ratio = if (isSheetExpanded) 0.68f else 0.58f
         (screenHeightDp * ratio).coerceAtLeast(280.dp)
@@ -2362,7 +2319,8 @@ fun VehicleFareMatrixScreen(onNavigate: (String) -> Unit) {
             showRoute = true,
             pickupLabel = bookingDraft.pickupAddress,
             dropLabel = destTitle,
-            routePoints = routePreview?.points.orEmpty(),
+            routePoints = selectedRoadRoute?.points.orEmpty(),
+            alternativeRoutePoints = alternativeRoadRoutePoints,
             intermediateStops = mapStops
         )
 
@@ -2377,62 +2335,120 @@ fun VehicleFareMatrixScreen(onNavigate: (String) -> Unit) {
                 .border(1.dp, BorderSubtle, RoundedCornerShape(18.dp))
                 .padding(14.dp)
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "Route to $destTitle",
-                        color = TextWhite,
-                        fontSize = 14.sp,
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    val displayDistance = firstEstimate?.distanceKm?.takeIf { it > 0.0 } ?: routePreview?.distanceKm
-                    val displayDuration = firstEstimate?.estimatedDurationMinutes?.takeIf { it > 0.0 } ?: routePreview?.durationMinutes
-                    Text(
-                        text = when {
-                            !bookingDraft.hasValidPickup -> "Select pickup to calculate route distance and fares"
-                            !bookingDraft.hasValidDestination -> "Search destination to calculate road distance and fares"
-                            isLoading -> "Calculating live road distance & fare..."
-                            errorMessage != null -> "Fare unavailable: $errorMessage"
-                            fareComparisons.isEmpty() -> "No active tariffs configured for route"
-                            displayDistance != null && displayDuration != null ->
-                                "Road distance: ${String.format(Locale.US, "%.1f", displayDistance)} km • Est. ${displayDuration.toInt()} mins"
-                            else -> "Route ready"
-                        },
-                        color = when {
-                            !bookingDraft.hasCompleteTrip -> AmberGold
-                            errorMessage != null -> CrimsonRed
-                            fareComparisons.isEmpty() -> AmberGold
-                            else -> ElectricCyan
-                        },
-                        fontSize = 11.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Route to $destTitle",
+                            color = TextWhite,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        val displayDistance = selectedRoadRoute?.distanceKm
+                        val displayDuration = selectedRoadRoute?.durationMinutes
+                        Text(
+                            text = when {
+                                !bookingDraft.hasValidPickup -> "Select pickup to calculate route distance and fares"
+                                !bookingDraft.hasValidDestination -> "Search destination to calculate road distance and fares"
+                                isLoading -> "Finding road routes & calculating fare..."
+                                roadRouteError != null -> "Road route unavailable • No straight shortcut shown"
+                                selectedRoadRoute != null && displayDistance != null && displayDuration != null ->
+                                    "Road distance: ${String.format(Locale.US, "%.1f", displayDistance)} km • Est. ${displayDuration.toInt()} mins"
+                                errorMessage != null -> "Fare unavailable: $errorMessage"
+                                fareComparisons.isEmpty() -> "No active tariffs configured for route"
+                                else -> "Road route ready"
+                            },
+                            color = when {
+                                !bookingDraft.hasCompleteTrip -> AmberGold
+                                roadRouteError != null || errorMessage != null -> CrimsonRed
+                                fareComparisons.isEmpty() -> AmberGold
+                                else -> ElectricCyan
+                            },
+                            fontSize = 11.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    if (!bookingDraft.hasCompleteTrip) {
+                        NeoBadge(text = "ROUTE REQUIRED", backgroundColor = AmberGold.copy(alpha = 0.2f), textColor = AmberGold)
+                    } else if (!isLoading && errorMessage == null && fareComparisons.isNotEmpty()) {
+                        NeoBadge(text = "LIVE FARE", backgroundColor = SapphireGlow, textColor = ElectricCyan)
+                    } else if (errorMessage != null) {
+                        NeoBadge(
+                            text = if (isNetworkError) "OFFLINE" else "ERROR",
+                            backgroundColor = CrimsonGlow,
+                            textColor = CrimsonRed
+                        )
+                    } else if (!isLoading && fareComparisons.isEmpty()) {
+                        NeoBadge(
+                            text = "UNCONFIGURED",
+                            backgroundColor = AmberGold.copy(alpha = 0.2f),
+                            textColor = AmberGold
+                        )
+                    }
                 }
-                if (!bookingDraft.hasCompleteTrip) {
-                    NeoBadge(text = "ROUTE REQUIRED", backgroundColor = AmberGold.copy(alpha = 0.2f), textColor = AmberGold)
-                } else if (!isLoading && errorMessage == null && fareComparisons.isNotEmpty()) {
-                    NeoBadge(text = "LIVE FARE", backgroundColor = SapphireGlow, textColor = ElectricCyan)
-                } else if (errorMessage != null) {
-                    NeoBadge(
-                        text = if (isNetworkError) "OFFLINE" else "ERROR",
-                        backgroundColor = CrimsonGlow,
-                        textColor = CrimsonRed
+                if (!isLoading && routeOptions.size > 1) {
+                    Text(
+                        text = "CHOOSE ROAD ROUTE",
+                        color = TextMuted,
+                        fontSize = 9.sp,
+                        fontWeight = FontWeight.Bold
                     )
-                } else if (!isLoading && fareComparisons.isEmpty()) {
-                    NeoBadge(
-                        text = "UNCONFIGURED",
-                        backgroundColor = AmberGold.copy(alpha = 0.2f),
-                        textColor = AmberGold
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        items(routeOptions, key = { it.routeIndex }) { route ->
+                            val isSelected = route.routeIndex == selectedRoadRoute?.routeIndex
+                            Column(
+                                modifier = Modifier
+                                    .widthIn(min = 116.dp, max = 156.dp)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(if (isSelected) SapphireGlow else SurfaceDark)
+                                    .border(
+                                        width = if (isSelected) 1.5.dp else 1.dp,
+                                        color = if (isSelected) ElectricCyan else BorderSubtle,
+                                        shape = RoundedCornerShape(12.dp)
+                                    )
+                                    .clickable { selectedRouteIndex = route.routeIndex }
+                                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                                verticalArrangement = Arrangement.spacedBy(3.dp)
+                            ) {
+                                Text(
+                                    text = route.label,
+                                    color = if (isSelected) ElectricCyan else TextWhite,
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = buildString {
+                                        route.distanceKm?.let { append("${String.format(Locale.US, "%.1f", it)} km") }
+                                        if (route.distanceKm != null && route.durationMinutes != null) append(" • ")
+                                        route.durationMinutes?.let { append("${it.toInt()} min") }
+                                    },
+                                    color = TextMuted,
+                                    fontSize = 9.sp,
+                                    maxLines = 1
+                                )
+                            }
+                        }
+                    }
+                } else if (!isLoading && roadRouteError != null) {
+                    Text(
+                        text = roadRouteError.orEmpty(),
+                        color = CrimsonRed,
+                        fontSize = 10.sp,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
             }
+
         }
 
         // 3. Smooth Bottom-Up Vehicle Selection Sheet (responsive height, scrollable list, pinned CTA footer)

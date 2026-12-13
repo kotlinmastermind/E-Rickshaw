@@ -375,13 +375,20 @@ class MapRoutingService:
         self,
         origin: Tuple[float, float],
         destination: Tuple[float, float],
-        intermediate_stops: Optional[List[Tuple[float, float]]] = None
+        intermediate_stops: Optional[List[Tuple[float, float]]] = None,
+        *,
+        alternatives: bool = False,
+        allow_estimated_fallback: bool = True,
     ) -> Dict[str, Any]:
         coords = [origin]
         if intermediate_stops:
             coords.extend(intermediate_stops)
         coords.append(destination)
-        return await self.mapbox.get_directions(coords)
+        return await self.mapbox.get_directions(
+            coords,
+            alternatives=alternatives,
+            allow_estimated_fallback=allow_estimated_fallback,
+        )
 
     async def save_ride_route(
         self,

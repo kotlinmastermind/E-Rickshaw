@@ -539,6 +539,15 @@ data class RouteStepDto(
     @SerializedName("duration_seconds") val durationSeconds: Double = 0.0
 )
 
+data class MapRouteOptionDto(
+    @SerializedName("route_index") val routeIndex: Int = 0,
+    @SerializedName("route_label") val routeLabel: String = "",
+    @SerializedName("distance_km") val distanceKm: Double = 0.0,
+    @SerializedName("duration_minutes") val durationMinutes: Double = 0.0,
+    @SerializedName("points") val points: List<RoutePointDto> = emptyList(),
+    @SerializedName("provider") val provider: String? = null
+)
+
 data class MapRoutePreviewResponse(
     @SerializedName("success") val success: Boolean = true,
     @SerializedName("distance_km") val distance_km: Double = 0.0,
@@ -547,7 +556,8 @@ data class MapRoutePreviewResponse(
     @SerializedName("points") val points: List<RoutePointDto> = emptyList(),
     @SerializedName("steps") val steps: List<RouteStepDto> = emptyList(),
     @SerializedName("provider") val provider: String? = null,
-    @SerializedName("coordinates") val coordinates: List<List<Double>>? = null
+    @SerializedName("coordinates") val coordinates: List<List<Double>>? = null,
+    @SerializedName("routes") val routes: List<MapRouteOptionDto> = emptyList()
 ) {
     val distanceKm: Double get() = distance_km
     val durationMinutes: Double get() = duration_minutes

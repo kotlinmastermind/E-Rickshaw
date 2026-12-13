@@ -103,6 +103,36 @@ async def test_mapbox_route_calculation():
 
 
 @pytest.mark.asyncio
+async def test_route_preview_rejects_non_road_geometry_instead_of_returning_direct_line(db_session, monkeypatch):
+    from fastapi import HTTPException
+    from backend.api.routes.location import MapRoutePreviewPayload, route_preview_mapbox
+
+    async def fake_calculate_route(self, **kwargs):
+        assert kwargs["alternatives"] is True
+        assert kwargs["allow_estimated_fallback"] is False
+        return {
+            "success": True,
+            "provider": "GEODESIC_DIRECT_ESTIMATE",
+            "points": [{"latitude": 25.6, "longitude": 85.1}, {"latitude": 25.61, "longitude": 85.11}],
+            "distance_km": 1.8,
+        }
+
+    monkeypatch.setattr(MapRoutingService, "calculate_route", fake_calculate_route)
+    with pytest.raises(HTTPException) as error:
+        await route_preview_mapbox(
+            MapRoutePreviewPayload(
+                origin_lat=25.6,
+                origin_lng=85.1,
+                destination_lat=25.61,
+                destination_lng=85.11,
+            ),
+            db_session,
+        )
+    assert error.value.status_code == 503
+    assert "No direct shortcut" in error.value.detail
+
+
+@pytest.mark.asyncio
 async def test_mapbox_geocoding_reverse():
     service = MapboxService()
     addr = await service.geocode_reverse(28.6328, 77.2197)

@@ -1132,9 +1132,24 @@ async def route_preview_mapbox(
     route_data = await service.calculate_route(
         origin=(payload.origin_lat, payload.origin_lng),
         destination=(payload.destination_lat, payload.destination_lng),
-        intermediate_stops=stops
+        intermediate_stops=stops,
+        alternatives=True,
+        allow_estimated_fallback=False,
     )
-    route_dist_km = float(route_data.get("distance_km") or 0.0) if isinstance(route_data, dict) else 0.0
+    valid_road_providers = {"MAPBOX_DIRECTIONS_API", "OSRM_ROAD_FALLBACK"}
+    route_points = route_data.get("points", []) if isinstance(route_data, dict) else []
+    if (
+        not isinstance(route_data, dict)
+        or not route_data.get("success")
+        or route_data.get("provider") not in valid_road_providers
+        or not isinstance(route_points, list)
+        or len(route_points) < 2
+    ):
+        raise HTTPException(
+            status_code=503,
+            detail="A verified road route is temporarily unavailable. No direct shortcut route was drawn.",
+        )
+    route_dist_km = float(route_data.get("distance_km") or 0.0)
     serviceability_info: Dict[str, Any]
     try:
         meta = await ServiceAreaService(db).evaluate_route_serviceability(
