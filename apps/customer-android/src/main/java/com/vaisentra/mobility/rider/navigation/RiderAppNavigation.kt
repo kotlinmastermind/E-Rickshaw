@@ -155,7 +155,7 @@ fun RiderAppNavigation() {
     val navController = rememberNavController()
     val startDestination = remember { "splash" }
     var authPhone by rememberSaveable {
-        mutableStateOf(RiderRepository.pendingOtpPhone)
+        mutableStateOf("")
     }
     var startupAttempt by rememberSaveable { mutableIntStateOf(0) }
     var startupHandledAttempt by rememberSaveable { mutableIntStateOf(-1) }

@@ -316,6 +316,23 @@ class DriverWorkflowRouter(
  */
 @Composable
 fun DriverNavigation() {
+    val appContext = androidx.compose.ui.platform.LocalContext.current.applicationContext
+    var sessionReady by remember { mutableStateOf(DriverNetworkClient.isInitialized()) }
+    if (!sessionReady) {
+        LaunchedEffect(Unit) {
+            kotlinx.coroutines.withContext(Dispatchers.IO) {
+                DriverNetworkClient.init(appContext)
+            }
+            sessionReady = true
+        }
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(CockpitBackground)
+        )
+        return
+    }
+
     val navController = rememberNavController()
     val router = remember(navController) { DriverWorkflowRouter(navController) }
     var showCatalogDialog by remember { mutableStateOf(false) }

@@ -64,7 +64,7 @@ object RiderRepository {
     @Volatile
     private var lastGeocodedLng: Double = Double.NaN
 
-    private val _mapboxPublicToken = MutableStateFlow(NetworkClient.mapboxPublicToken.trim())
+    private val _mapboxPublicToken = MutableStateFlow("")
     val mapboxPublicToken: StateFlow<String> = _mapboxPublicToken.asStateFlow()
 
     private val _mapboxAccessState = MutableStateFlow<MapboxAccessCheckResult?>(null)
@@ -1899,12 +1899,30 @@ object RiderRepository {
         )
     )
 
-    suspend fun ensureMapboxTokenReady(forceRefresh: Boolean = false): String {
+    private val mapboxSdkInitialized = java.util.concurrent.atomic.AtomicBoolean(false)
+
+    internal fun ensureMapboxSdkInitialized(context: Context?) {
+        if (context == null || !mapboxSdkInitialized.compareAndSet(false, true)) return
+        try {
+            val appCtx = context.applicationContext
+            val initializer = androidx.startup.AppInitializer.getInstance(appCtx)
+            initializer.initializeComponent(com.mapbox.common.MapboxSDKCommonInitializer::class.java)
+            initializer.initializeComponent(com.mapbox.maps.loader.MapboxMapsInitializer::class.java)
+        } catch (_: Throwable) {
+            mapboxSdkInitialized.set(false)
+        }
+    }
+
+    suspend fun ensureMapboxTokenReady(
+        forceRefresh: Boolean = false,
+        context: Context? = null
+    ): String {
         val localToken = MapboxTokenAndErrorEvaluator.sanitizePublicToken(NetworkClient.mapboxPublicToken)
         if (!forceRefresh && localToken.isNotBlank()) {
             _mapboxPublicToken.value = localToken
             try {
                 withContext(Dispatchers.Main) {
+                    ensureMapboxSdkInitialized(context)
                     com.mapbox.common.MapboxOptions.accessToken = localToken
                 }
             } catch (_: Throwable) {
@@ -1926,6 +1944,7 @@ object RiderRepository {
         if (resolved.isNotBlank()) {
             try {
                 withContext(Dispatchers.Main) {
+                    ensureMapboxSdkInitialized(context)
                     com.mapbox.common.MapboxOptions.accessToken = resolved
                 }
             } catch (_: Throwable) {

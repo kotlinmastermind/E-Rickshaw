@@ -30,19 +30,16 @@ class DriverApplication : Application() {
         super.onCreate()
         instance = this
 
-        // Restore a saved custom endpoint in debug builds, or retain BuildConfig.API_BASE_URL.
-        DriverNetworkClient.init(this)
-
-        // Seed validated build-time public Mapbox token into repository without blocking startup UI thread.
-        DriverRepository.seedConfiguredMapboxToken(DriverNetworkClient.mapboxPublicToken)
-
-        // Defer GPS provider setup, Firebase notifications setup, profile disk I/O, and Mapbox ready check off the main thread.
+        // Defer SharedPreferences/Keystore disk I/O, FCM setup, Mapbox native init, and keep-alive off Frame 1 & main thread.
         appScope.launch {
+            DriverNetworkClient.init(this@DriverApplication)
+            DriverRepository.seedConfiguredMapboxToken(DriverNetworkClient.mapboxPublicToken)
             DriverLocationManager.init(this@DriverApplication)
             DriverFcmManager.init(this@DriverApplication)
-            DriverRepository.ensureMapboxTokenReady()
             DriverRepository.initProfilePhoto()
             DriverFcmManager.syncTokenIfAuthenticated(this@DriverApplication)
+            delay(2_000L)
+            DriverRepository.ensureMapboxTokenReady(context = this@DriverApplication)
         }
 
         // Retrofit and WebSocket clients both read DriverNetworkClient.baseUrl.
@@ -51,6 +48,7 @@ class DriverApplication : Application() {
 
     private fun warmupAndKeepAliveBackend() {
         appScope.launch {
+            delay(2_500L)
             val client = DriverNetworkClient.newRawHttpClient(timeoutSeconds = 45L)
             while (true) {
                 val pingUrl = "${DriverNetworkClient.baseUrl.trimEnd('/')}/health/live"

@@ -20,13 +20,14 @@ class RiderApplication : Application() {
         super.onCreate()
         Log.i("RiderGo", "RiderGo Application initialized with Material 3 & FastAPI network client.")
 
-        // Defer SharedPreferences/Keystore init, FCM setup, Mapbox SDK token registration, and keep-alive off the main thread.
+        // Defer SharedPreferences/Keystore init, FCM setup, Mapbox SDK init, and keep-alive off Frame 1 & main thread.
         appScope.launch {
             NetworkClient.init(this@RiderApplication)
             RiderRepository.restoreCheckoutStates()
             RiderFcmManager.init(this@RiderApplication)
             RiderFcmManager.syncTokenIfAuthenticated(this@RiderApplication)
-            RiderRepository.ensureMapboxTokenReady()
+            delay(2_000L)
+            RiderRepository.ensureMapboxTokenReady(context = this@RiderApplication)
         }
 
         warmupAndKeepAliveBackend(NetworkClient.baseUrl)
@@ -34,6 +35,7 @@ class RiderApplication : Application() {
 
     private fun warmupAndKeepAliveBackend(targetUrl: String) {
         appScope.launch {
+            delay(2_500L)
             val client = NetworkClient.newDirectClient(
                 connectTimeoutSeconds = 45,
                 readTimeoutSeconds = 45,

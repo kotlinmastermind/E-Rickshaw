@@ -63,6 +63,7 @@ object DriverNetworkClient {
     }
 
     private val initialized = AtomicBoolean(false)
+    private val initLock = Any()
     @Volatile
     private var appContext: Context? = null
     private var sharedPrefs: SharedPreferences? = null
@@ -71,45 +72,51 @@ object DriverNetworkClient {
     @Volatile var mapboxPublicToken: String = ""
     var onAuthExpired: (() -> Unit)? = null
 
-    fun init(context: Context) {
-        if (!initialized.compareAndSet(false, true)) return
-        val appCtx = context.applicationContext
-        appContext = appCtx
-        sharedPrefs = appCtx.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
-        val resourceToken = try {
-            appCtx.getString(R.string.mapbox_access_token).trim()
-        } catch (_: Exception) {
-            ""
-        }
-        val buildToken = try {
-            BuildConfig.MAPBOX_PUBLIC_TOKEN.trim()
-        } catch (_: Exception) {
-            ""
-        }
-        val candidateToken = resourceToken.ifEmpty { buildToken }
-        mapboxPublicToken = DriverMapboxTokenAndErrorEvaluator.sanitizePublicToken(candidateToken)
-        // Clear any legacy persisted custom base URL so physical-device Dev builds
-        // never silently revert to an emulator URL across launches or upgrades.
-        sharedPrefs?.edit { remove(KEY_CUSTOM_BASE_URL) }
-        baseUrl = resolveStartupBaseUrl(BuildConfig.API_BASE_URL)
-        authToken = readProtectedPref(KEY_TOKEN)
-        refreshToken = readProtectedPref(KEY_REFRESH_TOKEN)
-        pendingOtpPhone = readProtectedPref(KEY_PENDING_OTP_PHONE) ?: pendingOtpPhone
-        pendingOtpCooldownUntilMs = sharedPrefs?.getLong(
-            KEY_PENDING_OTP_COOLDOWN_UNTIL_MS,
-            pendingOtpCooldownUntilMs
-        ) ?: pendingOtpCooldownUntilMs
+    fun isInitialized(): Boolean = initialized.get()
 
-        // Validate access token expiry on startup
-        if (authToken != null && isTokenExpired(authToken)) {
-            Log.w(TAG, "Stored access token is expired on startup.")
-            val refresh = refreshToken
-            if (refresh != null && !isTokenExpired(refresh)) {
-                Log.i(TAG, "Valid refresh token found; will auto-rotate on next request.")
-            } else {
-                Log.w(TAG, "Refresh token is also missing or expired; clearing cached credentials.")
-                clearAuthToken()
+    fun init(context: Context) {
+        if (initialized.get()) return
+        synchronized(initLock) {
+            if (initialized.get()) return
+            val appCtx = context.applicationContext
+            appContext = appCtx
+            sharedPrefs = appCtx.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+            val resourceToken = try {
+                appCtx.getString(R.string.mapbox_access_token).trim()
+            } catch (_: Exception) {
+                ""
             }
+            val buildToken = try {
+                BuildConfig.MAPBOX_PUBLIC_TOKEN.trim()
+            } catch (_: Exception) {
+                ""
+            }
+            val candidateToken = resourceToken.ifEmpty { buildToken }
+            mapboxPublicToken = DriverMapboxTokenAndErrorEvaluator.sanitizePublicToken(candidateToken)
+            // Clear any legacy persisted custom base URL so physical-device Dev builds
+            // never silently revert to an emulator URL across launches or upgrades.
+            sharedPrefs?.edit { remove(KEY_CUSTOM_BASE_URL) }
+            baseUrl = resolveStartupBaseUrl(BuildConfig.API_BASE_URL)
+            authToken = readProtectedPref(KEY_TOKEN)
+            refreshToken = readProtectedPref(KEY_REFRESH_TOKEN)
+            pendingOtpPhone = readProtectedPref(KEY_PENDING_OTP_PHONE) ?: pendingOtpPhone
+            pendingOtpCooldownUntilMs = sharedPrefs?.getLong(
+                KEY_PENDING_OTP_COOLDOWN_UNTIL_MS,
+                pendingOtpCooldownUntilMs
+            ) ?: pendingOtpCooldownUntilMs
+
+            // Validate access token expiry on startup
+            if (authToken != null && isTokenExpired(authToken)) {
+                Log.w(TAG, "Stored access token is expired on startup.")
+                val refresh = refreshToken
+                if (refresh != null && !isTokenExpired(refresh)) {
+                    Log.i(TAG, "Valid refresh token found; will auto-rotate on next request.")
+                } else {
+                    Log.w(TAG, "Refresh token is also missing or expired; clearing cached credentials.")
+                    clearAuthToken()
+                }
+            }
+            initialized.set(true)
         }
     }
 

@@ -122,6 +122,11 @@ class RideService:
         booking_idempotency_key: Optional[str] = None,
         booking_request_hash: Optional[str] = None
     ) -> Dict[str, Any]:
+        if selected_route_index < 0 or selected_route_index > 2:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail="selected_route_index must be between 0 and 2.",
+            )
         # Fetch customer profile
         stmt = select(CustomerProfile).where(CustomerProfile.user_id == customer_user_id)
         res = await self.db.execute(stmt)
@@ -450,17 +455,21 @@ class RideService:
         try:
             from backend.application.services.mapbox_modular_services import MapRoutingService
             routing_service = MapRoutingService()
+            idx = int(selected_route_index or 0)
+            if idx < 0 or idx > 2:
+                raise ValueError(f"selected_route_index must be between 0 and 2 (got {idx})")
             route_data = await routing_service.calculate_route(
                 origin=(ride.pickup_latitude, ride.pickup_longitude),
                 destination=(ride.destination_latitude, ride.destination_longitude),
                 intermediate_stops=intermediate_stops,
-                alternatives=(int(selected_route_index or 0) > 0),
+                alternatives=(idx > 0),
             )
             chosen_data = route_data
             routes = route_data.get("routes") if isinstance(route_data, dict) else None
-            idx = max(0, int(selected_route_index or 0))
-            if isinstance(routes, list) and 0 <= idx < len(routes) and isinstance(routes[idx], dict):
-                chosen_data = {**routes[idx], "success": True}
+            if isinstance(routes, list) and routes and idx > 0:
+                effective_idx = min(idx, len(routes) - 1)
+                if isinstance(routes[effective_idx], dict):
+                    chosen_data = {**routes[effective_idx], "success": True}
             if isinstance(chosen_data, dict) and chosen_data.get("success", True):
                 saved = await routing_service.save_ride_route(self.db, ride.id, chosen_data)
                 if idx > 0:

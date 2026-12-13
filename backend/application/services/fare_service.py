@@ -222,6 +222,11 @@ class FareService:
         city_code: Optional[str] = None,
         route_index: int = 0,
     ) -> _RoutePricingContext:
+        if route_index < 0 or route_index > 2:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail="route_index must be between 0 and 2.",
+            )
         from backend.application.services.route_area_index import get_route_area_index_for_bbox
         from backend.application.services.service_area_service import ServiceAreaService
 

@@ -15,7 +15,6 @@ import com.vaisentra.mobility.driver.theme.DriverGoTheme
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        DriverFcmManager.init(applicationContext)
         DriverFcmManager.handleNotificationIntent(intent)
         setContent {
             DriverGoTheme {

@@ -316,3 +316,41 @@ async def test_pan_india_driver_registration_creates_admin_notification_with_loc
     assert data["city_name"] == "Guwahati"
     assert data["locality_name"] == "Dispur"
     assert data["approval_status"] == "PENDING"
+
+
+@pytest.mark.asyncio
+async def test_route_index_out_of_range_is_rejected_with_422(db_session):
+    fare_service = FareService(db_session)
+    with pytest.raises(HTTPException) as exc_info:
+        await fare_service._prepare_route_pricing_context(
+            pickup_lat=25.6093,
+            pickup_lng=85.1376,
+            dest_lat=25.6850,
+            dest_lng=85.2050,
+            route_index=3,
+        )
+    assert exc_info.value.status_code == 422
+
+    with pytest.raises(HTTPException) as neg_exc:
+        await fare_service._prepare_route_pricing_context(
+            pickup_lat=25.6093,
+            pickup_lng=85.1376,
+            dest_lat=25.6850,
+            dest_lng=85.2050,
+            route_index=-1,
+        )
+    assert neg_exc.value.status_code == 422
+
+    with pytest.raises(HTTPException) as ride_exc:
+        await RideService(db_session).create_ride_request(
+            customer_user_id="missing",
+            category_id="cat",
+            pickup_address="Patna",
+            destination_address="Hajipur",
+            pickup_latitude=25.6093,
+            pickup_longitude=85.1376,
+            destination_latitude=25.6850,
+            destination_longitude=85.2050,
+            selected_route_index=5,
+        )
+    assert ride_exc.value.status_code == 422

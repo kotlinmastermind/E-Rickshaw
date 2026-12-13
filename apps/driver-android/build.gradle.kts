@@ -152,6 +152,7 @@ dependencies {
     implementation(libs.androidx.lifecycle.runtime.ktx)
     implementation(libs.androidx.activity.compose)
     implementation(libs.androidx.navigation.compose)
+    implementation("androidx.startup:startup-runtime:1.1.1")
 
     val composeBom = platform(libs.androidx.compose.bom)
     implementation(composeBom)
