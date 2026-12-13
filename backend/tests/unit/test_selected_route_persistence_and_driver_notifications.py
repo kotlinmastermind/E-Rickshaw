@@ -195,40 +195,41 @@ async def test_ride_service_persist_ride_route_selects_requested_alternative(db_
 
 
 @pytest.mark.asyncio
-async def test_fare_service_uses_selected_route_alternative_when_route_index_gt_zero(db_session):
+async def test_fare_service_uses_selected_route_alternative_from_shared_directions_source(db_session):
     fare_service = FareService(db_session)
-    mock_provider = MagicMock()
-    mock_provider.get_route = AsyncMock()
-    mock_provider.get_route_alternatives = AsyncMock(
-        return_value=[
+    route_data = {
+        "success": True,
+        "provider": "MAPBOX_DIRECTIONS_API",
+        "routes": [
             {
                 "route_index": 0,
                 "distance_km": 10.0,
                 "duration_minutes": 20.0,
-                "route_label": "Route 1 (Fastest)",
+                "route_label": "Fastest route",
+                "polyline": "fast-polyline",
                 "points": [
                     {"latitude": 25.6093, "longitude": 85.1376},
                     {"latitude": 25.6850, "longitude": 85.2050},
                 ],
-                "provider": "MAPBOX_DIRECTIONS_V5",
-                "traffic_aware": True,
+                "provider": "MAPBOX_DIRECTIONS_API",
+                "steps": [],
             },
             {
                 "route_index": 1,
                 "distance_km": 14.5,
                 "duration_minutes": 29.0,
-                "route_label": "Route 2 (Alternative)",
+                "route_label": "Alternative via JP Setu",
+                "polyline": "alternative-polyline",
                 "points": [
                     {"latitude": 25.6093, "longitude": 85.1376},
                     {"latitude": 25.6400, "longitude": 85.1500},
                     {"latitude": 25.6850, "longitude": 85.2050},
                 ],
-                "provider": "MAPBOX_DIRECTIONS_V5",
-                "traffic_aware": True,
+                "provider": "MAPBOX_DIRECTIONS_API",
+                "steps": [],
             },
-        ]
-    )
-    fare_service.maps_provider = mock_provider
+        ],
+    }
 
     preliminary = MagicMock(origin_city_code="PAT")
     area_service_mock = MagicMock()
@@ -245,7 +246,10 @@ async def test_fare_service_uses_selected_route_alternative_when_route_index_gt_
     ), patch(
         "backend.application.services.service_area_service.ServiceAreaService",
         return_value=area_service_mock,
-    ):
+    ), patch(
+        "backend.application.services.mapbox_modular_services.MapRoutingService.calculate_route",
+        new=AsyncMock(return_value=route_data),
+    ) as calculate_route:
         ctx = await fare_service._prepare_route_pricing_context(
             pickup_lat=25.6093,
             pickup_lng=85.1376,
@@ -254,10 +258,71 @@ async def test_fare_service_uses_selected_route_alternative_when_route_index_gt_
             route_index=1,
         )
 
-    mock_provider.get_route_alternatives.assert_awaited_once()
-    mock_provider.get_route.assert_not_awaited()
+    calculate_route.assert_awaited_once()
+    assert calculate_route.await_args.kwargs["alternatives"] is True
+    assert calculate_route.await_args.kwargs["allow_estimated_fallback"] is False
     assert ctx.route.distance_km == pytest.approx(14.5)
-    assert ctx.route.route_label == "Route 2 (Alternative)"
+    assert ctx.route.route_label == "Alternative via JP Setu"
+    assert ctx.route.polyline == "alternative-polyline"
+
+
+@pytest.mark.asyncio
+async def test_fare_service_rejects_selected_alternative_when_provider_returns_only_primary(db_session):
+    fare_service = FareService(db_session)
+    with patch(
+        "backend.application.services.mapbox_modular_services.MapRoutingService.calculate_route",
+        new=AsyncMock(return_value={
+            "success": True,
+            "provider": "MAPBOX_DIRECTIONS_API",
+            "routes": [{
+                "route_index": 0,
+                "distance_km": 10.0,
+                "duration_minutes": 20.0,
+                "points": [
+                    {"latitude": 25.6093, "longitude": 85.1376},
+                    {"latitude": 25.6850, "longitude": 85.2050},
+                ],
+            }],
+        }),
+    ):
+        with pytest.raises(HTTPException) as exc_info:
+            await fare_service._prepare_route_pricing_context(
+                pickup_lat=25.6093,
+                pickup_lng=85.1376,
+                dest_lat=25.6850,
+                dest_lng=85.2050,
+                route_index=1,
+            )
+    assert exc_info.value.status_code == 409
+
+
+@pytest.mark.asyncio
+async def test_ride_service_rejects_unavailable_selected_alternative_before_booking_commit(db_session):
+    suffix = uuid.uuid4().hex[:6]
+    _, ride = await _create_test_ride(db_session, suffix=f"missing_alt_{suffix}")
+    await db_session.commit()
+
+    with patch(
+        "backend.application.services.mapbox_modular_services.MapRoutingService.calculate_route",
+        new=AsyncMock(return_value={
+            "success": True,
+            "provider": "MAPBOX_DIRECTIONS_API",
+            "routes": [{
+                "route_index": 0,
+                "route_label": "Fastest",
+                "distance_km": 10.0,
+                "duration_minutes": 20.0,
+                "polyline": "primary",
+                "points": [
+                    {"latitude": 25.6093, "longitude": 85.1376},
+                    {"latitude": 25.6850, "longitude": 85.2050},
+                ],
+            }],
+        }),
+    ):
+        with pytest.raises(HTTPException) as exc_info:
+            await RideService(db_session).persist_ride_route(ride, selected_route_index=1)
+    assert exc_info.value.status_code == 409
 
 
 @pytest.mark.asyncio
