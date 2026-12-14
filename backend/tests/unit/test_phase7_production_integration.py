@@ -221,8 +221,10 @@ async def test_end_to_end_ride_lifecycle_and_trip_breadcrumbs(db_session, monkey
             headers={"Authorization": f"Bearer {driver_token}"}
         )
         assert accept_resp.status_code == 200
+        # Arrival uses the actual booked pickup coordinates; the later departure
+        # sample below is deliberately displaced to prove the trip has started moving.
         await LiveLocationService(db=db_session).ingest_driver_location(
-            driver_prof.id, 28.6139, 77.2090, accuracy_m=5.0, is_online=True, is_busy=True
+            driver_prof.id, 28.6250, 77.2185, accuracy_m=5.0, is_online=True, is_busy=True
         )
 
         # 3. Driver arrives at pickup
