@@ -500,6 +500,11 @@ class RideService:
                 ride_id=ride.id,
                 polyline=str(chosen_data.get("polyline") or ""),
                 waypoints_json=json.dumps(points),
+                steps_json=json.dumps(
+                    chosen_data.get("steps") if isinstance(chosen_data.get("steps"), list) else [],
+                    ensure_ascii=False,
+                    separators=(",", ":"),
+                ),
                 distance_km=float(chosen_data.get("distance_km") or 0.0),
                 duration_minutes=float(chosen_data.get("duration_minutes") or 0.0),
                 traffic_aware=chosen_data.get("provider") == "MAPBOX_DIRECTIONS_API",

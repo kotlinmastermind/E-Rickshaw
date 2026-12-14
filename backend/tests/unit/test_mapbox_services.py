@@ -102,6 +102,30 @@ async def test_mapbox_route_calculation():
     assert len(route["steps"]) >= 1
 
 
+def test_mapbox_directions_serializer_generates_explicit_left_and_right_turn_instructions():
+    service = MapboxService(token="pk.test_mapbox_turn_instruction_token")
+    serialized = service._serialize_directions_route(
+        {
+            "geometry": {"coordinates": [[85.1, 25.6], [85.11, 25.61]]},
+            "legs": [{"steps": [
+                {"name": "Fraser Road", "distance": 300.0, "duration": 30.0,
+                 "maneuver": {"type": "turn", "modifier": "right"}},
+                {"name": "Station Road", "distance": 200.0, "duration": 20.0,
+                 "maneuver": {"type": "turn", "modifier": "left"}},
+                {"name": "Fraser Road", "distance": 100.0, "duration": 10.0,
+                 "maneuver": {"type": "turn", "modifier": "uturn"}},
+            ]}],
+        },
+        provider="MAPBOX_DIRECTIONS_API",
+        route_index=0,
+        latency_ms=1.0,
+    )
+    assert serialized["steps"][0]["instruction"] == "Turn right onto Fraser Road"
+    assert serialized["steps"][0]["modifier"] == "right"
+    assert serialized["steps"][1]["instruction"] == "Turn left onto Station Road"
+    assert serialized["steps"][2]["instruction"] == "Make a U-turn onto Fraser Road"
+
+
 @pytest.mark.asyncio
 async def test_route_preview_rejects_non_road_geometry_instead_of_returning_direct_line(db_session, monkeypatch):
     from fastapi import HTTPException

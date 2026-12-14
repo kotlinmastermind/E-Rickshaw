@@ -29,6 +29,18 @@ class DriverEndpointConfigTest {
     }
 
     @Test
+    fun `temporary refresh failures do not count as invalid sessions`() {
+        assertTrue(isTerminalTokenRefreshStatus(400))
+        assertTrue(isTerminalTokenRefreshStatus(401))
+        assertTrue(isTerminalTokenRefreshStatus(403))
+        assertFalse(isTerminalTokenRefreshStatus(408))
+        assertFalse(isTerminalTokenRefreshStatus(409))
+        assertFalse(isTerminalTokenRefreshStatus(429))
+        assertFalse(isTerminalTokenRefreshStatus(500))
+        assertFalse(isTerminalTokenRefreshStatus(503))
+    }
+
+    @Test
     fun `avatarImagesAreDownsampledToBoundedDimensions`() {
         assertEquals(1, DriverRepository.calculateAvatarInSampleSize(512, 512))
         assertEquals(4, DriverRepository.calculateAvatarInSampleSize(2048, 1024))

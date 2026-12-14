@@ -193,6 +193,42 @@ class MapboxService:
         return bool(t.startswith("pk.") or t.startswith("sk."))
 
     @staticmethod
+    def _format_maneuver_instruction(maneuver: Dict[str, Any], road_name: str = "") -> str:
+        """Build an explicit, speakable maneuver instead of returning only a road name."""
+        explicit = str(maneuver.get("instruction") or "").strip()
+        if explicit:
+            return explicit
+
+        kind = str(maneuver.get("type") or "continue").strip().lower().replace("_", " ")
+        modifier = str(maneuver.get("modifier") or "").strip().lower().replace("_", " ")
+        road = str(road_name or "").strip()
+        direction = modifier or "straight"
+        onto = f" onto {road}" if road else ""
+        on_road = f" on {road}" if road else ""
+
+        if kind == "arrive":
+            return "Arrive at the destination"
+        if kind == "depart":
+            return f"Head {direction}{on_road}"
+        if kind in {"uturn", "u turn"} or "uturn" in modifier:
+            return f"Make a U-turn{onto}"
+        if kind in {"turn", "end of road", "fork"}:
+            verb = "At the fork, keep" if kind == "fork" else "Turn"
+            if kind == "end of road":
+                verb = "At the end of the road, turn"
+            return f"{verb} {direction}{onto}"
+        if kind in {"on ramp", "off ramp", "merge"}:
+            verb = {"on ramp": "Take the ramp", "off ramp": "Take the exit", "merge": "Merge"}[kind]
+            return f"{verb} {direction}{onto}"
+        if kind in {"roundabout", "rotary"}:
+            exit_number = maneuver.get("exit")
+            exit_text = f" and take exit {exit_number}" if exit_number is not None else ""
+            return f"Enter the roundabout{exit_text}{onto}"
+        if kind in {"new name", "continue", "notification"}:
+            return f"Continue{on_road}" if road else "Continue straight"
+        return f"Continue {direction}{on_road}" if road else f"Continue {direction}"
+
+    @staticmethod
     def _serialize_directions_route(
         route: Dict[str, Any],
         *,
@@ -213,10 +249,12 @@ class MapboxService:
         for leg in route.get("legs", []) or []:
             for step in leg.get("steps", []) or []:
                 maneuver = step.get("maneuver") or {}
+                road_name = str(step.get("name") or "").strip()
                 steps.append({
-                    "instruction": step.get("name") or maneuver.get("instruction") or "Proceed",
-                    "maneuver": maneuver.get("type", "turn"),
-                    "modifier": maneuver.get("modifier", "straight"),
+                    "instruction": MapboxService._format_maneuver_instruction(maneuver, road_name),
+                    "maneuver": str(maneuver.get("type") or "continue"),
+                    "modifier": str(maneuver.get("modifier") or "straight"),
+                    "road_name": road_name,
                     "distance_meters": round(float(step.get("distance", 0.0)), 1),
                     "duration_seconds": round(float(step.get("duration", 0.0)), 1),
                 })

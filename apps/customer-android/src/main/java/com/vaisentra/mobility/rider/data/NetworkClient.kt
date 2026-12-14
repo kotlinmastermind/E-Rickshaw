@@ -25,7 +25,12 @@ import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
+internal fun isTerminalTokenRefreshStatus(statusCode: Int): Boolean = statusCode in setOf(400, 401, 403)
+
 object NetworkClient {
+    private enum class TokenRefreshResult { SUCCESS, INVALID_SESSION, RETRYABLE_FAILURE }
+
+
     private const val TAG = "RiderNetworkClient"
     private const val PREF_NAME = "ridergo_secure_prefs"
     private const val KEY_TOKEN = "access_token"
@@ -453,36 +458,41 @@ object NetworkClient {
                 !path.contains("/auth/change-password")
             ) {
                 val requestToken = request.header("Authorization")?.removePrefix("Bearer ")?.trim()
-                val rotated = synchronized(this) {
+                val refreshResult = synchronized(this) {
                     val latestToken = authToken
                     if (!latestToken.isNullOrBlank() && latestToken != requestToken && !isTokenExpired(latestToken)) {
-                        true
+                        TokenRefreshResult.SUCCESS
                     } else {
                         val currentRefresh = refreshToken
                         if (!currentRefresh.isNullOrBlank() && !isTokenExpired(currentRefresh)) {
                             attemptTokenRefresh(currentRefresh)
                         } else {
-                            false
+                            TokenRefreshResult.INVALID_SESSION
                         }
                     }
                 }
-                if (rotated) {
-                    response.close()
-                    val newRequest = request.newBuilder()
-                        .header("Authorization", "Bearer $authToken")
-                        .build()
-                    return@Interceptor chain.proceed(newRequest)
-                }
-                clearAuthToken()
-                android.os.Handler(android.os.Looper.getMainLooper()).post {
-                    onAuthExpired?.invoke()
+                when (refreshResult) {
+                    TokenRefreshResult.SUCCESS -> {
+                        response.close()
+                        val newRequest = request.newBuilder()
+                            .header("Authorization", "Bearer $authToken")
+                            .build()
+                        return@Interceptor chain.proceed(newRequest)
+                    }
+                    TokenRefreshResult.INVALID_SESSION -> {
+                        clearAuthToken()
+                        android.os.Handler(android.os.Looper.getMainLooper()).post { onAuthExpired?.invoke() }
+                    }
+                    TokenRefreshResult.RETRYABLE_FAILURE -> {
+                        Log.w(TAG, "Token refresh temporarily unavailable; retaining the current session for retry.")
+                    }
                 }
             }
         }
         response
     }
 
-    private fun attemptTokenRefresh(refresh: String): Boolean {
+    private fun attemptTokenRefresh(refresh: String): TokenRefreshResult {
         return try {
             val refreshUrl = "${baseUrl.trimEnd('/')}/api/v1/auth/token/refresh"
             val payload = JSONObject().apply {
@@ -504,16 +514,20 @@ object NetworkClient {
                     val newRefresh = json.optString("refresh_token", refresh)
                     if (newAccess.isNotBlank()) {
                         setAuthToken(newAccess, newRefresh)
-                        return true
+                        TokenRefreshResult.SUCCESS
+                    } else {
+                        Log.w(TAG, "Token refresh response did not contain an access token.")
+                        TokenRefreshResult.RETRYABLE_FAILURE
                     }
                 } else {
                     Log.w(TAG, "Token refresh call failed with HTTP ${res.code}")
+                    if (isTerminalTokenRefreshStatus(res.code)) TokenRefreshResult.INVALID_SESSION
+                    else TokenRefreshResult.RETRYABLE_FAILURE
                 }
-                false
             }
         } catch (e: Exception) {
-            Log.e(TAG, "Exception during token refresh: ${e.message}", e)
-            false
+            Log.w(TAG, "Token refresh temporarily failed (${e.javaClass.simpleName}); preserving credentials.")
+            TokenRefreshResult.RETRYABLE_FAILURE
         }
     }
 

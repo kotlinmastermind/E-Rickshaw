@@ -4,8 +4,9 @@ from datetime import datetime, timedelta, timezone
 from unittest.mock import AsyncMock
 from httpx import AsyncClient, ASGITransport
 from backend.domain.models import User, Session
-from backend.infrastructure.security.crypto import create_jwt_token, hash_password
+from backend.infrastructure.security.crypto import create_jwt_token, decode_jwt_token, hash_password, hash_secret
 from backend.main import app
+from backend.application.services.user_governance_service import UserGovernanceService
 
 @pytest.mark.asyncio
 async def test_customer_signup_and_login_with_email_and_mobile(db_session):
@@ -48,6 +49,35 @@ async def test_customer_signup_and_login_with_email_and_mobile(db_session):
             "password": "WrongPassword"
         })
         assert bad_pw_res.status_code == 401
+
+@pytest.mark.asyncio
+async def test_password_governance_session_is_24_hours_and_refresh_token_is_bound(db_session):
+    uid = uuid.uuid4().hex
+    user = User(
+        id=uid,
+        email=f"mobile_governance_{uid[:8]}@vaisentra.in",
+        phone_number=f"+9198{uid[:8]}",
+        full_name="Password Session Test",
+        role="customer",
+        is_active=True,
+    )
+    db_session.add(user)
+    await db_session.flush()
+
+    started_at = datetime.now(timezone.utc)
+    access_token, refresh_token = await UserGovernanceService(db_session)._issue_mobile_session(user)
+    claims = decode_jwt_token(refresh_token)
+    session = await db_session.get(Session, claims["session_id"])
+
+    assert access_token
+    assert session is not None
+    assert session.token_hash == hash_secret(refresh_token)
+    session_expiry = session.expires_at
+    if session_expiry.tzinfo is None:
+        session_expiry = session_expiry.replace(tzinfo=timezone.utc)
+    assert abs((session_expiry - (started_at + timedelta(hours=24))).total_seconds()) < 5
+    assert abs(int(claims["exp"]) - int(session_expiry.timestamp())) <= 1
+
 
 @pytest.mark.asyncio
 async def test_driver_signup_and_login_with_mobile(db_session, monkeypatch):

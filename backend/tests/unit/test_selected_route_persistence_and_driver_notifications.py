@@ -97,6 +97,10 @@ async def test_tracking_route_preview_returns_persisted_selected_route_without_d
         route_label="Alternative 1 (NH31)",
         traffic_aware=True,
         waypoints_json=json.dumps(waypoints),
+        steps_json=json.dumps([
+            {"instruction": "Turn right onto NH31", "maneuver": "turn", "modifier": "right", "distance_meters": 240.0},
+            {"instruction": "Turn left onto Station Road", "maneuver": "turn", "modifier": "left", "distance_meters": 180.0},
+        ]),
     )
     db_session.add(saved_route)
     await db_session.flush()
@@ -112,6 +116,8 @@ async def test_tracking_route_preview_returns_persisted_selected_route_without_d
     assert len(preview["points"]) == 3
     assert preview["points"][1]["latitude"] == pytest.approx(25.6420)
     assert preview["points"][1]["longitude"] == pytest.approx(85.1710)
+    assert preview["steps"][0]["instruction"] == "Turn right onto NH31"
+    assert preview["steps"][0]["modifier"] == "right"
     # Must never contain hardcoded Mumbai dummy points
     assert all(pt["latitude"] > 25.0 for pt in preview["points"])
 
@@ -158,6 +164,7 @@ async def test_ride_service_persist_ride_route_selects_requested_alternative(db_
                     {"latitude": 25.6093, "longitude": 85.1376},
                     {"latitude": 25.6850, "longitude": 85.2050},
                 ],
+                "steps": [{"instruction": "Continue on Main Road", "maneuver": "continue", "modifier": "straight", "distance_meters": 14000.0}],
                 "provider": "MAPBOX_DIRECTIONS_API",
             },
             {
@@ -170,6 +177,10 @@ async def test_ride_service_persist_ride_route_selects_requested_alternative(db_
                     {"latitude": 25.6093, "longitude": 85.1376},
                     {"latitude": 25.6455, "longitude": 85.1120},
                     {"latitude": 25.6850, "longitude": 85.2050},
+                ],
+                "steps": [
+                    {"instruction": "Turn right onto JP Setu", "maneuver": "turn", "modifier": "right", "distance_meters": 8500.0},
+                    {"instruction": "Turn left onto NH31", "maneuver": "turn", "modifier": "left", "distance_meters": 9700.0},
                 ],
                 "provider": "MAPBOX_DIRECTIONS_API",
             },
@@ -189,6 +200,7 @@ async def test_ride_service_persist_ride_route_selects_requested_alternative(db_
     assert saved.distance_km == pytest.approx(18.2)
     assert saved.duration_minutes == pytest.approx(38.0)
     assert saved.polyline == "alt_poly_1"
+    assert json.loads(saved.steps_json) == routes_payload["routes"][1]["steps"]
     assert ride.estimated_distance_km == pytest.approx(18.2)
     assert ride.estimated_duration_minutes == pytest.approx(38.0)
     assert ride.route_preference == "Alternative via JP Setu"

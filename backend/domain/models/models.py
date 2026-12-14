@@ -1982,6 +1982,8 @@ class RideRoute(Base):
     ride_id: Mapped[str] = mapped_column(String(36), ForeignKey("rides.id", ondelete="CASCADE"), nullable=False, index=True)
     polyline: Mapped[str] = mapped_column(Text, nullable=False)
     waypoints_json: Mapped[str] = mapped_column(Text, default="[]", nullable=False)
+    # Maneuvers are stored beside the exact selected route geometry.
+    steps_json: Mapped[str] = mapped_column(Text, default="[]", server_default=text("'[]'"), nullable=False)
     distance_km: Mapped[float] = mapped_column(Float, nullable=False)
     duration_minutes: Mapped[float] = mapped_column(Float, nullable=False)
     traffic_aware: Mapped[bool] = mapped_column(Boolean, default=True)

@@ -29,7 +29,12 @@ import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
+internal fun isTerminalTokenRefreshStatus(statusCode: Int): Boolean = statusCode in setOf(400, 401, 403)
+
 object DriverNetworkClient {
+    private enum class TokenRefreshResult { SUCCESS, INVALID_SESSION, RETRYABLE_FAILURE }
+
+
 
     private const val TAG = "DriverNetworkClient"
     private const val PREF_NAME = "drivergo_secure_prefs"
@@ -418,37 +423,42 @@ object DriverNetworkClient {
         if (response.code == 401 && shouldTriggerRefreshOn401(request.url.encodedPath)) {
             Log.w(TAG, "401 Unauthorized encountered on ${sanitizePathForDiagnostics(request.url.encodedPath)}. Checking refresh token...")
             val requestToken = request.header("Authorization")?.removePrefix("Bearer ")?.trim()
-            val rotated = synchronized(this) {
+            val refreshResult = synchronized(this) {
                 val latestToken = authToken
                 if (!latestToken.isNullOrBlank() && latestToken != requestToken && !isTokenExpired(latestToken)) {
-                    true
+                    TokenRefreshResult.SUCCESS
                 } else {
                     val currentRefresh = refreshToken
                     if (!currentRefresh.isNullOrBlank() && !isTokenExpired(currentRefresh)) {
                         attemptTokenRefresh(currentRefresh)
                     } else {
-                        false
+                        TokenRefreshResult.INVALID_SESSION
                     }
                 }
             }
-            if (rotated) {
-                response.close()
-                val newRequest = request.newBuilder()
-                    .header("Authorization", "Bearer $authToken")
-                    .build()
-                return@Interceptor chain.proceed(newRequest)
-            }
-            // Refresh failed or no refresh token: clear invalid session
-            Log.w(TAG, "Session expired or invalid credentials; clearing token.")
-            clearAuthToken()
-            android.os.Handler(android.os.Looper.getMainLooper()).post {
-                onAuthExpired?.invoke()
+            when (refreshResult) {
+                TokenRefreshResult.SUCCESS -> {
+                    response.close()
+                    val newRequest = request.newBuilder()
+                        .header("Authorization", "Bearer $authToken")
+                        .build()
+                    return@Interceptor chain.proceed(newRequest)
+                }
+                TokenRefreshResult.INVALID_SESSION -> {
+                    Log.w(TAG, "Refresh token is invalid or the 24-hour session has ended; clearing credentials.")
+                    clearAuthToken()
+                    android.os.Handler(android.os.Looper.getMainLooper()).post { onAuthExpired?.invoke() }
+                }
+                TokenRefreshResult.RETRYABLE_FAILURE -> {
+                    // Keep encrypted credentials on network/5xx/429/rotation-race failures.
+                    Log.w(TAG, "Token refresh temporarily unavailable; retaining the current session for retry.")
+                }
             }
         }
         response
     }
 
-    private fun attemptTokenRefresh(refresh: String): Boolean {
+    private fun attemptTokenRefresh(refresh: String): TokenRefreshResult {
         return try {
             val refreshUrl = "${baseUrl.trimEnd('/')}/api/v1/auth/token/refresh"
             val payload = JSONObject().apply {
@@ -462,7 +472,6 @@ object DriverNetworkClient {
                 .header("Content-Type", "application/json")
                 .build()
 
-            var rotated = false
             refreshClient.newCall(refreshRequest).execute().use { res ->
                 if (res.isSuccessful) {
                     val bodyStr = res.body?.string() ?: ""
@@ -472,17 +481,20 @@ object DriverNetworkClient {
                     if (newAccess.isNotBlank()) {
                         setAuthToken(newAccess, newRefresh)
                         Log.i(TAG, "Successfully auto-rotated access token via refresh token.")
-                        rotated = true
+                        TokenRefreshResult.SUCCESS
+                    } else {
+                        Log.w(TAG, "Token refresh response did not contain an access token.")
+                        TokenRefreshResult.RETRYABLE_FAILURE
                     }
                 } else {
                     Log.w(TAG, "Token refresh call failed with HTTP ${res.code}")
+                    if (isTerminalTokenRefreshStatus(res.code)) TokenRefreshResult.INVALID_SESSION
+                    else TokenRefreshResult.RETRYABLE_FAILURE
                 }
-                Unit
             }
-            rotated
         } catch (e: Exception) {
-            Log.e(TAG, "Exception during token refresh: ${e.message}", e)
-            false
+            Log.w(TAG, "Token refresh temporarily failed (${e.javaClass.simpleName}); preserving credentials.")
+            TokenRefreshResult.RETRYABLE_FAILURE
         }
     }
 
