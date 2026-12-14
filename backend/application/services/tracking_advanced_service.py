@@ -487,9 +487,16 @@ class TrackingAdvancedService:
         estimated_minutes = round(float(ride.estimated_duration_minutes or 0.0), 1)
         route_label = ride.route_preference or "Selected Road Route"
         traffic_aware = False
+        navigation_steps: List[Dict[str, Any]] = []
 
         if saved_route is not None:
             polyline = saved_route.polyline or ""
+            try:
+                raw_steps = json.loads(saved_route.steps_json or "[]")
+            except (TypeError, ValueError):
+                raw_steps = []
+            if isinstance(raw_steps, list):
+                navigation_steps = [step for step in raw_steps if isinstance(step, dict)]
             if saved_route.distance_km and float(saved_route.distance_km) > 0:
                 distance_km = round(float(saved_route.distance_km), 2)
             if saved_route.duration_minutes and float(saved_route.duration_minutes) > 0:
@@ -565,6 +572,8 @@ class TrackingAdvancedService:
             ]
             if saved_route is None:
                 await routing.save_ride_route(self.db, ride.id, route_data)
+                raw_steps = route_data.get("steps", []) if isinstance(route_data, dict) else []
+                navigation_steps = [step for step in raw_steps if isinstance(step, dict)] if isinstance(raw_steps, list) else []
 
         if normalized_points:
             normalized_points[-1]["label"] = "Drop Destination"
@@ -580,6 +589,7 @@ class TrackingAdvancedService:
             "traffic_aware": traffic_aware,
             "points": normalized_points,
             "waypoints": normalized_points,
+            "steps": navigation_steps,
         }
 
     async def update_route_preference(self, ride_id: str, preference: str, current_user: Optional[User] = None) -> Dict[str, Any]:

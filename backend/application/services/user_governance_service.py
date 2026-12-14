@@ -19,10 +19,46 @@ from backend.infrastructure.security.crypto import (
     validate_password_strength, DUMMY_PASSWORD_HASH
 )
 from backend.core.config import settings
+from backend.core.session_policy import MOBILE_SESSION_LIFETIME
 
 class UserGovernanceService:
     def __init__(self, db: AsyncSession):
         self.db = db
+
+    async def _issue_mobile_session(
+        self,
+        user: User,
+        ip_address: Optional[str] = None,
+        user_agent: Optional[str] = None,
+        *,
+        mfa_verified: bool = False,
+    ) -> tuple[str, str]:
+        """Issue a refresh-bound mobile session with a fixed 24-hour deadline."""
+        session_id = str(uuid.uuid4())
+        now = datetime.now(timezone.utc)
+        expires_at = now + MOBILE_SESSION_LIFETIME
+        access_token = create_jwt_token(
+            user_id=user.id, role=user.role, session_id=session_id, token_type="access"
+        )
+        refresh_token = create_jwt_token(
+            user_id=user.id,
+            role=user.role,
+            session_id=session_id,
+            token_type="refresh",
+            expires_delta=MOBILE_SESSION_LIFETIME,
+        )
+        self.db.add(Session(
+            id=session_id,
+            user_id=user.id,
+            token_hash=hash_secret(refresh_token),
+            ip_address=ip_address,
+            user_agent=user_agent,
+            is_revoked=False,
+            mfa_verified=mfa_verified,
+            expires_at=expires_at,
+        ))
+        await self.db.commit()
+        return access_token, refresh_token
 
     # 1. Sign In / Register with Email and Password
     async def register_with_password(
@@ -88,22 +124,9 @@ class UserGovernanceService:
         # Create preferences record
         await self._ensure_user_preferences(user.id)
 
-        # Create session
-        token_hash = hash_secret(f"{user.id}:{datetime.now(timezone.utc).isoformat()}:{generate_secure_otp(12)}")
-        session = Session(
-            user_id=user.id,
-            token_hash=token_hash,
-            ip_address=ip_address,
-            user_agent=user_agent,
-            is_revoked=False,
-            expires_at=datetime.now(timezone.utc) + timedelta(minutes=settings.ACCESS_TOKEN_EXPIRE_MINUTES)
-        )
-        self.db.add(session)
-        await self.db.commit()
+        # Password registration creates the same refresh-bound 24-hour session as OTP sign-in.
+        access_token, refresh_token = await self._issue_mobile_session(user, ip_address, user_agent)
         await self.db.refresh(user)
-
-        access_token = create_jwt_token(user_id=user.id, role=user.role, session_id=session.id, token_type="access")
-        refresh_token = create_jwt_token(user_id=user.id, role=user.role, session_id=session.id, token_type="refresh")
 
         return {
             "access_token": access_token,
@@ -194,21 +217,9 @@ class UserGovernanceService:
                 "message": "Multi-factor authentication required. Please provide your 6-digit TOTP code."
             }
 
-        # Create session
-        token_hash = hash_secret(f"{user.id}:{datetime.now(timezone.utc).isoformat()}:{generate_secure_otp(12)}")
-        session = Session(
-            user_id=user.id,
-            token_hash=token_hash,
-            ip_address=ip_address,
-            user_agent=user_agent,
-            is_revoked=False,
-            expires_at=datetime.now(timezone.utc) + timedelta(minutes=settings.ACCESS_TOKEN_EXPIRE_MINUTES)
-        )
-        self.db.add(session)
-        await self.db.commit()
-
-        access_token = create_jwt_token(user_id=user.id, role=user.role, session_id=session.id, token_type="access")
-        refresh_token = create_jwt_token(user_id=user.id, role=user.role, session_id=session.id, token_type="refresh")
+        # Non-admin mobile sign-in: keep the access JWT short-lived and bind the
+        # rotating refresh token to the database session for the full 24 hours.
+        access_token, refresh_token = await self._issue_mobile_session(user, ip_address, user_agent)
 
         return {
             "mfa_required": False,
@@ -471,21 +482,9 @@ class UserGovernanceService:
         if not verify_totp(user.mfa_secret or "", code):
             raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Authenticator code was not valid. Check device time and try again.")
 
-        token_hash = hash_secret(f"{user.id}:{datetime.now(timezone.utc).isoformat()}:{generate_secure_otp(12)}")
-        session = Session(
-            user_id=user.id,
-            token_hash=token_hash,
-            ip_address=ip_address,
-            user_agent=user_agent,
-            is_revoked=False,
-            mfa_verified=True,
-            expires_at=datetime.now(timezone.utc) + timedelta(minutes=settings.ACCESS_TOKEN_EXPIRE_MINUTES)
+        access_token, refresh_token = await self._issue_mobile_session(
+            user, ip_address, user_agent, mfa_verified=True
         )
-        self.db.add(session)
-        await self.db.commit()
-
-        access_token = create_jwt_token(user_id=user.id, role=user.role, session_id=session.id, token_type="access")
-        refresh_token = create_jwt_token(user_id=user.id, role=user.role, session_id=session.id, token_type="refresh")
 
         return {
             "access_token": access_token,

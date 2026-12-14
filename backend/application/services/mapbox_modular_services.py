@@ -402,6 +402,11 @@ class MapRoutingService:
             ride_id=ride_id,
             polyline=route_data.get("polyline", ""),
             waypoints_json=json.dumps(route_data.get("points", [])),
+            steps_json=json.dumps(
+                route_data.get("steps") if isinstance(route_data.get("steps"), list) else [],
+                ensure_ascii=False,
+                separators=(",", ":"),
+            ),
             distance_km=float(route_data.get("distance_km", 0.0)),
             duration_minutes=float(route_data.get("duration_minutes", 0.0)),
             traffic_aware=route_data.get("provider") == "MAPBOX_DIRECTIONS_API",

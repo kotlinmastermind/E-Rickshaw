@@ -30,7 +30,7 @@ from backend.main import app
 from backend.core.config import settings
 from backend.infrastructure.database.session import async_session_maker
 from backend.infrastructure.cache.redis_client import redis_client
-from backend.infrastructure.security.crypto import create_jwt_token, hash_secret
+from backend.infrastructure.security.crypto import create_jwt_token, decode_jwt_token, hash_secret
 from backend.domain.models.models import User, Session
 from backend.application.services.auth_service import AuthService
 
@@ -68,6 +68,37 @@ async def create_test_user_and_session(db, prefix="rot"):
     return user, session, t0
 
 
+@pytest.mark.asyncio
+async def test_otp_mobile_session_uses_fixed_24_hour_refresh_lifetime():
+    async with async_session_maker() as db:
+        uid = str(uuid.uuid4())
+        user = User(
+            id=uid,
+            email=f"mobile_24h_{uid[:8]}@vaisentra.com",
+            phone_number=f"+9198{uid[:8]}",
+            full_name="24 Hour Mobile Session User",
+            role="customer",
+            is_active=True,
+        )
+        db.add(user)
+        await db.flush()
+
+        started_at = datetime.now(timezone.utc)
+        _, refresh_token = await AuthService(db)._create_user_session(user)
+        await db.flush()
+        session = (await db.execute(select(Session).where(Session.user_id == uid))).scalar_one()
+        claims = decode_jwt_token(refresh_token)
+
+        expected_deadline = started_at + timedelta(hours=24)
+        session_expiry = session.expires_at
+        if session_expiry.tzinfo is None:
+            session_expiry = session_expiry.replace(tzinfo=timezone.utc)
+        assert abs((session_expiry - expected_deadline).total_seconds()) < 5
+        assert abs(int(claims["exp"]) - int(session_expiry.timestamp())) <= 1
+        assert claims["token_type"] == "refresh"
+        assert 0 < session_expiry.timestamp() - datetime.now(timezone.utc).timestamp() <= 24 * 60 * 60
+
+
 # 1. First refresh succeeds and returns valid T1
 @pytest.mark.asyncio
 async def test_first_refresh_succeeds_and_returns_valid_t1():
@@ -76,6 +107,7 @@ async def test_first_refresh_succeeds_and_returns_valid_t1():
         async with async_session_maker() as db:
             _, session, t0 = await create_test_user_and_session(db, "first_rot")
             session_id = session.id
+            original_session_expiry = session.expires_at
 
         resp = await client.post("/api/v1/auth/token/refresh", json={"refresh_token": t0})
         assert resp.status_code == 200
@@ -93,6 +125,7 @@ async def test_first_refresh_succeeds_and_returns_valid_t1():
             assert updated_session.previous_token_hash == hash_secret(t0)
             assert updated_session.rotated_at is not None
             assert updated_session.is_revoked is False
+            assert updated_session.expires_at == original_session_expiry, "Refresh must not slide the absolute session deadline."
 
 
 # 2 & 3. Two simultaneous requests using T0: Winner gets 200, loser gets 409, winning T1 NOT invalidated

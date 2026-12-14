@@ -20,6 +20,7 @@ from backend.infrastructure.security.crypto import (
 from backend.infrastructure.cache.redis_client import redis_client
 from backend.integrations.sms.provider import get_sms_provider, normalize_e164_phone
 from backend.core.config import settings
+from backend.core.session_policy import MOBILE_SESSION_LIFETIME
 
 logger = logging.getLogger("auth_service")
 
@@ -35,7 +36,13 @@ class AuthService:
     ) -> tuple[str, str]:
         session_id = str(uuid.uuid4())
         access_token = create_jwt_token(user_id=user.id, role=user.role, session_id=session_id, token_type="access")
-        refresh_token = create_jwt_token(user_id=user.id, role=user.role, session_id=session_id, token_type="refresh")
+        refresh_token = create_jwt_token(
+            user_id=user.id,
+            role=user.role,
+            session_id=session_id,
+            token_type="refresh",
+            expires_delta=MOBILE_SESSION_LIFETIME,
+        )
         session = Session(
             id=session_id,
             user_id=user.id,
@@ -43,7 +50,7 @@ class AuthService:
             ip_address=ip_address,
             user_agent=user_agent,
             is_revoked=False,
-            expires_at=datetime.now(timezone.utc) + timedelta(days=7),
+            expires_at=datetime.now(timezone.utc) + MOBILE_SESSION_LIFETIME,
         )
         self.db.add(session)
         return access_token, refresh_token
@@ -403,10 +410,21 @@ class AuthService:
             )
 
         # Incoming token is the current active token. Proceed with atomic conditional rotation.
+        # Keep the original absolute mobile-session deadline. Rotating a refresh
+        # token must not silently extend a 24-hour login into an indefinite session.
+        remaining_session_lifetime = sess_exp - now_utc if sess_exp else timedelta(0)
+        if remaining_session_lifetime <= timedelta(0):
+            raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Session has expired.")
         new_access_token = create_jwt_token(user_id=user.id, role=user.role, session_id=session.id, token_type="access")
-        new_refresh_token = create_jwt_token(user_id=user.id, role=user.role, session_id=session.id, token_type="refresh")
+        new_refresh_token = create_jwt_token(
+            user_id=user.id,
+            role=user.role,
+            session_id=session.id,
+            token_type="refresh",
+            expires_delta=remaining_session_lifetime,
+        )
         new_token_hash = hash_secret(new_refresh_token)
-        new_expires_at = now_utc + timedelta(days=7)
+        new_expires_at = sess_exp
 
         # Atomic conditional update (Compare-And-Swap) in PostgreSQL
         # Guarantees that if two concurrent requests attempt to rotate with the same token,
@@ -572,7 +590,13 @@ class AuthService:
         # Session token with single-use refresh token binding
         session_id = str(uuid.uuid4())
         access_token = create_jwt_token(user_id=user.id, role=user.role, session_id=session_id, token_type="access")
-        refresh_token = create_jwt_token(user_id=user.id, role=user.role, session_id=session_id, token_type="refresh")
+        refresh_token = create_jwt_token(
+            user_id=user.id,
+            role=user.role,
+            session_id=session_id,
+            token_type="refresh",
+            expires_delta=MOBILE_SESSION_LIFETIME,
+        )
         token_hash = hash_secret(refresh_token)
         session = Session(
             id=session_id,
@@ -581,7 +605,7 @@ class AuthService:
             ip_address=ip_address,
             user_agent=user_agent,
             is_revoked=False,
-            expires_at=datetime.now(timezone.utc) + timedelta(days=7)
+            expires_at=datetime.now(timezone.utc) + MOBILE_SESSION_LIFETIME
         )
         self.db.add(session)
         await self.db.commit()

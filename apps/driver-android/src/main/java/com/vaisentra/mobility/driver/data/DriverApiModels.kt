@@ -1028,7 +1028,9 @@ data class DriverGiftCardBalanceResponse(
 
 data class NavigationStepDto(
     @SerializedName("instruction") val instruction: String,
-    @SerializedName("maneuver") val maneuver: String = "STRAIGHT", // STRAIGHT, RIGHT, LEFT, UTURN, ARRIVE
+    @SerializedName("maneuver") val maneuver: String = "STRAIGHT",
+    @SerializedName("modifier") val modifier: String = "",
+    @SerializedName("road_name") val roadName: String? = null,
     @SerializedName("distance_meters") val distanceMeters: Double = 100.0,
     @SerializedName("duration_seconds") val durationSeconds: Double = 20.0
 )
@@ -1054,7 +1056,8 @@ data class RidePersistedRouteDto(
     @SerializedName("estimated_minutes") val estimatedMinutes: Double = 0.0,
     @SerializedName("polyline") val polyline: String? = null,
     @SerializedName("traffic_aware") val trafficAware: Boolean = false,
-    @SerializedName("points") val points: List<RoutePointDto> = emptyList()
+    @SerializedName("points") val points: List<RoutePointDto> = emptyList(),
+    @SerializedName("steps") val steps: List<NavigationStepDto> = emptyList()
 )
 
 data class CreateDriverServiceAreaRequest(

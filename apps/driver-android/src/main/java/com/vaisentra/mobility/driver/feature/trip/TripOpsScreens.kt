@@ -822,6 +822,8 @@ fun InTripNavScreen(
     val currentInstruction by DriverVoiceNavigationEngine.currentInstruction.collectAsState()
     val currentManeuver by DriverVoiceNavigationEngine.currentManeuver.collectAsState()
     val distanceToManeuver by DriverVoiceNavigationEngine.distanceToNextManeuverMeters.collectAsState()
+    val travelledDistanceMeters by DriverVoiceNavigationEngine.travelledDistanceMeters.collectAsState()
+    val remainingDistanceMeters by DriverVoiceNavigationEngine.remainingDistanceMeters.collectAsState()
     val isVoiceMuted by DriverVoiceNavigationEngine.isVoiceMuted.collectAsState()
 
     val hasDriverFix = com.vaisentra.mobility.driver.data.NativeLocationEvaluator.isValidCoordinate(liveLocation.latitude, liveLocation.longitude)
@@ -939,7 +941,14 @@ fun InTripNavScreen(
 
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = if (distanceToManeuver > 0) "In ${distanceToManeuver}m" else "Turn Now",
+                            text = when {
+                                currentManeuver == "NONE" -> "ROUTE UNAVAILABLE"
+                                distanceToManeuver > 0 -> "In " + distanceToManeuver + "m"
+                                currentInstruction.contains("unavailable", ignoreCase = true) -> "GUIDANCE UNAVAILABLE"
+                                currentInstruction.startsWith("Preparing", ignoreCase = true) -> "PREPARING ROUTE"
+                                currentManeuver == "ARRIVE" -> "ARRIVED"
+                                else -> "Turn Now"
+                            },
                             color = EmeraldPrimary,
                             fontWeight = FontWeight.ExtraBold,
                             fontSize = 12.sp
@@ -1009,6 +1018,65 @@ fun InTripNavScreen(
                                 modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp)
                             )
                         }
+                    }
+
+                    if (routePoints.size >= 2) {
+                        // Route progress keeps completed distance and remaining road distance visually distinct.
+                        val totalRouteDistance = (travelledDistanceMeters + remainingDistanceMeters).coerceAtLeast(1)
+                        val travelledFraction = (travelledDistanceMeters.toFloat() / totalRouteDistance.toFloat()).coerceIn(0f, 1f)
+                        Column(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text("TRAVELLED", color = CockpitTextMuted, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                                    Text(
+                                        formatTripDistance(travelledDistanceMeters),
+                                        color = EmeraldPrimary,
+                                        fontSize = 18.sp,
+                                        fontWeight = FontWeight.ExtraBold
+                                    )
+                                }
+                                Column(horizontalAlignment = Alignment.End) {
+                                    Text("REMAINING", color = CockpitTextMuted, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                                    Text(
+                                        formatTripDistance(remainingDistanceMeters),
+                                        color = ElectricCyan,
+                                        fontSize = 18.sp,
+                                        fontWeight = FontWeight.ExtraBold
+                                    )
+                                }
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(7.dp)
+                                    .clip(RoundedCornerShape(20.dp))
+                                    .background(ElectricCyan.copy(alpha = 0.28f))
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth(travelledFraction)
+                                        .fillMaxHeight()
+                                        .background(EmeraldPrimary)
+                                )
+                            }
+                        }
+                    } else {
+                        Text(
+                            if (currentInstruction.contains("unavailable", ignoreCase = true)) {
+                                "Route progress unavailable"
+                            } else {
+                                "Calculating verified route progress…"
+                            },
+                            color = CockpitTextMuted,
+                            fontSize = 12.sp
+                        )
                     }
 
                     if (isAudioRecordingActive) {
@@ -1234,4 +1302,9 @@ fun MultiStopScreenPreview() {
     DriverGoTheme {
         MultiStopScreen()
     }
+}
+
+private fun formatTripDistance(meters: Int): String {
+    val safeMeters = meters.coerceAtLeast(0)
+    return if (safeMeters >= 1_000) "${"%.1f".format(safeMeters / 1_000.0)} km" else "$safeMeters m"
 }
