@@ -823,18 +823,6 @@ class RideService:
             if not all(checks.get(key) is True for key in ("passenger_present", "vehicle_safe", "belongings_checked", "route_confirmed")):
                 raise HTTPException(status_code=409, detail="Complete and save all pre-departure checks before passenger verification.")
 
-        if ride.pickup_latitude is None or ride.pickup_longitude is None:
-            raise HTTPException(status_code=409, detail="Pickup coordinates are missing. Correct the pickup pin before passenger verification.")
-
-        now = datetime.now(timezone.utc)
-        fix, fix_recorded_at = await self._latest_clean_driver_gps(driver.id, now)
-        pickup_distance_m = self._coordinate_distance_km(
-            float(fix.latitude), float(fix.longitude),
-            float(ride.pickup_latitude), float(ride.pickup_longitude),
-        ) * 1000.0
-        if pickup_distance_m > self.OTP_PICKUP_RADIUS_METERS:
-            raise HTTPException(status_code=409, detail="Move to the booked pickup point before verifying the passenger OTP.")
-
         otp_attempt_key = f"ride_otp_attempts:{ride.id}"
         try:
             current_attempts = await redis_client.get(otp_attempt_key)
@@ -856,6 +844,19 @@ class RideService:
             except Exception:
                 pass
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid authorization passcode. Please verify with passenger.")
+
+        # Wrong codes are rejected independently of GPS availability. A correct code
+        # still requires a fresh, trusted device location at the booked pickup point.
+        if ride.pickup_latitude is None or ride.pickup_longitude is None:
+            raise HTTPException(status_code=409, detail="Pickup coordinates are missing. Correct the pickup pin before passenger verification.")
+        now = datetime.now(timezone.utc)
+        fix, fix_recorded_at = await self._latest_clean_driver_gps(driver.id, now)
+        pickup_distance_m = self._coordinate_distance_km(
+            float(fix.latitude), float(fix.longitude),
+            float(ride.pickup_latitude), float(ride.pickup_longitude),
+        ) * 1000.0
+        if pickup_distance_m > self.OTP_PICKUP_RADIUS_METERS:
+            raise HTTPException(status_code=409, detail="Move to the booked pickup point before verifying the passenger OTP.")
 
         try:
             await redis_client.delete(otp_attempt_key)

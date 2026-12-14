@@ -281,7 +281,8 @@ async def test_e2e_fleet_activation_ride_receipt_cash_and_noshow_broadcast(db_se
         )
         db_session.add(offer)
         await db_session.commit()
-        await LiveLocationService(db=db_session).ingest_driver_location(drv_prof.id, 28.6139, 77.2090, is_online=True)
+        live_locations = LiveLocationService(db=db_session)
+        await live_locations.ingest_driver_location(drv_prof.id, 28.6139, 77.2090, accuracy_m=5.0, is_online=True)
         await SmartDispatchService(db_session).accept_offer(drv_user.id, ride_id)
 
         cust_active = await client.get("/api/v1/rides/active", headers=cust_headers)
@@ -307,12 +308,23 @@ async def test_e2e_fleet_activation_ride_receipt_cash_and_noshow_broadcast(db_se
             json={"latitude": 28.6139, "longitude": 77.2090},
         )
         assert arr_res.status_code == 200
+        await live_locations.ingest_driver_location(
+            drv_prof.id, 28.6139, 77.2090, accuracy_m=5.0, is_online=True, is_busy=True
+        )
         start_res = await client.post(
             f"/api/v1/rides/{ride_id}/start",
             headers=drv_headers,
             json={"otp_code": ar["start_otp"]},
         )
         assert start_res.status_code == 200
+        assert start_res.json()["status"] == "ARRIVED"
+        assert start_res.json()["otp_verified"] is True
+        await live_locations.ingest_driver_location(
+            drv_prof.id, 28.6149, 77.2090, accuracy_m=5.0, speed_mps=3.0, is_online=True, is_busy=True
+        )
+        depart_res = await client.post(f"/api/v1/rides/{ride_id}/depart", headers=drv_headers)
+        assert depart_res.status_code == 200, depart_res.text
+        assert depart_res.json()["status"] == "IN_PROGRESS"
         fin_res = await client.post(
             f"/api/v1/rides/{ride_id}/finish",
             headers=drv_headers,

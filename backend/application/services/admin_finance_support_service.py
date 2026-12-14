@@ -236,17 +236,21 @@ class AdminFinanceSupportService:
             raise HTTPException(403, "A different administrator must independently review this commission rule.")
         if len(reason.strip()) < 10: raise HTTPException(422, "Provide an approval reason of at least 10 characters.")
         now = datetime.now(timezone.utc)
+        effective_from = row.effective_from or now
+        if effective_from.tzinfo is None:
+            effective_from = effective_from.replace(tzinfo=timezone.utc)
+        row.effective_from = effective_from
         row.approval_status = "APPROVED" if approve else "REJECTED"
         row.approval_reason = reason.strip()
         if approve:
             # A scheduled version stays inactive until its effective time.
-            if row.effective_from <= now:
+            if effective_from <= now:
                 cat_filter = CommissionRule.category_id.is_(None) if row.category_id is None else (CommissionRule.category_id == row.category_id)
                 current = (await self.db.execute(select(CommissionRule).where(cat_filter,
                     CommissionRule.is_active.is_(True), CommissionRule.approval_status == "ACTIVE").with_for_update())).scalars().all()
                 for previous in current:
                     if previous.id != row.id:
-                        previous.effective_until = row.effective_from
+                        previous.effective_until = effective_from
                         previous.is_active = False
                 row.is_active = True
                 row.approval_status = "ACTIVE"
