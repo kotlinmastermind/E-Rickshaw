@@ -108,6 +108,7 @@ async def test_first_refresh_succeeds_and_returns_valid_t1():
             _, session, t0 = await create_test_user_and_session(db, "first_rot")
             session_id = session.id
             original_session_expiry = session.expires_at
+            original_session_created_at = session.created_at
 
         resp = await client.post("/api/v1/auth/token/refresh", json={"refresh_token": t0})
         assert resp.status_code == 200
@@ -125,7 +126,16 @@ async def test_first_refresh_succeeds_and_returns_valid_t1():
             assert updated_session.previous_token_hash == hash_secret(t0)
             assert updated_session.rotated_at is not None
             assert updated_session.is_revoked is False
-            assert updated_session.expires_at == original_session_expiry, "Refresh must not slide the absolute session deadline."
+            if original_session_created_at.tzinfo is None:
+                original_session_created_at = original_session_created_at.replace(tzinfo=timezone.utc)
+            expected_mobile_deadline = original_session_created_at + timedelta(hours=24)
+            expected_expiry = min(original_session_expiry, expected_mobile_deadline)
+            updated_expiry = updated_session.expires_at
+            if updated_expiry.tzinfo is None:
+                updated_expiry = updated_expiry.replace(tzinfo=timezone.utc)
+            if expected_expiry.tzinfo is None:
+                expected_expiry = expected_expiry.replace(tzinfo=timezone.utc)
+            assert abs((updated_expiry - expected_expiry).total_seconds()) < 1, "Refresh must preserve the fixed 24-hour mobile session deadline."
 
 
 # 2 & 3. Two simultaneous requests using T0: Winner gets 200, loser gets 409, winning T1 NOT invalidated

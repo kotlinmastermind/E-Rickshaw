@@ -352,6 +352,24 @@ class AuthService:
         if not user:
             raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="User account is deactivated.")
 
+        # Enforce a fixed 24-hour absolute lifetime for mobile sessions created
+        # before this policy was introduced as well as newly issued sessions.
+        # Administrator console sessions retain their separately managed policy.
+        user_role = (user.role or "").strip().lower()
+        if user_role not in {"admin", "superadmin", "super administrator"}:
+            session_created_at = session.created_at
+            if session_created_at and session_created_at.tzinfo is None:
+                session_created_at = session_created_at.replace(tzinfo=timezone.utc)
+            if session_created_at:
+                mobile_session_deadline = session_created_at + MOBILE_SESSION_LIFETIME
+                if sess_exp is None or mobile_session_deadline < sess_exp:
+                    sess_exp = mobile_session_deadline
+                if sess_exp <= now_utc:
+                    raise HTTPException(
+                        status_code=status.HTTP_401_UNAUTHORIZED,
+                        detail="The 24-hour mobile session has expired. Please sign in again.",
+                    )
+
         incoming_token_hash = hash_secret(refresh_token_str)
         grace_period_seconds = getattr(settings, "REFRESH_TOKEN_GRACE_PERIOD_SECONDS", 10)
         grace_period = timedelta(seconds=grace_period_seconds)
