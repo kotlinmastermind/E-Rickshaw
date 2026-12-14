@@ -590,9 +590,10 @@ async def test_driver_can_cancel_otp_verified_ride_before_departure(db_session):
     driver = DriverProfile(user_id=driver_user.id, approval_status="APPROVED", license_number=f"DL-PRE-{suffix}", wallet_balance_cents=0, total_trips=0)
     category = VehicleCategory(id=f"cat_pre_{suffix}", code=f"CAT_PRE_{suffix}", name="Eco", description="Standard", capacity=4)
     fare_rule = FareRule(id=f"rule_pre_{suffix}", category_id=category.id, base_fare_cents=2000, per_km_cents=500, per_minute_cents=100, minimum_fare_cents=2000, cancellation_fee_cents=0)
-    availability = DriverAvailability(driver_id=driver.id, is_online=True, is_busy=True)
-    db_session.add_all([customer, driver, category, fare_rule, availability])
+    db_session.add_all([customer, driver, category, fare_rule])
     await db_session.flush()
+    availability = DriverAvailability(driver_id=driver.id, is_online=True, is_busy=True)
+    db_session.add(availability)
 
     ride = Ride(
         customer_id=customer.id,
