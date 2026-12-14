@@ -311,6 +311,8 @@ class DriverTripOperationsService:
         arrived = ride.arrived_at.replace(tzinfo=timezone.utc) if ride.arrived_at and ride.arrived_at.tzinfo is None else ride.arrived_at
         if ride.status != "ARRIVED" or not arrived or now - arrived < timedelta(minutes=NO_SHOW_GRACE_MINUTES):
             raise HTTPException(409, "Record an arrival and complete the five-minute no-show wait before filing.")
+        if ride.otp_verified:
+            raise HTTPException(409, "Passenger OTP has been verified; a no-show claim is not allowed.")
         ride.status = "CANCELLED"
         ride.cancelled_at = now
         ride.cancellation_reason = f"PASSENGER_NO_SHOW: {evidence_note}"

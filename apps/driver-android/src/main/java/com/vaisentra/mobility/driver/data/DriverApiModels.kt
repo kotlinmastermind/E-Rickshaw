@@ -202,7 +202,8 @@ data class ActiveRideDto(
     @SerializedName("destination_longitude") val destinationLongitude: Double? = null,
     @SerializedName("estimated_fare_cents") val estimatedFareCents: Long = 0L,
     @SerializedName("final_fare_cents") val finalFareCents: Long? = null,
-    @SerializedName("payment_method") val paymentMethod: String = "CASH"
+    @SerializedName("payment_method") val paymentMethod: String = "CASH",
+    @SerializedName("otp_verified") val otpVerified: Boolean = false
 ) {
     fun isActiveStatus(): Boolean = id.isNotBlank() && status.trim().uppercase() in ACTIVE_STATUSES
 
@@ -906,6 +907,10 @@ data class FinishTripRequest(
 
 data class StartTripOtpRequest(
     @SerializedName("otp_code") val otpCode: String
+)
+
+data class CancelRideRequest(
+    @SerializedName("reason") val reason: String
 )
 
 data class ChatMessagePayloadRequest(

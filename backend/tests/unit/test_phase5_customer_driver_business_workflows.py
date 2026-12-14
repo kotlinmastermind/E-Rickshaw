@@ -9,7 +9,7 @@ from backend.main import app
 from backend.domain.models import (
     User, CustomerProfile, DriverProfile, DriverAvailability, Vehicle, VehicleCategory, Wallet,
     FareRule, FareEstimate, Ride, RideAssignment, RideOperationalEvent, Session, DriverVehicleAssignment,
-    GeofenceZone, DriverServiceAreaAssignment
+    GeofenceZone, DriverServiceAreaAssignment, DriverLocation
 )
 from backend.domain.state_machine.ride_state_machine import RideStateMachine, RideStatus, ActorRole, RideTransitionError
 from backend.infrastructure.security.crypto import (
@@ -463,6 +463,17 @@ async def test_ride_start_otp_verification_and_completion(db_session, pause_befo
         estimated_fare_cents=3500
     )
     db_session.add(ride)
+    baseline_recorded_at = datetime.now(timezone.utc)
+    db_session.add(DriverLocation(
+        driver_id=d_prof.id,
+        latitude=ride.pickup_latitude,
+        longitude=ride.pickup_longitude,
+        accuracy=5.0,
+        spoof_risk_score=0.0,
+        quality_flags_json="[]",
+        source="GPS",
+        recorded_at=baseline_recorded_at,
+    ))
     await db_session.commit()
 
     service = RideService(db_session)
@@ -473,9 +484,60 @@ async def test_ride_start_otp_verification_and_completion(db_session, pause_befo
     assert "400" in str(exc_info.value)
     assert "invalid authorization passcode" in str(exc_info.value).lower()
 
-    # 2. Correct OTP accepted -> transitions to IN_PROGRESS
+    # 2. Correct OTP verifies the passenger but must not start the trip at pickup.
     start_res = await service.start_trip_with_otp(driver_user_id=d_user.id, ride_id=ride.id, otp_code=correct_otp)
-    assert start_res["status"] == "IN_PROGRESS"
+    assert start_res["status"] == "ARRIVED"
+    assert start_res["otp_verified"] is True
+    await db_session.refresh(ride)
+    assert ride.status == "ARRIVED"
+    assert ride.otp_verified is True
+    assert ride.started_at is None
+
+    otp_event = (await db_session.execute(select(RideOperationalEvent).where(
+        RideOperationalEvent.ride_id == ride.id,
+        RideOperationalEvent.action == "PASSENGER_OTP_VERIFIED",
+    ).order_by(RideOperationalEvent.created_at.desc()).limit(1))).scalar_one()
+    verification_event_at = otp_event.created_at or datetime.now(timezone.utc)
+    if verification_event_at.tzinfo is None:
+        verification_event_at = verification_event_at.replace(tzinfo=timezone.utc)
+    after_otp_at = max(datetime.now(timezone.utc), verification_event_at) + timedelta(seconds=1)
+
+    # A fresh fix showing only ~22m of displacement is not enough to start the meter.
+    db_session.add(DriverLocation(
+        driver_id=d_prof.id,
+        latitude=ride.pickup_latitude + 0.0002,
+        longitude=ride.pickup_longitude,
+        accuracy=5.0,
+        spoof_risk_score=0.0,
+        quality_flags_json="[]",
+        source="GPS",
+        recorded_at=after_otp_at,
+    ))
+    await db_session.commit()
+    with pytest.raises(Exception) as departure_blocked:
+        await service.confirm_trip_departure(driver_user_id=d_user.id, ride_id=ride.id)
+    assert "409" in str(departure_blocked.value)
+    await db_session.refresh(ride)
+    assert ride.status == "ARRIVED"
+    assert ride.started_at is None
+
+    # A later clean GPS fix showing >50m movement allows the trip to begin.
+    db_session.add(DriverLocation(
+        driver_id=d_prof.id,
+        latitude=ride.pickup_latitude + 0.0010,
+        longitude=ride.pickup_longitude,
+        accuracy=5.0,
+        spoof_risk_score=0.0,
+        quality_flags_json="[]",
+        source="GPS",
+        recorded_at=after_otp_at + timedelta(seconds=1),
+    ))
+    await db_session.commit()
+    departure_res = await service.confirm_trip_departure(driver_user_id=d_user.id, ride_id=ride.id)
+    assert departure_res["status"] == "IN_PROGRESS"
+    assert departure_res["departure_distance_m"] >= 50.0
+    await db_session.refresh(ride)
+    assert ride.started_at is not None
 
     # A paused ride remains active and may complete without a synthetic resume.
     if pause_before_finish:
@@ -515,3 +577,56 @@ async def test_ride_start_otp_verification_and_completion(db_session, pause_befo
     # 4. Verify driver availability freed
     await db_session.refresh(d_avail)
     assert d_avail.is_busy is False
+
+@pytest.mark.asyncio
+async def test_driver_can_cancel_otp_verified_ride_before_departure(db_session):
+    suffix = uuid.uuid4().int % 100000000
+    customer_user = User(phone_number=f"+9193{suffix:08d}", email=f"pre_depart_c_{suffix}@erickshaw.in", role="customer", is_active=True)
+    driver_user = User(phone_number=f"+9194{suffix:08d}", email=f"pre_depart_d_{suffix}@erickshaw.in", role="driver", is_active=True)
+    db_session.add_all([customer_user, driver_user])
+    await db_session.flush()
+
+    customer = CustomerProfile(user_id=customer_user.id)
+    driver = DriverProfile(user_id=driver_user.id, approval_status="APPROVED", license_number=f"DL-PRE-{suffix}", wallet_balance_cents=0, total_trips=0)
+    category = VehicleCategory(id=f"cat_pre_{suffix}", code=f"CAT_PRE_{suffix}", name="Eco", description="Standard", capacity=4)
+    fare_rule = FareRule(id=f"rule_pre_{suffix}", category_id=category.id, base_fare_cents=2000, per_km_cents=500, per_minute_cents=100, minimum_fare_cents=2000, cancellation_fee_cents=0)
+    availability = DriverAvailability(driver_id=driver.id, is_online=True, is_busy=True)
+    db_session.add_all([customer, driver, category, fare_rule, availability])
+    await db_session.flush()
+
+    ride = Ride(
+        customer_id=customer.id,
+        assigned_driver_id=driver.id,
+        vehicle_category_id=category.id,
+        fare_rule_id=fare_rule.id,
+        status="ARRIVED",
+        otp_verified=True,
+        start_otp="123456",
+        arrived_at=datetime.now(timezone.utc),
+        pickup_address="Pickup",
+        pickup_latitude=28.6328,
+        pickup_longitude=77.2195,
+        destination_address="Destination",
+        destination_latitude=28.6000,
+        destination_longitude=77.2270,
+        estimated_distance_km=4.5,
+        estimated_duration_minutes=12.0,
+        estimated_fare_cents=3500,
+    )
+    db_session.add(ride)
+    await db_session.commit()
+
+    result = await RideService(db_session).cancel_ride(
+        user_id=driver_user.id,
+        role="driver",
+        ride_id=ride.id,
+        reason="Driver cannot proceed before departure",
+    )
+    assert result["status"] == "CANCELLED"
+    assert result["cancellation_fee_cents"] == 0
+    await db_session.refresh(ride)
+    await db_session.refresh(availability)
+    assert ride.cancelled_by_role == "DRIVER"
+    assert ride.completed_at is None
+    assert ride.actual_distance_km is None
+    assert availability.is_busy is False

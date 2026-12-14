@@ -187,7 +187,7 @@ class AdminFinanceSupportService:
                  "effective_from": r.effective_from.isoformat() if r.effective_from else None,
                  "effective_until": r.effective_until.isoformat() if r.effective_until else None,
                  "is_active": r.is_active, "approval_status": r.approval_status,
-                 "approval_reason": r.approval_reason} for r in rows]
+                 "approval_reason": r.approval_reason, "created_by": r.created_by} for r in rows]
 
     async def activate_due_commission_rules(self) -> None:
         if getattr(CommissionRule, '__table__', None) is None:
@@ -232,6 +232,8 @@ class AdminFinanceSupportService:
     async def approve_commission_rule(self, admin_id: str, rule_id: str, approve: bool, reason: str) -> Dict[str, Any]:
         row = (await self.db.execute(select(CommissionRule).where(CommissionRule.id == rule_id).with_for_update())).scalar_one_or_none()
         if not row or row.approval_status != "PENDING": raise HTTPException(409, "Commission version is no longer awaiting approval.")
+        if row.created_by and row.created_by == admin_id:
+            raise HTTPException(403, "A different administrator must independently review this commission rule.")
         if len(reason.strip()) < 10: raise HTTPException(422, "Provide an approval reason of at least 10 characters.")
         now = datetime.now(timezone.utc)
         row.approval_status = "APPROVED" if approve else "REJECTED"
