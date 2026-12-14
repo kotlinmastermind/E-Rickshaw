@@ -482,6 +482,11 @@ class UserGovernanceService:
         if not verify_totp(user.mfa_secret or "", code):
             raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Authenticator code was not valid. Check device time and try again.")
 
+        user_role = (user.role or "").strip().lower()
+        if user_role in {"admin", "superadmin", "super administrator"}:
+            # Preserve the separately configured administrator console session policy.
+            return await self._issue_admin_session(user, ip_address, user_agent)
+
         access_token, refresh_token = await self._issue_mobile_session(
             user, ip_address, user_agent, mfa_verified=True
         )
