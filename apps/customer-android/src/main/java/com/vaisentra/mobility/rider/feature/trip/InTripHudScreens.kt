@@ -669,17 +669,31 @@ fun TelemetryHudScreen(onNavigate: (String) -> Unit) {
     val driverLat = activeRide?.driverLat
     val driverLng = activeRide?.driverLng
 
-    LaunchedEffect(pickupLat, pickupLng, destLat, destLng, bookingDraft.stops) {
+    LaunchedEffect(activeRide?.id, pickupLat, pickupLng, destLat, destLng, bookingDraft.stops, bookingDraft.selectedRoutePoints) {
         if (NativeLocationEvaluator.isValidCoordinate(pickupLat, pickupLng) &&
             NativeLocationEvaluator.isValidCoordinate(destLat, destLng)
         ) {
-            liveRoutePoints = BookingLocationBridge.fetchRoadRoutePreview(
-                originLat = pickupLat,
-                originLng = pickupLng,
-                destLat = destLat,
-                destLng = destLng,
-                stops = bookingDraft.stops
-            )?.points.orEmpty()
+            val persisted = activeRide?.id?.takeIf { it.isNotBlank() }?.let { rideId ->
+                withContext(Dispatchers.IO) { RiderRepository.fetchRidePersistedRoute(rideId) }
+            }
+            val persistedPts = persisted?.points.orEmpty().mapNotNull { pt ->
+                if (NativeLocationEvaluator.isValidCoordinate(pt.latitude, pt.longitude)) {
+                    Point.fromLngLat(pt.longitude, pt.latitude)
+                } else null
+            }
+            liveRoutePoints = when {
+                persistedPts.size >= 2 -> persistedPts
+                bookingDraft.selectedRoutePoints.size >= 2 -> bookingDraft.selectedRoutePoints.map {
+                    Point.fromLngLat(it.longitude, it.latitude)
+                }
+                else -> BookingLocationBridge.fetchRoadRoutePreview(
+                    originLat = pickupLat,
+                    originLng = pickupLng,
+                    destLat = destLat,
+                    destLng = destLng,
+                    stops = bookingDraft.stops
+                )?.points.orEmpty()
+            }
         }
     }
 

@@ -314,14 +314,155 @@ class DriverWorkflowRouter(
 /**
  * Main Jetpack Compose Navigation Architecture for DriverGo Cockpit.
  */
+private val DUTY_DASHBOARD_BACK_ROUTES = setOf(
+    DriverScreen.PILOT_PROFILE.name,
+    DriverScreen.DOCUMENT_VAULT.name,
+    DriverScreen.VEHICLE_INSPECTION.name,
+    DriverScreen.VEHICLE_RC_STATUS.name,
+    DriverScreen.SHIFT_START.name,
+    DriverScreen.SHIFT_END.name,
+    DriverScreen.DRIVER_PREFERENCES.name,
+    DriverScreen.INCOMING_OFFER.name,
+    DriverScreen.TRIP_COMPLETED_FARE.name,
+    DriverScreen.SHIFT_SUMMARY.name,
+    DriverScreen.PILOT_EARNINGS.name
+)
+
+private val ACTIVE_TRIP_BACK_ROUTES = setOf(
+    DriverScreen.PICKUP_NAV.name,
+    DriverScreen.ARRIVED_PICKUP.name,
+    DriverScreen.WAITING_TIMER.name,
+    DriverScreen.BOARDING_OTP.name,
+    DriverScreen.IN_TRIP_NAV.name
+)
+
+private val HIDE_BOTTOM_BAR_ROUTES = setOf(
+    DriverScreen.PILOT_LOGIN.name,
+    DriverScreen.PILOT_SIGNUP.name,
+    DriverScreen.PILOT_OTP.name,
+    DriverScreen.PILOT_RECOVERY.name,
+    DriverScreen.DOC_EXPIRY_WATCHDOG.name,
+    DriverScreen.PICKUP_NAV.name,
+    DriverScreen.ARRIVED_PICKUP.name,
+    DriverScreen.WAITING_TIMER.name,
+    DriverScreen.BOARDING_OTP.name,
+    DriverScreen.IN_TRIP_NAV.name,
+    DriverScreen.TRIP_COMPLETED_FARE.name,
+    DriverScreen.CASH_COLLECTION.name,
+    DriverScreen.UPI_SETTLEMENT.name
+)
+
 @Composable
 fun DriverNavigation() {
+    val appContext = androidx.compose.ui.platform.LocalContext.current.applicationContext
+    var sessionReady by remember { mutableStateOf(DriverNetworkClient.isInitialized()) }
+    if (!sessionReady) {
+        LaunchedEffect(Unit) {
+            kotlinx.coroutines.withContext(Dispatchers.IO) {
+                DriverNetworkClient.init(appContext)
+            }
+            sessionReady = true
+        }
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(CockpitBackground)
+        )
+        return
+    }
+
+    var authenticatedSession by androidx.compose.runtime.saveable.rememberSaveable {
+        mutableStateOf(DriverNetworkClient.isAuthenticated())
+    }
+    var postAuthStartRoute by androidx.compose.runtime.saveable.rememberSaveable {
+        mutableStateOf(DriverScreen.DUTY_DASHBOARD.name)
+    }
+
+    if (!authenticatedSession) {
+        val authNavController = rememberNavController()
+        val authStart = remember {
+            val pendingPhone = DriverRepository.pendingOtpPhone
+            if (pendingPhone.isNotBlank()) {
+                DriverRepository.pendingAuthPhone = pendingPhone
+                DriverScreen.PILOT_OTP.name
+            } else {
+                DriverScreen.PILOT_LOGIN.name
+            }
+        }
+        val authBackStackEntry by authNavController.currentBackStackEntryAsState()
+        val authCurrentRoute = authBackStackEntry?.destination?.route ?: authStart
+
+        fun enterCockpit(targetScreen: DriverScreen) {
+            postAuthStartRoute = targetScreen.name
+            authenticatedSession = true
+        }
+
+        BackHandler(enabled = authCurrentRoute == DriverScreen.PILOT_OTP.name) {
+            // Intentionally consumed until OTP completes or Change Number is tapped.
+        }
+
+        Box(modifier = Modifier.fillMaxSize().background(CockpitBackground)) {
+            NavHost(
+                navController = authNavController,
+                startDestination = authStart,
+                modifier = Modifier.fillMaxSize()
+            ) {
+                composable(DriverScreen.PILOT_LOGIN.name) {
+                    PilotLoginScreen(onNavigate = { route ->
+                        when (route) {
+                            "auth_otp", "otp" -> authNavController.navigate(DriverScreen.PILOT_OTP.name) { launchSingleTop = true }
+                            "auth_recovery", "forgot" -> authNavController.navigate(DriverScreen.PILOT_RECOVERY.name) { launchSingleTop = true }
+                            "auth_signup", "signup", "register" -> authNavController.navigate(DriverScreen.PILOT_SIGNUP.name) { launchSingleTop = true }
+                            else -> enterCockpit(resolveRoute(route) ?: DriverScreen.DUTY_DASHBOARD)
+                        }
+                    })
+                }
+                composable(DriverScreen.PILOT_SIGNUP.name) {
+                    PilotSignupScreen(onNavigate = { route ->
+                        when (route) {
+                            "auth_login", "login" -> authNavController.navigate(DriverScreen.PILOT_LOGIN.name) {
+                                popUpTo(DriverScreen.PILOT_LOGIN.name) { inclusive = true }
+                                launchSingleTop = true
+                            }
+                            else -> enterCockpit(resolveRoute(route) ?: DriverScreen.DOCUMENT_VAULT)
+                        }
+                    })
+                }
+                composable(DriverScreen.PILOT_OTP.name) {
+                    PilotOtpScreen(onNavigate = { route ->
+                        when (route) {
+                            "auth_login", "login" -> authNavController.navigate(DriverScreen.PILOT_LOGIN.name) {
+                                popUpTo(0) { inclusive = true }
+                                launchSingleTop = true
+                            }
+                            else -> enterCockpit(resolveRoute(route) ?: DriverScreen.DUTY_DASHBOARD)
+                        }
+                    })
+                }
+                composable(DriverScreen.PILOT_RECOVERY.name) {
+                    PilotPasswordRecoveryScreen(onNavigate = { route ->
+                        when (route) {
+                            "auth_login", "login" -> authNavController.navigate(DriverScreen.PILOT_LOGIN.name) {
+                                popUpTo(DriverScreen.PILOT_LOGIN.name) { inclusive = true }
+                                launchSingleTop = true
+                            }
+                            "duty_dashboard", "home" -> enterCockpit(DriverScreen.DUTY_DASHBOARD)
+                            else -> authNavController.popBackStack()
+                        }
+                    })
+                }
+            }
+            DriverGoDialogHost()
+        }
+        return
+    }
+
     val navController = rememberNavController()
     val router = remember(navController) { DriverWorkflowRouter(navController) }
     var showCatalogDialog by remember { mutableStateOf(false) }
 
     // Recover or calculate start destination
-    val startDestination = remember { resolveStartRoute().name }
+    val startDestination = remember { postAuthStartRoute }
 
     // Active screen route tracking
     val currentBackStackEntry by navController.currentBackStackEntryAsState()
@@ -349,20 +490,7 @@ fun DriverNavigation() {
     }
 
     // Screens whose former header action returned directly to the duty dashboard.
-    val dutyDashboardBackRoutes = setOf(
-        DriverScreen.PILOT_PROFILE.name,
-        DriverScreen.DOCUMENT_VAULT.name,
-        DriverScreen.VEHICLE_INSPECTION.name,
-        DriverScreen.VEHICLE_RC_STATUS.name,
-        DriverScreen.SHIFT_START.name,
-        DriverScreen.SHIFT_END.name,
-        DriverScreen.DRIVER_PREFERENCES.name,
-        DriverScreen.INCOMING_OFFER.name,
-        DriverScreen.TRIP_COMPLETED_FARE.name,
-        DriverScreen.SHIFT_SUMMARY.name,
-        DriverScreen.PILOT_EARNINGS.name
-    )
-    BackHandler(enabled = currentRoute in dutyDashboardBackRoutes) {
+    BackHandler(enabled = currentRoute in DUTY_DASHBOARD_BACK_ROUTES) {
         router.returnToDutyDashboard()
     }
 
@@ -379,14 +507,7 @@ fun DriverNavigation() {
         router.popBack()
     }
 
-    val activeTripBackRoutes = setOf(
-        DriverScreen.PICKUP_NAV.name,
-        DriverScreen.ARRIVED_PICKUP.name,
-        DriverScreen.WAITING_TIMER.name,
-        DriverScreen.BOARDING_OTP.name,
-        DriverScreen.IN_TRIP_NAV.name
-    )
-    BackHandler(enabled = currentRoute in activeTripBackRoutes) {
+    BackHandler(enabled = currentRoute in ACTIVE_TRIP_BACK_ROUTES) {
         router.returnToDutyDashboard()
     }
 
@@ -403,7 +524,6 @@ fun DriverNavigation() {
         }
     }
 
-    val scope = rememberCoroutineScope()
     val pendingNotificationRoute by com.vaisentra.mobility.driver.fcm.DriverFcmManager.pendingNotificationRoute.collectAsState()
 
     LaunchedEffect(pendingNotificationRoute) {
@@ -432,30 +552,11 @@ fun DriverNavigation() {
     LaunchedEffect(Unit) {
         DriverRepository.authExpiredEvents.collect {
             DriverDialogController.showToast("Session expired. Please sign in again.")
-            navController.navigate(DriverScreen.PILOT_LOGIN.name) {
-                popUpTo(0) { inclusive = true }
-                launchSingleTop = true
-            }
+            authenticatedSession = false
         }
     }
 
-    val hideBottomBarRoutes = setOf(
-        DriverScreen.PILOT_LOGIN.name,
-        DriverScreen.PILOT_SIGNUP.name,
-        DriverScreen.PILOT_OTP.name,
-        DriverScreen.PILOT_RECOVERY.name,
-        DriverScreen.DOC_EXPIRY_WATCHDOG.name,
-        DriverScreen.PICKUP_NAV.name,
-        DriverScreen.ARRIVED_PICKUP.name,
-        DriverScreen.WAITING_TIMER.name,
-        DriverScreen.BOARDING_OTP.name,
-        DriverScreen.IN_TRIP_NAV.name,
-        DriverScreen.TRIP_COMPLETED_FARE.name,
-        DriverScreen.CASH_COLLECTION.name,
-        DriverScreen.UPI_SETTLEMENT.name
-    )
-
-    val showBottomBar = currentRoute !in hideBottomBarRoutes
+    val showBottomBar = currentRoute !in HIDE_BOTTOM_BAR_ROUTES
     val unreadNotifications by DriverRepository.unreadNotificationCount.collectAsState()
 
     val tabIndex = when (currentRoute) {

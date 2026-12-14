@@ -1046,6 +1046,17 @@ data class NavigationGuidanceResponseDto(
     @SerializedName("steps") val steps: List<NavigationStepDto> = emptyList()
 )
 
+data class RidePersistedRouteDto(
+    @SerializedName("ride_id") val rideId: String = "",
+    @SerializedName("route_preference") val routePreference: String = "FASTEST",
+    @SerializedName("route_label") val routeLabel: String? = null,
+    @SerializedName("distance_km") val distanceKm: Double = 0.0,
+    @SerializedName("estimated_minutes") val estimatedMinutes: Double = 0.0,
+    @SerializedName("polyline") val polyline: String? = null,
+    @SerializedName("traffic_aware") val trafficAware: Boolean = false,
+    @SerializedName("points") val points: List<RoutePointDto> = emptyList()
+)
+
 data class CreateDriverServiceAreaRequest(
     @SerializedName("state_name") val stateName: String,
     @SerializedName("district_name") val districtName: String,

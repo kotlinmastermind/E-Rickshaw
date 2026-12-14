@@ -111,7 +111,8 @@ data class FareCompareRequest(
     @SerializedName("pickup_latitude") val pickupLatitude: Double,
     @SerializedName("pickup_longitude") val pickupLongitude: Double,
     @SerializedName("destination_latitude") val destinationLatitude: Double,
-    @SerializedName("destination_longitude") val destinationLongitude: Double
+    @SerializedName("destination_longitude") val destinationLongitude: Double,
+    @SerializedName("route_index") val routeIndex: Int = 0
 )
 
 data class FareEstimateDetailDto(
@@ -166,7 +167,19 @@ data class RideBookingRequest(
     @SerializedName("booking_for_self") val bookingForSelf: Boolean = true,
     @SerializedName("passenger_name") val passengerName: String? = null,
     @SerializedName("passenger_phone") val passengerPhone: String? = null,
-    @SerializedName("stops") val stops: List<IntermediateStopInput>? = null
+    @SerializedName("stops") val stops: List<IntermediateStopInput>? = null,
+    @SerializedName("selected_route_index") val selectedRouteIndex: Int = 0
+)
+
+data class RidePersistedRouteResponse(
+    @SerializedName("ride_id") val rideId: String = "",
+    @SerializedName("route_preference") val routePreference: String = "FASTEST",
+    @SerializedName("route_label") val routeLabel: String? = null,
+    @SerializedName("distance_km") val distanceKm: Double = 0.0,
+    @SerializedName("estimated_minutes") val estimatedMinutes: Double = 0.0,
+    @SerializedName("polyline") val polyline: String? = null,
+    @SerializedName("traffic_aware") val trafficAware: Boolean = false,
+    @SerializedName("points") val points: List<RoutePointDto> = emptyList()
 )
 
 data class ActiveRideDto(
@@ -581,7 +594,12 @@ data class BookingDraftState(
     val stops: List<IntermediateStopInput> = emptyList(),
     val promoCode: String? = null,
     val promoDiscountRupees: Double? = null,
-    val quotedFareRupees: Double? = null
+    val quotedFareRupees: Double? = null,
+    val selectedRouteIndex: Int = 0,
+    val selectedRouteLabel: String? = null,
+    val selectedRouteDistanceKm: Double? = null,
+    val selectedRouteDurationMinutes: Double? = null,
+    val selectedRoutePoints: List<RoutePointDto> = emptyList()
 ) {
     val hasValidPickup: Boolean
         get() = NativeLocationEvaluator.isValidCoordinate(pickupLat, pickupLng) &&

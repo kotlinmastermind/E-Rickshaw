@@ -149,14 +149,117 @@ internal fun resolveCustomerStartDestination(): String = when {
     else -> "splash"
 }
 
+private val RIDER_AUTH_GRAPH_DESTINATIONS = setOf(
+    "auth_phone",
+    "auth_otp",
+    "auth_reset",
+    "auth_kyc",
+    "customer_kyc_documents",
+    "auth_biometric"
+)
+
 @Composable
 fun RiderAppNavigation() {
     val context = LocalContext.current
-    val navController = rememberNavController()
-    val startDestination = remember { "splash" }
+    val appContext = context.applicationContext
+    var localSessionReady by remember { mutableStateOf(NetworkClient.isInitialized()) }
+    if (!localSessionReady) {
+        LaunchedEffect(Unit) {
+            withContext(Dispatchers.IO) {
+                NetworkClient.init(appContext)
+                RiderRepository.restoreCheckoutStates()
+            }
+            localSessionReady = true
+        }
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(CanvasBlack)
+        )
+        return
+    }
+
+    var mainGraphUnlocked by rememberSaveable { mutableStateOf(NetworkClient.isAuthenticated()) }
     var authPhone by rememberSaveable {
         mutableStateOf(RiderRepository.pendingOtpPhone)
     }
+
+    if (!mainGraphUnlocked) {
+        val authNavController = rememberNavController()
+        val authStart = remember {
+            if (RiderRepository.pendingOtpPhone.isNotBlank()) "auth_otp" else "auth_phone"
+        }
+        val authBackStack by authNavController.currentBackStackEntryAsState()
+        val currentAuthRoute = authBackStack?.destination?.route ?: authStart
+
+        fun navigateAuth(target: String) {
+            if (target == "map_home") {
+                mainGraphUnlocked = true
+                return
+            }
+            if (target == currentAuthRoute || target !in RIDER_AUTH_GRAPH_DESTINATIONS) return
+            authNavController.navigate(target) {
+                launchSingleTop = true
+            }
+        }
+
+        BackHandler(enabled = currentAuthRoute in VERIFICATION_LOCKED_ROUTES) {
+            // Intentionally consumed until verification completes.
+        }
+
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(CanvasBlack)
+        ) {
+            NavHost(
+                navController = authNavController,
+                startDestination = authStart,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .windowInsetsPadding(WindowInsets.safeDrawing)
+            ) {
+                composable("auth_phone") {
+                    PhoneAuthScreen(
+                        onNavigate = { navigateAuth(it) },
+                        onOtpSent = { enteredPhone ->
+                            authPhone = enteredPhone
+                            navigateAuth("auth_otp")
+                        }
+                    )
+                }
+                composable("auth_otp") {
+                    OtpVerifyScreen(
+                        phone = authPhone,
+                        onNavigate = { navigateAuth(it) }
+                    )
+                }
+                composable("auth_reset") {
+                    PasswordResetScreen { navigateAuth(it) }
+                }
+                composable("auth_kyc") {
+                    CustomerKycScreen { navigateAuth(it) }
+                }
+                composable("customer_kyc_documents") {
+                    CustomerKycDocumentsScreen { target ->
+                        if (target == "map_home") {
+                            mainGraphUnlocked = true
+                        } else {
+                            navigateAuth(target)
+                        }
+                    }
+                }
+                composable("auth_biometric") {
+                    BiometricEnrolScreen { navigateAuth(it) }
+                }
+            }
+            RiderGoDialogHost()
+        }
+        return
+    }
+
+    val navController = rememberNavController()
+    val startDestination = remember { "splash" }
     var startupAttempt by rememberSaveable { mutableIntStateOf(0) }
     var startupHandledAttempt by rememberSaveable { mutableIntStateOf(-1) }
     var sessionChecked by rememberSaveable { mutableStateOf(false) }
@@ -308,7 +411,11 @@ fun RiderAppNavigation() {
             startupHandledAttempt = startupAttempt
             sessionChecked = true
             if (currentRoute == "splash" && targetRoute != "splash") {
-                navigateTo(targetRoute)
+                if (targetRoute in setOf("auth_phone", "auth_otp")) {
+                    mainGraphUnlocked = false
+                } else {
+                    navigateTo(targetRoute)
+                }
             }
         }
     }
@@ -336,7 +443,7 @@ fun RiderAppNavigation() {
 
     DisposableEffect(Unit) {
         NetworkClient.onAuthExpired = {
-            navigateTo("auth_phone")
+            mainGraphUnlocked = false
         }
         onDispose {
             NetworkClient.onAuthExpired = null

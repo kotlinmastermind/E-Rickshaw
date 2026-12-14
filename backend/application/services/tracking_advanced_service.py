@@ -12,7 +12,7 @@ from fastapi import HTTPException, status
 
 from backend.domain.models import (
     Ride, DriverProfile, DriverLocation, Vehicle, CustomerProfile,
-    RideChat, RideChatMessage, User, TripShareLink, LostItemReport
+    RideChat, RideChatMessage, RideRoute, RideStop, User, TripShareLink, LostItemReport
 )
 from backend.application.services.settlement_advanced_service import _assert_ride_participant
 
@@ -471,23 +471,115 @@ class TrackingAdvancedService:
         if current_user is not None:
             await self._ensure_ride_participant(ride, current_user)
 
-        # Generate smooth polyline coordinates linking pickup, stops and drop
-        points = [
-            {"lat": ride.pickup_latitude, "lng": ride.pickup_longitude, "label": "Pickup Point"},
-            {"lat": (ride.pickup_latitude * 0.7 + ride.destination_latitude * 0.3), "lng": (ride.pickup_longitude * 0.7 + ride.destination_longitude * 0.3), "label": "Via Coastal Arterial"},
-            {"lat": (ride.pickup_latitude * 0.3 + ride.destination_latitude * 0.7), "lng": (ride.pickup_longitude * 0.3 + ride.destination_longitude * 0.7), "label": "Via Sea Link Corridor"},
-            {"lat": ride.destination_latitude, "lng": ride.destination_longitude, "label": "Drop Destination"}
-        ]
+        import json
+        saved_route = (
+            await self.db.execute(
+                select(RideRoute)
+                .where(RideRoute.ride_id == ride.id)
+                .order_by(desc(RideRoute.created_at))
+                .limit(1)
+            )
+        ).scalars().first()
+
+        normalized_points: List[Dict[str, Any]] = []
+        polyline = ""
+        distance_km = round(float(ride.estimated_distance_km or 0.0), 2)
+        estimated_minutes = round(float(ride.estimated_duration_minutes or 0.0), 1)
+        route_label = ride.route_preference or "Selected Road Route"
+        traffic_aware = False
+
+        if saved_route is not None:
+            polyline = saved_route.polyline or ""
+            if saved_route.distance_km and float(saved_route.distance_km) > 0:
+                distance_km = round(float(saved_route.distance_km), 2)
+            if saved_route.duration_minutes and float(saved_route.duration_minutes) > 0:
+                estimated_minutes = round(float(saved_route.duration_minutes), 1)
+            if saved_route.route_label:
+                route_label = saved_route.route_label
+            traffic_aware = bool(saved_route.traffic_aware)
+            try:
+                raw_waypoints = json.loads(saved_route.waypoints_json or "[]")
+            except (TypeError, ValueError):
+                raw_waypoints = []
+            for idx, pt in enumerate(raw_waypoints if isinstance(raw_waypoints, list) else []):
+                if not isinstance(pt, dict):
+                    continue
+                lat_val = pt.get("latitude", pt.get("lat"))
+                lng_val = pt.get("longitude", pt.get("lng"))
+                if lat_val is None or lng_val is None:
+                    continue
+                lat_f = float(lat_val)
+                lng_f = float(lng_val)
+                normalized_points.append({
+                    "latitude": lat_f,
+                    "longitude": lng_f,
+                    "lat": lat_f,
+                    "lng": lng_f,
+                    "label": pt.get("label") or ("Pickup Point" if idx == 0 else "Road Waypoint"),
+                })
+
+        if len(normalized_points) < 2:
+            stop_rows = (
+                await self.db.execute(
+                    select(RideStop)
+                    .where(RideStop.ride_id == ride.id)
+                    .order_by(RideStop.sequence_order.asc())
+                )
+            ).scalars().all()
+            stops = [(float(s.latitude), float(s.longitude)) for s in stop_rows] or None
+            from backend.application.services.mapbox_modular_services import MapRoutingService
+            routing = MapRoutingService()
+            route_data = await routing.calculate_route(
+                origin=(ride.pickup_latitude, ride.pickup_longitude),
+                destination=(ride.destination_latitude, ride.destination_longitude),
+                intermediate_stops=stops,
+                allow_estimated_fallback=False,
+            )
+            valid_providers = {"MAPBOX_DIRECTIONS_API", "OSRM_ROAD_FALLBACK"}
+            pts = route_data.get("points", []) if isinstance(route_data, dict) else []
+            if (
+                not isinstance(route_data, dict)
+                or not route_data.get("success")
+                or route_data.get("provider") not in valid_providers
+                or not isinstance(pts, list)
+                or len(pts) < 2
+            ):
+                raise HTTPException(
+                    status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                    detail="Verified road route is temporarily unavailable for this ride.",
+                )
+            polyline = route_data.get("polyline", "")
+            distance_km = round(float(route_data.get("distance_km") or distance_km), 2)
+            estimated_minutes = round(float(route_data.get("duration_minutes") or estimated_minutes), 1)
+            route_label = route_data.get("route_label") or route_label
+            traffic_aware = route_data.get("provider") == "MAPBOX_DIRECTIONS_API"
+            normalized_points = [
+                {
+                    "latitude": float(pt["latitude"]),
+                    "longitude": float(pt["longitude"]),
+                    "lat": float(pt["latitude"]),
+                    "lng": float(pt["longitude"]),
+                }
+                for pt in pts
+                if isinstance(pt, dict) and pt.get("latitude") is not None and pt.get("longitude") is not None
+            ]
+            if saved_route is None:
+                await routing.save_ride_route(self.db, ride.id, route_data)
+
+        if normalized_points:
+            normalized_points[-1]["label"] = "Drop Destination"
 
         return {
             "ride_id": ride.id,
             "route_preference": ride.route_preference or "FASTEST",
-            "primary_corridor": "Mumbai Coastal Highway & Bandra-Worli Sea Link",
-            "distance_km": round(ride.estimated_distance_km, 2),
-            "estimated_minutes": round(ride.estimated_duration_minutes, 1),
-            "has_tolls": True,
-            "pothole_index": "MINIMAL (Pave-Shield Certified)",
-            "waypoints": points
+            "route_label": route_label,
+            "primary_corridor": route_label,
+            "distance_km": distance_km,
+            "estimated_minutes": estimated_minutes,
+            "polyline": polyline,
+            "traffic_aware": traffic_aware,
+            "points": normalized_points,
+            "waypoints": normalized_points,
         }
 
     async def update_route_preference(self, ride_id: str, preference: str, current_user: Optional[User] = None) -> Dict[str, Any]:

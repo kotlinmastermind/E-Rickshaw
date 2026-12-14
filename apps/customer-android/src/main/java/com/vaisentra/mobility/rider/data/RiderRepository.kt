@@ -64,7 +64,7 @@ object RiderRepository {
     @Volatile
     private var lastGeocodedLng: Double = Double.NaN
 
-    private val _mapboxPublicToken = MutableStateFlow(NetworkClient.mapboxPublicToken.trim())
+    private val _mapboxPublicToken = MutableStateFlow("")
     val mapboxPublicToken: StateFlow<String> = _mapboxPublicToken.asStateFlow()
 
     private val _mapboxAccessState = MutableStateFlow<MapboxAccessCheckResult?>(null)
@@ -473,7 +473,13 @@ object RiderRepository {
             pickupLat = lat,
             pickupLng = lng,
             pickupAddress = resolvedAddress,
-            pickupSource = source
+            pickupSource = source,
+            quotedFareRupees = null,
+            selectedRouteIndex = 0,
+            selectedRouteLabel = null,
+            selectedRouteDistanceKm = null,
+            selectedRouteDurationMinutes = null,
+            selectedRoutePoints = emptyList()
         )
         _pickupStatusMessage.value = null
         refreshPickupAvailabilityInternal(lat, lng, nearbyFetcher)
@@ -484,12 +490,42 @@ object RiderRepository {
         _bookingDraft.value = _bookingDraft.value.copy(
             destinationAddress = address,
             destinationLat = lat,
-            destinationLng = lng
+            destinationLng = lng,
+            quotedFareRupees = null,
+            selectedRouteIndex = 0,
+            selectedRouteLabel = null,
+            selectedRouteDistanceKm = null,
+            selectedRouteDurationMinutes = null,
+            selectedRoutePoints = emptyList()
         )
     }
 
     fun updateStops(stops: List<IntermediateStopInput>) {
-        _bookingDraft.value = _bookingDraft.value.copy(stops = stops)
+        _bookingDraft.value = _bookingDraft.value.copy(
+            stops = stops,
+            quotedFareRupees = null,
+            selectedRouteIndex = 0,
+            selectedRouteLabel = null,
+            selectedRouteDistanceKm = null,
+            selectedRouteDurationMinutes = null,
+            selectedRoutePoints = emptyList()
+        )
+    }
+
+    fun selectRouteOption(
+        routeIndex: Int,
+        label: String? = null,
+        distanceKm: Double? = null,
+        durationMinutes: Double? = null,
+        points: List<RoutePointDto> = emptyList()
+    ) {
+        _bookingDraft.value = _bookingDraft.value.copy(
+            selectedRouteIndex = routeIndex.coerceIn(0, 2),
+            selectedRouteLabel = label,
+            selectedRouteDistanceKm = distanceKm?.takeIf { it > 0.0 },
+            selectedRouteDurationMinutes = durationMinutes?.takeIf { it > 0.0 },
+            selectedRoutePoints = points
+        )
     }
 
     fun selectVehicleCategory(code: String, quotedFareRupees: Double? = null) {
@@ -599,7 +635,13 @@ object RiderRepository {
             pickupLat = lat,
             pickupLng = lng,
             pickupAddress = initialAddr,
-            pickupSource = PickupSource.CURRENT_LOCATION
+            pickupSource = PickupSource.CURRENT_LOCATION,
+            quotedFareRupees = if (movedFarEnough || forceUseAsPickup) null else currentDraft.quotedFareRupees,
+            selectedRouteIndex = if (movedFarEnough || forceUseAsPickup) 0 else currentDraft.selectedRouteIndex,
+            selectedRouteLabel = if (movedFarEnough || forceUseAsPickup) null else currentDraft.selectedRouteLabel,
+            selectedRouteDistanceKm = if (movedFarEnough || forceUseAsPickup) null else currentDraft.selectedRouteDistanceKm,
+            selectedRouteDurationMinutes = if (movedFarEnough || forceUseAsPickup) null else currentDraft.selectedRouteDurationMinutes,
+            selectedRoutePoints = if (movedFarEnough || forceUseAsPickup) emptyList() else currentDraft.selectedRoutePoints
         )
         _pickupStatusMessage.value = null
 
@@ -1163,13 +1205,20 @@ object RiderRepository {
         pickupLng: Double,
         destLat: Double,
         destLng: Double,
+        routeIndex: Int = _bookingDraft.value.selectedRouteIndex,
         maxRateLimitRetries: Int = 2,
         waitFn: suspend (Long) -> Unit = { kotlinx.coroutines.delay(it) },
         executor: suspend (FareCompareRequest) -> Response<List<VehicleFareComparisonDto>> = {
             NetworkClient.apiService.compareVehicleFares(it)
         }
     ): Result<List<VehicleFareComparisonDto>> {
-        val request = FareCompareRequest(pickupLat, pickupLng, destLat, destLng)
+        val request = FareCompareRequest(
+            pickupLatitude = pickupLat,
+            pickupLongitude = pickupLng,
+            destinationLatitude = destLat,
+            destinationLongitude = destLng,
+            routeIndex = routeIndex.coerceIn(0, 2)
+        )
         var attempt = 0
         while (true) {
             try {
@@ -1221,13 +1270,27 @@ object RiderRepository {
 
     suspend fun compareFares(
         pickupLat: Double, pickupLng: Double,
-        destLat: Double, destLng: Double
+        destLat: Double, destLng: Double,
+        routeIndex: Int = _bookingDraft.value.selectedRouteIndex
     ): Result<List<VehicleFareComparisonDto>> = compareFaresWithExecutor(
         pickupLat = pickupLat,
         pickupLng = pickupLng,
         destLat = destLat,
-        destLng = destLng
+        destLng = destLng,
+        routeIndex = routeIndex
     )
+
+    suspend fun fetchRidePersistedRoute(rideId: String): RidePersistedRouteResponse? {
+        if (rideId.isBlank()) return null
+        return try {
+            val response = NetworkClient.apiService.getRidePersistedRoute(rideId)
+            if (response.isSuccessful) response.body() else null
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            null
+        }
+    }
 
     suspend fun createRideBooking(
         pickupAddress: String,
@@ -1244,7 +1307,8 @@ object RiderRepository {
         bookingForSelf: Boolean = true,
         passengerName: String? = null,
         passengerPhone: String? = null,
-        stops: List<IntermediateStopInput>? = _bookingDraft.value.stops.takeIf { it.isNotEmpty() }
+        stops: List<IntermediateStopInput>? = _bookingDraft.value.stops.takeIf { it.isNotEmpty() },
+        selectedRouteIndex: Int = _bookingDraft.value.selectedRouteIndex
     ): Result<ActiveRideDto> {
         return createRideBookingInternal(
             pickupAddress = pickupAddress,
@@ -1261,7 +1325,8 @@ object RiderRepository {
             bookingForSelf = bookingForSelf,
             passengerName = passengerName,
             passengerPhone = passengerPhone,
-            stops = stops
+            stops = stops,
+            selectedRouteIndex = selectedRouteIndex
         ) { req, idemKey ->
             NetworkClient.apiService.requestRide(req, idemKey)
         }
@@ -1283,6 +1348,7 @@ object RiderRepository {
         passengerName: String? = null,
         passengerPhone: String? = null,
         stops: List<IntermediateStopInput>? = _bookingDraft.value.stops.takeIf { it.isNotEmpty() },
+        selectedRouteIndex: Int = _bookingDraft.value.selectedRouteIndex,
         userIdProvider: () -> String? = { NetworkClient.currentUserId() },
         sessionStore: CheckoutSessionStore = NetworkClient.checkoutSessionStore,
         onRideCreated: ((ActiveRideDto) -> Unit)? = { ride ->
@@ -1318,7 +1384,8 @@ object RiderRepository {
                 bookingForSelf = bookingForSelf,
                 passengerName = passengerName,
                 passengerPhone = passengerPhone,
-                stops = stops
+                stops = stops,
+                selectedRouteIndex = selectedRouteIndex.coerceIn(0, 2)
             )
             val bookingFingerprint = MessageDigest.getInstance("SHA-256")
                 .digest(request.copy(estimateId = null).toString().toByteArray(Charsets.UTF_8))
@@ -1832,12 +1899,30 @@ object RiderRepository {
         )
     )
 
-    suspend fun ensureMapboxTokenReady(forceRefresh: Boolean = false): String {
+    private val mapboxSdkInitialized = java.util.concurrent.atomic.AtomicBoolean(false)
+
+    internal fun ensureMapboxSdkInitialized(context: Context?) {
+        if (context == null || !mapboxSdkInitialized.compareAndSet(false, true)) return
+        try {
+            val appCtx = context.applicationContext
+            val initializer = androidx.startup.AppInitializer.getInstance(appCtx)
+            initializer.initializeComponent(com.mapbox.common.MapboxSDKCommonInitializer::class.java)
+            initializer.initializeComponent(com.mapbox.maps.loader.MapboxMapsInitializer::class.java)
+        } catch (_: Throwable) {
+            mapboxSdkInitialized.set(false)
+        }
+    }
+
+    suspend fun ensureMapboxTokenReady(
+        forceRefresh: Boolean = false,
+        context: Context? = null
+    ): String {
         val localToken = MapboxTokenAndErrorEvaluator.sanitizePublicToken(NetworkClient.mapboxPublicToken)
         if (!forceRefresh && localToken.isNotBlank()) {
             _mapboxPublicToken.value = localToken
             try {
                 withContext(Dispatchers.Main) {
+                    ensureMapboxSdkInitialized(context)
                     com.mapbox.common.MapboxOptions.accessToken = localToken
                 }
             } catch (_: Throwable) {
@@ -1859,6 +1944,7 @@ object RiderRepository {
         if (resolved.isNotBlank()) {
             try {
                 withContext(Dispatchers.Main) {
+                    ensureMapboxSdkInitialized(context)
                     com.mapbox.common.MapboxOptions.accessToken = resolved
                 }
             } catch (_: Throwable) {

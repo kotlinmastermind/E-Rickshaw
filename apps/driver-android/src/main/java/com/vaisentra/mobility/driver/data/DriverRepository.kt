@@ -180,7 +180,24 @@ object DriverRepository {
         }
     }
 
-    suspend fun ensureMapboxTokenReady(forceRefresh: Boolean = false): String {
+    private val mapboxSdkInitialized = java.util.concurrent.atomic.AtomicBoolean(false)
+
+    internal fun ensureMapboxSdkInitialized(context: Context?) {
+        if (context == null || !mapboxSdkInitialized.compareAndSet(false, true)) return
+        try {
+            val appCtx = context.applicationContext
+            val initializer = androidx.startup.AppInitializer.getInstance(appCtx)
+            initializer.initializeComponent(com.mapbox.common.MapboxSDKCommonInitializer::class.java)
+            initializer.initializeComponent(com.mapbox.maps.loader.MapboxMapsInitializer::class.java)
+        } catch (_: Throwable) {
+            mapboxSdkInitialized.set(false)
+        }
+    }
+
+    suspend fun ensureMapboxTokenReady(
+        forceRefresh: Boolean = false,
+        context: Context? = null
+    ): String {
         val localToken = DriverMapboxTokenAndErrorEvaluator.sanitizePublicToken(
             _mapboxAccessToken.value.ifBlank { DriverNetworkClient.mapboxPublicToken }
         )
@@ -189,6 +206,7 @@ object DriverRepository {
             _mapboxAccessToken.value = localToken
             try {
                 withContext(Dispatchers.Main) {
+                    ensureMapboxSdkInitialized(context)
                     MapboxOptions.accessToken = localToken
                 }
             } catch (_: Throwable) {
@@ -211,6 +229,7 @@ object DriverRepository {
         if (resolved.isNotBlank()) {
             try {
                 withContext(Dispatchers.Main) {
+                    ensureMapboxSdkInitialized(context)
                     MapboxOptions.accessToken = resolved
                 }
             } catch (_: Throwable) {

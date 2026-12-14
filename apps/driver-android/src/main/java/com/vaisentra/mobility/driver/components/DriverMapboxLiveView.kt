@@ -190,6 +190,7 @@ fun DriverMapboxLiveView(
         return
     }
 
+    val appContext = androidx.compose.ui.platform.LocalContext.current.applicationContext
     var selectedStyleUri by remember { mutableStateOf(Style.DARK) }
     val repoMapToken by DriverRepository.mapboxAccessToken.collectAsState()
     var resolvedToken by remember {
@@ -216,6 +217,7 @@ fun DriverMapboxLiveView(
             )
         }
         val clean = DriverMapboxTokenAndErrorEvaluator.sanitizePublicToken(DriverRepository.mapboxAccessToken.value)
+        DriverRepository.ensureMapboxSdkInitialized(appContext)
         if (clean.isNotBlank()) {
             try {
                 MapboxOptions.accessToken = clean

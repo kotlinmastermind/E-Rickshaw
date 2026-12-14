@@ -8,7 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, or_
 from fastapi import HTTPException, status
 from backend.domain.models import FareRule, FareEstimate, VehicleCategory, SurgeRule, GeofenceZone, MultiCityOperatingConfig
-from backend.integrations.maps.provider import get_maps_provider
+from backend.integrations.maps.provider import RouteDetails, get_maps_provider
 
 from backend.application.services.geofence_geometry import parse_stored_geometry
 
@@ -220,7 +220,13 @@ class FareService:
         dest_lat: float,
         dest_lng: float,
         city_code: Optional[str] = None,
+        route_index: int = 0,
     ) -> _RoutePricingContext:
+        if route_index < 0 or route_index > 2:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail="route_index must be between 0 and 2.",
+            )
         from backend.application.services.route_area_index import get_route_area_index_for_bbox
         from backend.application.services.service_area_service import ServiceAreaService
 
@@ -264,7 +270,55 @@ class FareService:
             restricted_polygons=restricted_polygons,
         )
         resolved_city = preliminary.origin_city_code
-        route = await self.maps_provider.get_route(pickup_lat, pickup_lng, dest_lat, dest_lng)
+        # Fare and booking persistence must use the same Directions implementation and
+        # route ordering. A missing requested alternative is an error, never a silent
+        # downgrade to the primary route.
+        from backend.application.services.mapbox_modular_services import MapRoutingService
+
+        route_data = await MapRoutingService().calculate_route(
+            origin=(pickup_lat, pickup_lng),
+            destination=(dest_lat, dest_lng),
+            alternatives=(route_index > 0),
+            allow_estimated_fallback=False,
+        )
+        if not isinstance(route_data, dict) or not route_data.get("success"):
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="A verified road route is temporarily unavailable for fare calculation.",
+            )
+        available_routes = route_data.get("routes")
+        if isinstance(available_routes, list) and available_routes:
+            if route_index >= len(available_routes):
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail="The selected route alternative is no longer available. Refresh route options before booking.",
+                )
+            chosen_route = available_routes[route_index]
+        elif route_index == 0:
+            chosen_route = route_data
+        else:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="The selected route alternative is no longer available. Refresh route options before booking.",
+            )
+        route_points = chosen_route.get("points") if isinstance(chosen_route, dict) else None
+        if not isinstance(route_points, list) or len(route_points) < 2:
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="The selected road route has no verified geometry; fare calculation is blocked.",
+            )
+        route = RouteDetails(
+            distance_km=float(chosen_route.get("distance_km") or 0.0),
+            duration_minutes=float(chosen_route.get("duration_minutes") or 0.0),
+            polyline=str(chosen_route.get("polyline") or ""),
+            provider=str(chosen_route.get("provider") or route_data.get("provider") or "NO_ROAD_ROUTE"),
+            traffic_aware=str(chosen_route.get("provider") or route_data.get("provider")) in {
+                "MAPBOX_DIRECTIONS_API", "MAPBOX_DIRECTIONS_V5"
+            },
+            route_label=str(chosen_route.get("route_label") or f"Route {route_index + 1}"),
+            points=route_points,
+            steps=list(chosen_route.get("steps") or []),
+        )
 
         # Expand the spatial bbox if the road route detours outside the pickup-to-destination box.
         route_points_raw = getattr(route, "points", None)
@@ -320,7 +374,8 @@ class FareService:
                     detail="The maps provider did not return road-route geometry. Accurate district-wise fare calculation is unavailable.",
                 )
         if serviceability.trip_scope in {"CROSS_AREA", "INTER_CITY", "INTER_STATE"} and route_provider not in {
-            "OSRM_WORLDWIDE_DRIVING", "MAPBOX_DIRECTIONS_V5"
+            "OSRM_WORLDWIDE_DRIVING", "MAPBOX_DIRECTIONS_V5",
+            "OSRM_ROAD_FALLBACK", "MAPBOX_DIRECTIONS_API"
         }:
             raise HTTPException(
                 status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
@@ -352,6 +407,7 @@ class FareService:
         dest_lat: float, dest_lng: float,
         city_code: Optional[str] = None,
         *,
+        route_index: int = 0,
         _pricing_context: Optional[_RoutePricingContext] = None,
         _category: Optional[VehicleCategory] = None,
     ) -> Dict[str, Any]:
@@ -362,6 +418,7 @@ class FareService:
             dest_lat=dest_lat,
             dest_lng=dest_lng,
             city_code=city_code,
+            route_index=route_index,
         )
         preliminary = pricing.preliminary
         serviceability = pricing.serviceability
@@ -612,7 +669,8 @@ class FareService:
         self,
         pickup_lat: float, pickup_lng: float,
         dest_lat: float, dest_lng: float,
-        city_code: Optional[str] = None
+        city_code: Optional[str] = None,
+        route_index: int = 0,
     ) -> List[Dict[str, Any]]:
         """Feature 78: Compare fare estimates across all active vehicle classes with a single route fetch."""
         is_unpatched = (
@@ -627,6 +685,7 @@ class FareService:
                 dest_lat=dest_lat,
                 dest_lng=dest_lng,
                 city_code=city_code,
+                route_index=route_index,
             )
             resolved_city = pricing_context.resolved_city
         else:
@@ -646,6 +705,7 @@ class FareService:
                     dest_lat=dest_lat,
                     dest_lng=dest_lng,
                     city_code=resolved_city,
+                    route_index=route_index,
                     _pricing_context=pricing_context,
                     _category=cat,
                 )

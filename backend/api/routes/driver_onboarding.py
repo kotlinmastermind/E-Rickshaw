@@ -568,6 +568,36 @@ async def submit_driver_service_area_request(
         except HTTPException as area_error:
             request.admin_response = f"Pending review: {area_error.detail}"
 
+    from backend.application.services.notification_service import NotificationService
+    await NotificationService(db).notify_admins_of_driver_location_event(
+        event_type="DRIVER_AREA_REQUEST_SUBMITTED",
+        title=(
+            f"Driver auto-assigned to {request.locality_name or request.district_name}"
+            if request.status == "APPROVED"
+            else f"Driver service-area request: {request.locality_name}, {request.district_name}"
+        ),
+        body=(
+            f"{user.full_name or 'Driver'} requested service access for "
+            f"{request.locality_name}, {request.district_name}, {request.state_name} "
+            f"(status: {request.status})."
+        ),
+        data={
+            "admin_tab": "areas",
+            "request_id": request.id,
+            "driver_id": driver.id,
+            "user_id": user.id,
+            "status": request.status,
+            "service_area_id": request.service_area_id,
+            "state_name": request.state_name,
+            "district_name": request.district_name,
+            "locality_name": request.locality_name,
+            "postal_code": request.postal_code,
+            "latitude": request.latitude,
+            "longitude": request.longitude,
+        },
+        dedupe_key=f"driver-area-req:{request.id}",
+    )
+
     try:
         await db.commit()
     except IntegrityError:

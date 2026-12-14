@@ -41,6 +41,19 @@
             android:value="ride_notifications" />
 
         <provider
+            android:name="androidx.startup.InitializationProvider"
+            android:authorities="${applicationId}.androidx-startup"
+            android:exported="false"
+            tools:node="merge">
+            <meta-data
+                android:name="com.mapbox.maps.loader.MapboxMapsInitializer"
+                tools:node="remove" />
+            <meta-data
+                android:name="com.mapbox.common.MapboxSDKCommonInitializer"
+                tools:node="remove" />
+        </provider>
+
+        <provider
             android:name="androidx.core.content.FileProvider"
             android:authorities="${applicationId}.fileprovider"
             android:exported="false"

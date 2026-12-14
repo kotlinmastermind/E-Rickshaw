@@ -23,12 +23,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.application.services.road_eta_service import road_eta_service
 from backend.application.services.geofence_geometry import parse_stored_geometry, point_is_inside
-from backend.application.services.verified_places_service import (
-    VERIFIED_PLACES_CACHE_VERSION_KEY,
-    normalize_place_text,
-    search_verified_places,
-    serialize_verified_place,
-)
 from backend.domain.models import (
     DriverAvailability, DriverLocation, DriverProfile, EmergencyLocationEvent,
     GeofenceEvent, GeofenceZone, LocationSharingSession, MapApiUsageLog,
@@ -127,6 +121,8 @@ def _normalize_place_item(
 
 
 def _deduplicate_places(items: List[Dict[str, Any]], limit: int) -> List[Dict[str, Any]]:
+    from backend.application.services.verified_places_service import normalize_place_text
+
     seen_ids: set[str] = set()
     seen_spatial: set[Tuple[str, Any, Any]] = set()
     seen_name_area: set[Tuple[str, str]] = set()
@@ -177,6 +173,8 @@ class MapSearchService:
         self.mapbox = mapbox or MapboxService()
 
     async def _get_cache_version(self) -> str:
+        from backend.application.services.verified_places_service import VERIFIED_PLACES_CACHE_VERSION_KEY
+
         try:
             ver = await redis_client.get(VERIFIED_PLACES_CACHE_VERSION_KEY)
             return ver or "0"
@@ -223,6 +221,8 @@ class MapSearchService:
         # (a) Verified Places DB (highest priority)
         if db is not None:
             try:
+                from backend.application.services.verified_places_service import search_verified_places
+
                 verified_rows = await search_verified_places(
                     db,
                     q,
@@ -327,6 +327,8 @@ class MapSearchService:
                     )
                 ).scalar_one_or_none()
                 if row:
+                    from backend.application.services.verified_places_service import serialize_verified_place
+
                     return _normalize_place_item(serialize_verified_place(row))
             except Exception as exc:
                 logger.warning(f"VerifiedPlace lookup error during retrieve: {exc}")
@@ -403,7 +405,11 @@ class MapRoutingService:
             distance_km=float(route_data.get("distance_km", 0.0)),
             duration_minutes=float(route_data.get("duration_minutes", 0.0)),
             traffic_aware=route_data.get("provider") == "MAPBOX_DIRECTIONS_API",
-            route_label=route_data.get("provider", "Mapbox Road Route")
+            route_label=(
+                str(route_data.get("route_label") or "").strip()
+                or str(route_data.get("provider") or "").strip()
+                or "Mapbox Road Route"
+            )[:64],
         )
         db.add(ride_route)
         await db.commit()

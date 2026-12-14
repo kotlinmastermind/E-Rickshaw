@@ -19,6 +19,7 @@ class FareEstimateRequest(BaseModel):
     destination_latitude: float = Field(..., ge=-90.0, le=90.0)
     destination_longitude: float = Field(..., ge=-180.0, le=180.0)
     city_code: Optional[str] = None
+    route_index: int = Field(0, ge=0, le=2)
 
 class FareCompareRequest(BaseModel):
     pickup_latitude: float = Field(..., ge=-90.0, le=90.0)
@@ -26,6 +27,7 @@ class FareCompareRequest(BaseModel):
     destination_latitude: float = Field(..., ge=-90.0, le=90.0)
     destination_longitude: float = Field(..., ge=-180.0, le=180.0)
     city_code: Optional[str] = None
+    route_index: int = Field(0, ge=0, le=2)
 
 class PriceLockRequest(BaseModel):
     ride_id: Optional[str] = None
@@ -52,7 +54,8 @@ async def calculate_fare_estimate(payload: FareEstimateRequest, db: AsyncSession
         pickup_lng=payload.pickup_longitude,
         dest_lat=payload.destination_latitude,
         dest_lng=payload.destination_longitude,
-        city_code=payload.city_code
+        city_code=payload.city_code,
+        route_index=payload.route_index,
     )
 
 @router.post("/compare")
@@ -63,7 +66,8 @@ async def compare_vehicle_fares(payload: FareCompareRequest, db: AsyncSession = 
         pickup_lng=payload.pickup_longitude,
         dest_lat=payload.destination_latitude,
         dest_lng=payload.destination_longitude,
-        city_code=payload.city_code
+        city_code=payload.city_code,
+        route_index=payload.route_index,
     )
 
 @router.post("/price-lock")

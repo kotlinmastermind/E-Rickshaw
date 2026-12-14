@@ -67,6 +67,7 @@ data class MapRouteStop(
  */
 @Composable
 private fun rememberMapboxSessionState(selectedStyleUri: String): MapboxSessionController {
+    val appContext = androidx.compose.ui.platform.LocalContext.current.applicationContext
     val scope = rememberCoroutineScope()
     val repoToken by RiderRepository.mapboxPublicToken.collectAsState()
     var resolvedToken by remember { mutableStateOf(MapboxTokenAndErrorEvaluator.sanitizePublicToken(repoToken)) }
@@ -83,6 +84,7 @@ private fun rememberMapboxSessionState(selectedStyleUri: String): MapboxSessionC
             RiderRepository.verifyMapboxAccess(styleUri = selectedStyleUri, forceRefresh = forceRefresh)
         }
         val cleanToken = MapboxTokenAndErrorEvaluator.sanitizePublicToken(RiderRepository.mapboxPublicToken.value)
+        RiderRepository.ensureMapboxSdkInitialized(appContext)
         if (cleanToken.isNotBlank()) {
             MapboxOptions.accessToken = cleanToken
         }

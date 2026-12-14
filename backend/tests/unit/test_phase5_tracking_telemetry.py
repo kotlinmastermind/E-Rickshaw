@@ -1,3 +1,4 @@
+from unittest.mock import AsyncMock, patch
 import pytest
 import uuid
 from datetime import datetime, timezone, timedelta
@@ -224,9 +225,28 @@ async def test_part5_arrival_photo_and_route_preferences(db_session):
     pref_res = await service.update_route_preference(ride.id, "SCENIC")
     assert pref_res["route_preference"] == "SCENIC"
 
-    preview = await service.get_route_preview(ride.id)
+    mumbai_road_route = {
+        "success": True,
+        "provider": "MAPBOX_DIRECTIONS_API",
+        "route_label": "Worli Sea Face",
+        "distance_km": 11.2,
+        "duration_minutes": 20.0,
+        "polyline": "e~rqB_b`{L",
+        "points": [
+            {"latitude": 18.9944, "longitude": 72.8248},
+            {"latitude": 19.0096, "longitude": 72.8157},
+            {"latitude": 19.0268, "longitude": 72.8169},
+            {"latitude": 19.0416, "longitude": 72.8190},
+        ],
+    }
+    with patch(
+        "backend.application.services.mapbox_modular_services.MapRoutingService.calculate_route",
+        new=AsyncMock(return_value=mumbai_road_route),
+    ):
+        preview = await service.get_route_preview(ride.id)
     assert preview["route_preference"] == "SCENIC"
     assert len(preview["waypoints"]) == 4
+    assert preview["polyline"] == "e~rqB_b`{L"
 
 @pytest.mark.asyncio
 async def test_part5_receipt_lost_item_and_contact_driver_window(db_session):

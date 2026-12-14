@@ -27,8 +27,10 @@ import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.unit.dp
+import androidx.test.espresso.Espresso
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.vaisentra.mobility.rider.components.MapboxLiveView
@@ -57,7 +59,10 @@ import org.junit.runner.RunWith
 import java.io.BufferedReader
 import java.io.InputStreamReader
 import java.net.ServerSocket
+import java.net.Socket
 import java.nio.charset.StandardCharsets
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 
@@ -69,10 +74,13 @@ class CustomerBookingAndOtpUiTest {
 
     private var serverSocket: ServerSocket? = null
     private var serverThread: Thread? = null
+    private var requestExecutor: ExecutorService? = null
     private val running = AtomicBoolean(false)
     private val otpSendCalls = AtomicInteger(0)
     private val retrieveCalls = AtomicInteger(0)
     private val vehicleCategoryFetchCalls = AtomicInteger(0)
+    private val routePreviewCalls = AtomicInteger(0)
+    private val fareCompareCalls = AtomicInteger(0)
     private var originalBaseUrl: String = ""
     private var originalMapboxToken: String = ""
 
@@ -89,84 +97,97 @@ class CustomerBookingAndOtpUiTest {
         otpSendCalls.set(0)
         retrieveCalls.set(0)
         vehicleCategoryFetchCalls.set(0)
+        routePreviewCalls.set(0)
+        fareCompareCalls.set(0)
 
         val ss = ServerSocket(0)
         serverSocket = ss
+        val executor = Executors.newCachedThreadPool()
+        requestExecutor = executor
         running.set(true)
         serverThread = Thread {
             while (running.get()) {
                 try {
-                    val sock = ss.accept()
-                    val reader = BufferedReader(InputStreamReader(sock.getInputStream(), StandardCharsets.UTF_8))
-                    val reqLine = reader.readLine() ?: ""
-                    var contentLength = 0
-                    while (true) {
-                        val h = reader.readLine() ?: break
-                        if (h.isEmpty()) break
-                        if (h.lowercase().startsWith("content-length:")) {
-                            contentLength = h.substringAfter(":").trim().toIntOrNull() ?: 0
+                    val sock: Socket = ss.accept()
+                    executor.execute {
+                        try {
+                            sock.soTimeout = 5000
+                            val reader = BufferedReader(InputStreamReader(sock.getInputStream(), StandardCharsets.UTF_8))
+                            val reqLine = reader.readLine() ?: ""
+                            var contentLength = 0
+                            while (true) {
+                                val h = reader.readLine() ?: break
+                                if (h.isEmpty()) break
+                                if (h.lowercase().startsWith("content-length:")) {
+                                    contentLength = h.substringAfter(":").trim().toIntOrNull() ?: 0
+                                }
+                            }
+                            if (contentLength > 0) {
+                                val buf = CharArray(contentLength)
+                                var read = 0
+                                while (read < contentLength) {
+                                    val r = reader.read(buf, read, contentLength - read)
+                                    if (r <= 0) break
+                                    read += r
+                                }
+                            }
+                            val path = reqLine.split(" ").getOrNull(1) ?: "/"
+                            val jsonBody = when {
+                                path.contains("/api/v1/auth/otp/send") || path.contains("/api/v1/auth/otp/request") -> {
+                                    otpSendCalls.incrementAndGet()
+                                    """{"status":"OTP_SENT","message":"OTP sent","resend_cooldown_seconds":60}"""
+                                }
+                                path.contains("/api/v1/vehicles/categories") -> {
+                                    vehicleCategoryFetchCalls.incrementAndGet()
+                                    """[{"id":"cat_std","code":"E_RICKSHAW_STANDARD","name":"Standard E-Rickshaw","description":"Standard local passenger vehicle","capacity":4,"is_electric":true,"icon_url":null}]"""
+                                }
+                                path.contains("/api/v1/fares/rules") -> """[]"""
+                                path.contains("/api/v1/location/search/suggest") -> {
+                                    """{"results":[{"id":"vp_aiims_patna","mapbox_id":"mbx_aiims_1","name":"AIIMS Patna","full_address":"All India Institute of Medical Sciences, Phulwari Sharif, Patna 801507","latitude":25.5615,"longitude":85.0441,"place_type":"HOSPITAL","category":"hospital","pincode":"801507","city":"Patna","provider":"verified_places","is_verified":true,"requires_retrieve":true,"distance_km":4.2}],"count":1,"session_token":"test-session"}"""
+                                }
+                                path.contains("/api/v1/location/search/retrieve") -> {
+                                    retrieveCalls.incrementAndGet()
+                                    """{"id":"vp_aiims_patna","mapbox_id":"mbx_aiims_1","name":"AIIMS Patna","full_address":"All India Institute of Medical Sciences, Phulwari Sharif, Patna 801507","latitude":25.5615,"longitude":85.0441,"place_type":"HOSPITAL","category":"hospital","pincode":"801507","city":"Patna","provider":"mapbox_search_box","is_verified":true,"requires_retrieve":false}"""
+                                }
+                                path.contains("/api/v1/location/route-preview") -> {
+                                    routePreviewCalls.incrementAndGet()
+                                    """{"success":true,"distance_km":4.8,"duration_minutes":14.0,"points":[{"latitude":25.6093,"longitude":85.1376},{"latitude":25.5850,"longitude":85.0900},{"latitude":25.5615,"longitude":85.0441}],"polyline":"","provider":"mapbox"}"""
+                                }
+                                path.contains("/api/v1/fares/compare") -> {
+                                    fareCompareCalls.incrementAndGet()
+                                    """[
+                                        {"category_id":"cat_std","code":"E_RICKSHAW_STANDARD","name":"Standard E-Rickshaw","capacity":4,"description":"Zero-emission neighborhood ride","icon_url":"","estimate":{"estimate_id":"est_std","distance_km":4.8,"estimated_duration_minutes":14.0,"estimated_fare_cents":4500,"estimated_fare_rupees":45.0,"base_fare_rupees":15.0,"surge_multiplier":1.0,"currency":"INR"}},
+                                        {"category_id":"cat_share","code":"E_RICKSHAW_SHARE","name":"Shared E-Rickshaw","capacity":4,"description":"Budget shared seat","icon_url":"","estimate":{"estimate_id":"est_share","distance_km":4.8,"estimated_duration_minutes":18.0,"estimated_fare_cents":2500,"estimated_fare_rupees":25.0,"base_fare_rupees":10.0,"surge_multiplier":1.0,"currency":"INR"}},
+                                        {"category_id":"cat_auto","code":"E_AUTO","name":"High-Speed Electric Auto","capacity":3,"description":"Fast city auto","icon_url":"","estimate":{"estimate_id":"est_auto","distance_km":4.8,"estimated_duration_minutes":12.0,"estimated_fare_cents":6500,"estimated_fare_rupees":65.0,"base_fare_rupees":20.0,"surge_multiplier":1.0,"currency":"INR"}},
+                                        {"category_id":"cat_cargo","code":"E_CARGO_LOADER","name":"E-Loader Cargo","capacity":2,"description":"Heavy parcel carrier","icon_url":"","estimate":{"estimate_id":"est_cargo","distance_km":4.8,"estimated_duration_minutes":20.0,"estimated_fare_cents":9500,"estimated_fare_rupees":95.0,"base_fare_rupees":35.0,"surge_multiplier":1.0,"currency":"INR"}}
+                                    ]"""
+                                }
+                                path.contains("/api/v1/auth/me") -> {
+                                    """{"id":"user_test_1","phone_number":"+919876543210","email":null,"full_name":"Test Rider","role":"customer","has_pin":false,"has_passkey":false,"biometric_enabled":false}"""
+                                }
+                                path.contains("/api/v1/safety/contacts") -> """[]"""
+                                path.contains("/api/v1/user/trusted-devices") -> """[]"""
+                                path.contains("/api/v1/corporate/accounts/me") -> """{"status":"NONE"}"""
+                                path.contains("/api/v1/location/config") -> """{"mapbox_public_token":""}"""
+                                path.contains("/api/v1/location/reverse") -> """{"address":"All India Institute of Medical Sciences, Phulwari Sharif, Patna 801507"}"""
+                                path.contains("/api/v1/vehicles/nearby") -> """{"vehicles":[],"serviceable":true,"count":0}"""
+                                path.contains("/styles/v1/") -> """{"version":8,"name":"Dark","sources":{},"layers":[]}"""
+                                else -> """{}"""
+                            }
+                            val isTileForbidden = path.contains("/v4/")
+                            val statusLine = if (isTileForbidden) "HTTP/1.1 403 Forbidden" else "HTTP/1.1 200 OK"
+                            val payload = if (isTileForbidden) """{"message":"Forbidden"}""" else jsonBody
+                            val bytes = payload.toByteArray(StandardCharsets.UTF_8)
+                            val resp = "$statusLine\r\nContent-Type: application/json\r\nContent-Length: ${bytes.size}\r\nConnection: close\r\n\r\n"
+                            val out = sock.getOutputStream()
+                            out.write(resp.toByteArray(StandardCharsets.US_ASCII))
+                            out.write(bytes)
+                            out.flush()
+                            sock.close()
+                        } catch (_: Throwable) {
+                            try { sock.close() } catch (_: Throwable) {}
                         }
                     }
-                    if (contentLength > 0) {
-                        val buf = CharArray(contentLength)
-                        var read = 0
-                        while (read < contentLength) {
-                            val r = reader.read(buf, read, contentLength - read)
-                            if (r <= 0) break
-                            read += r
-                        }
-                    }
-                    val path = reqLine.split(" ").getOrNull(1) ?: "/"
-                    val jsonBody = when {
-                        path.contains("/api/v1/auth/otp/send") || path.contains("/api/v1/auth/otp/request") -> {
-                            otpSendCalls.incrementAndGet()
-                            """{"status":"OTP_SENT","message":"OTP sent","resend_cooldown_seconds":60}"""
-                        }
-                        path.contains("/api/v1/vehicles/categories") -> {
-                            vehicleCategoryFetchCalls.incrementAndGet()
-                            """[{"id":"cat_std","code":"E_RICKSHAW_STANDARD","name":"Standard E-Rickshaw","description":"Standard local passenger vehicle","capacity":4,"is_electric":true,"icon_url":null}]"""
-                        }
-                        path.contains("/api/v1/fares/rules") -> """[]"""
-                        path.contains("/api/v1/location/search/suggest") -> {
-                            """{"results":[{"id":"vp_aiims_patna","mapbox_id":"mbx_aiims_1","name":"AIIMS Patna","full_address":"All India Institute of Medical Sciences, Phulwari Sharif, Patna 801507","latitude":25.5615,"longitude":85.0441,"place_type":"HOSPITAL","category":"hospital","pincode":"801507","city":"Patna","provider":"verified_places","is_verified":true,"requires_retrieve":true,"distance_km":4.2}],"count":1,"session_token":"test-session"}"""
-                        }
-                        path.contains("/api/v1/location/search/retrieve") -> {
-                            retrieveCalls.incrementAndGet()
-                            """{"id":"vp_aiims_patna","mapbox_id":"mbx_aiims_1","name":"AIIMS Patna","full_address":"All India Institute of Medical Sciences, Phulwari Sharif, Patna 801507","latitude":25.5615,"longitude":85.0441,"place_type":"HOSPITAL","category":"hospital","pincode":"801507","city":"Patna","provider":"mapbox_search_box","is_verified":true,"requires_retrieve":false}"""
-                        }
-                        path.contains("/api/v1/location/route-preview") -> {
-                            """{"success":true,"distance_km":4.8,"duration_minutes":14.0,"points":[{"latitude":25.6093,"longitude":85.1376},{"latitude":25.5850,"longitude":85.0900},{"latitude":25.5615,"longitude":85.0441}],"polyline":"","provider":"mapbox"}"""
-                        }
-                        path.contains("/api/v1/fares/compare") -> {
-                            """[
-                                {"category_id":"cat_std","code":"E_RICKSHAW_STANDARD","name":"Standard E-Rickshaw","capacity":4,"description":"Zero-emission neighborhood ride","icon_url":"","estimate":{"estimate_id":"est_std","distance_km":4.8,"estimated_duration_minutes":14.0,"estimated_fare_cents":4500,"estimated_fare_rupees":45.0,"base_fare_rupees":15.0,"surge_multiplier":1.0,"currency":"INR"}},
-                                {"category_id":"cat_share","code":"E_RICKSHAW_SHARE","name":"Shared E-Rickshaw","capacity":4,"description":"Budget shared seat","icon_url":"","estimate":{"estimate_id":"est_share","distance_km":4.8,"estimated_duration_minutes":18.0,"estimated_fare_cents":2500,"estimated_fare_rupees":25.0,"base_fare_rupees":10.0,"surge_multiplier":1.0,"currency":"INR"}},
-                                {"category_id":"cat_auto","code":"E_AUTO","name":"High-Speed Electric Auto","capacity":3,"description":"Fast city auto","icon_url":"","estimate":{"estimate_id":"est_auto","distance_km":4.8,"estimated_duration_minutes":12.0,"estimated_fare_cents":6500,"estimated_fare_rupees":65.0,"base_fare_rupees":20.0,"surge_multiplier":1.0,"currency":"INR"}},
-                                {"category_id":"cat_cargo","code":"E_CARGO_LOADER","name":"E-Loader Cargo","capacity":2,"description":"Heavy parcel carrier","icon_url":"","estimate":{"estimate_id":"est_cargo","distance_km":4.8,"estimated_duration_minutes":20.0,"estimated_fare_cents":9500,"estimated_fare_rupees":95.0,"base_fare_rupees":35.0,"surge_multiplier":1.0,"currency":"INR"}}
-                            ]"""
-                        }
-                        path.contains("/api/v1/auth/me") -> {
-                            """{"id":"user_test_1","phone_number":"+919876543210","email":null,"full_name":"Test Rider","role":"customer","has_pin":false,"has_passkey":false,"biometric_enabled":false}"""
-                        }
-                        path.contains("/api/v1/safety/contacts") -> """[]"""
-                        path.contains("/api/v1/user/trusted-devices") -> """[]"""
-                        path.contains("/api/v1/corporate/accounts/me") -> """{"status":"NONE"}"""
-                        path.contains("/api/v1/location/config") -> """{"mapbox_public_token":""}"""
-                        path.contains("/api/v1/location/reverse") -> """{"address":"All India Institute of Medical Sciences, Phulwari Sharif, Patna 801507"}"""
-                        path.contains("/api/v1/vehicles/nearby") -> """{"vehicles":[],"serviceable":true,"count":0}"""
-                        path.contains("/styles/v1/") -> """{"version":8,"name":"Dark","sources":{},"layers":[]}"""
-                        else -> """{}"""
-                    }
-                    val isTileForbidden = path.contains("/v4/")
-                    val statusLine = if (isTileForbidden) "HTTP/1.1 403 Forbidden" else "HTTP/1.1 200 OK"
-                    val payload = if (isTileForbidden) """{"message":"Forbidden"}""" else jsonBody
-                    val bytes = payload.toByteArray(StandardCharsets.UTF_8)
-                    val resp = "$statusLine\r\nContent-Type: application/json\r\nContent-Length: ${bytes.size}\r\nConnection: close\r\n\r\n"
-                    val out = sock.getOutputStream()
-                    out.write(resp.toByteArray(StandardCharsets.US_ASCII))
-                    out.write(bytes)
-                    out.flush()
-                    sock.close()
                 } catch (_: Throwable) {
                 }
             }
@@ -178,6 +199,7 @@ class CustomerBookingAndOtpUiTest {
     fun tearDown() {
         running.set(false)
         try { serverSocket?.close() } catch (_: Throwable) {}
+        try { requestExecutor?.shutdownNow() } catch (_: Throwable) {}
         NetworkClient.baseUrl = originalBaseUrl
         NetworkClient.mapboxPublicToken = originalMapboxToken
         RiderRepository.clearOtpCooldownStateForTesting()
@@ -282,6 +304,7 @@ class CustomerBookingAndOtpUiTest {
 
     @Test
     fun destinationSearch_opensBottomUpVehicleSelectionSheet_withHorizontalNonClippedText() {
+        RiderRepository.resetBookingDraftForTesting()
         RiderRepository.updatePickupLocation(25.6093, 85.1376, "Patna Junction")
         composeRule.setContent {
             RiderGoTheme {
@@ -308,14 +331,20 @@ class CustomerBookingAndOtpUiTest {
         }
 
         composeRule.onNodeWithText("Enter drop landmark, village, hospital, pincode...").performTextInput("AIIMS Patna")
+        Espresso.closeSoftKeyboard()
         composeRule.waitUntil(45000) {
             composeRule.onAllNodesWithText("All India Institute of Medical Sciences, Phulwari Sharif, Patna 801507").fetchSemanticsNodes().isNotEmpty()
         }
-        composeRule.onAllNodesWithText("All India Institute of Medical Sciences, Phulwari Sharif, Patna 801507").onFirst().performClick()
+        composeRule.onAllNodesWithText("All India Institute of Medical Sciences, Phulwari Sharif, Patna 801507")
+            .onFirst()
+            .performScrollTo()
+            .performClick()
 
         // Wait for retrieve + fare_matrix transition & bottom-up vehicle sheet items
         composeRule.waitUntil(45000) {
-            composeRule.onAllNodesWithText("Standard E-Rickshaw").fetchSemanticsNodes().isNotEmpty()
+            retrieveCalls.get() >= 1 &&
+                fareCompareCalls.get() >= 1 &&
+                composeRule.onAllNodesWithText("Standard E-Rickshaw").fetchSemanticsNodes().isNotEmpty()
         }
         assertEquals(1, retrieveCalls.get())
         composeRule.onAllNodesWithText("Road distance: 4.8 km", substring = true).onFirst().assertIsDisplayed()
