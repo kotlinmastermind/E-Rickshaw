@@ -1,6 +1,7 @@
 import asyncio
 import json
 import logging
+import math
 import os
 import uuid
 from datetime import datetime, timezone
@@ -30,6 +31,9 @@ _ACTIVE_DISPATCH_TASKS: Set[asyncio.Task] = set()
 class RideService:
     ROUTE_ESTIMATE_COORDINATE_TOLERANCE_KM = 0.1
     PRICE_LOCK_COORDINATE_TOLERANCE_KM = 2.0
+    OTP_GPS_MAX_AGE_SECONDS = 45
+    OTP_PICKUP_RADIUS_METERS = 150.0
+    MIN_DEPARTURE_DISPLACEMENT_METERS = 50.0
 
     def __init__(self, db: AsyncSession):
         self.db = db
@@ -728,14 +732,83 @@ class RideService:
 
         return {"ride_id": ride.id, "status": ride.status, "arrived_at": now.isoformat()}
 
+    async def _latest_clean_driver_gps(self, driver_id: str, now: datetime):
+        """Return a fresh, high-confidence GPS fix or reject trip state changes."""
+        from backend.domain.models import DriverLocation
+
+        result = await self.db.execute(
+            select(DriverLocation)
+            .where(DriverLocation.driver_id == driver_id)
+            .order_by(DriverLocation.recorded_at.desc(), DriverLocation.id.desc())
+            .limit(1)
+        )
+        fix = result.scalar_one_or_none()
+        if fix is None:
+            raise HTTPException(status_code=409, detail="A fresh GPS fix is required. Enable precise location and retry.")
+
+        recorded_at = fix.recorded_at
+        if recorded_at.tzinfo is None:
+            recorded_at = recorded_at.replace(tzinfo=timezone.utc)
+        age_seconds = (now - recorded_at).total_seconds()
+        if age_seconds < -10 or age_seconds > self.OTP_GPS_MAX_AGE_SECONDS:
+            raise HTTPException(status_code=409, detail="GPS location is stale. Wait for a fresh location update and retry.")
+        if str(fix.source or "").strip().upper() != "GPS":
+            raise HTTPException(status_code=409, detail="A device GPS fix is required to verify trip departure.")
+        if fix.accuracy is None or not math.isfinite(float(fix.accuracy)) or not 0 < float(fix.accuracy) <= 40.0:
+            raise HTTPException(status_code=409, detail="GPS accuracy is not sufficient. Move to an open area and retry.")
+        spoof_risk = float(fix.spoof_risk_score or 0.0)
+        if not math.isfinite(spoof_risk) or spoof_risk >= 0.5:
+            raise HTTPException(status_code=409, detail="GPS integrity check failed. Disable mock location and retry.")
+        latitude, longitude = float(fix.latitude), float(fix.longitude)
+        if not math.isfinite(latitude) or not math.isfinite(longitude) or not -90 <= latitude <= 90 or not -180 <= longitude <= 180:
+            raise HTTPException(status_code=409, detail="GPS coordinates are invalid. Wait for a clean device GPS fix.")
+        try:
+            flags = json.loads(fix.quality_flags_json or "[]")
+        except (TypeError, json.JSONDecodeError):
+            flags = ["GPS_QUALITY_FLAGS_UNREADABLE"]
+        blocked_flags = {
+            "MOCK_LOCATION_REPORTED", "LOW_ACCURACY", "IMPLAUSIBLE_DISPLACEMENT",
+            "IMPLAUSIBLE_SPEED", "GPS_QUALITY_FLAGS_UNREADABLE",
+        }
+        if not isinstance(flags, list) or any(str(flag).upper() in blocked_flags for flag in flags):
+            raise HTTPException(status_code=409, detail="GPS integrity or accuracy check failed. Wait for a clean GPS fix.")
+        return fix, recorded_at
+
     async def start_trip_with_otp(self, driver_user_id: str, ride_id: str, otp_code: str) -> Dict[str, Any]:
-        ride = await self.get_ride_by_id(ride_id)
+        from backend.domain.models import RideOperationalEvent
+
+        ride_result = await self.db.execute(select(Ride).where(Ride.id == ride_id).with_for_update())
+        ride = ride_result.scalar_one_or_none()
+        if ride is None:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Ride not found.")
         driver = await self._get_driver_by_user_id(driver_user_id)
 
         if ride.assigned_driver_id != driver.id:
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="You are not authorized for this ride.")
+        if ride.status != RideStatus.ARRIVED.value:
+            raise HTTPException(status_code=409, detail="Passenger OTP can only be verified after the driver has arrived at pickup.")
 
-        from backend.domain.models import RideOperationalEvent
+        prior_verification = (
+            await self.db.execute(
+                select(RideOperationalEvent)
+                .where(
+                    RideOperationalEvent.ride_id == ride.id,
+                    RideOperationalEvent.actor_user_id == driver_user_id,
+                    RideOperationalEvent.action == "PASSENGER_OTP_VERIFIED",
+                )
+                .order_by(RideOperationalEvent.created_at.desc())
+                .limit(1)
+            )
+        ).scalar_one_or_none()
+        if ride.otp_verified and prior_verification:
+            return {
+                "ride_id": ride.id,
+                "status": ride.status,
+                "otp_verified": True,
+                "next_action": "CONFIRM_DEPARTURE",
+                "message": "Passenger is verified. Confirm departure only after the vehicle physically leaves pickup.",
+            }
+
         start_check_result = await self.db.execute(select(RideOperationalEvent).where(
             RideOperationalEvent.ride_id == ride.id,
             RideOperationalEvent.actor_user_id == driver_user_id,
@@ -749,8 +822,6 @@ class RideService:
                 checks = {}
             if not all(checks.get(key) is True for key in ("passenger_present", "vehicle_safe", "belongings_checked", "route_confirmed")):
                 raise HTTPException(status_code=409, detail="Complete and save all pre-departure checks before passenger verification.")
-
-        RideStateMachine.validate_transition(ride.status, RideStatus.IN_PROGRESS.value, ActorRole.DRIVER.value)
 
         otp_attempt_key = f"ride_otp_attempts:{ride.id}"
         try:
@@ -774,30 +845,148 @@ class RideService:
                 pass
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid authorization passcode. Please verify with passenger.")
 
+        # Wrong codes are rejected independently of GPS availability. A correct code
+        # still requires a fresh, trusted device location at the booked pickup point.
+        if ride.pickup_latitude is None or ride.pickup_longitude is None:
+            raise HTTPException(status_code=409, detail="Pickup coordinates are missing. Correct the pickup pin before passenger verification.")
+        now = datetime.now(timezone.utc)
+        fix, fix_recorded_at = await self._latest_clean_driver_gps(driver.id, now)
+        pickup_distance_m = self._coordinate_distance_km(
+            float(fix.latitude), float(fix.longitude),
+            float(ride.pickup_latitude), float(ride.pickup_longitude),
+        ) * 1000.0
+        if pickup_distance_m > self.OTP_PICKUP_RADIUS_METERS:
+            raise HTTPException(status_code=409, detail="Move to the booked pickup point before verifying the passenger OTP.")
+
         try:
             await redis_client.delete(otp_attempt_key)
         except Exception:
             pass
 
+        ride.otp_verified = True
+        verification_details = {
+            "baseline_latitude": float(fix.latitude),
+            "baseline_longitude": float(fix.longitude),
+            "baseline_accuracy_m": float(fix.accuracy),
+            "baseline_recorded_at": fix_recorded_at.isoformat(),
+            "pickup_distance_m": round(pickup_distance_m, 1),
+            "gps_source": str(fix.source),
+        }
+        self.db.add(RideOperationalEvent(
+            ride_id=ride.id,
+            actor_user_id=driver_user_id,
+            action="PASSENGER_OTP_VERIFIED",
+            details_json=json.dumps(verification_details, ensure_ascii=False),
+            created_at=now,
+        ))
+        await self.db.commit()
+
+        # OTP proves passenger handover only. The trip meter and navigation remain stopped
+        # until a second, fresh GPS fix proves the vehicle has physically left pickup.
+        return {
+            "ride_id": ride.id,
+            "status": ride.status,
+            "otp_verified": True,
+            "next_action": "CONFIRM_DEPARTURE",
+            "verified_at": now.isoformat(),
+            "message": "Passenger verified. The trip starts only after GPS confirms physical departure from pickup.",
+        }
+
+    async def confirm_trip_departure(self, driver_user_id: str, ride_id: str) -> Dict[str, Any]:
+        from backend.domain.models import RideOperationalEvent
+
+        ride_result = await self.db.execute(select(Ride).where(Ride.id == ride_id).with_for_update())
+        ride = ride_result.scalar_one_or_none()
+        if ride is None:
+            raise HTTPException(status_code=404, detail="Ride not found.")
+        driver = await self._get_driver_by_user_id(driver_user_id)
+        if ride.assigned_driver_id != driver.id:
+            raise HTTPException(status_code=403, detail="You are not authorized for this ride.")
+        if ride.status == RideStatus.IN_PROGRESS.value and ride.started_at is not None:
+            return {"ride_id": ride.id, "status": ride.status, "started_at": ride.started_at.isoformat(), "already_started": True}
+        if ride.status != RideStatus.ARRIVED.value:
+            raise HTTPException(status_code=409, detail="Trip departure can only be confirmed from the arrived-at-pickup state.")
+        if not ride.otp_verified:
+            raise HTTPException(status_code=409, detail="Verify the passenger OTP before confirming departure.")
+
+        otp_event = (
+            await self.db.execute(
+                select(RideOperationalEvent)
+                .where(
+                    RideOperationalEvent.ride_id == ride.id,
+                    RideOperationalEvent.actor_user_id == driver_user_id,
+                    RideOperationalEvent.action == "PASSENGER_OTP_VERIFIED",
+                )
+                .order_by(RideOperationalEvent.created_at.desc())
+                .limit(1)
+            )
+        ).scalar_one_or_none()
+        if otp_event is None:
+            raise HTTPException(status_code=409, detail="Passenger verification record is missing. Verify OTP again at pickup.")
+        try:
+            baseline = json.loads(otp_event.details_json or "{}")
+            baseline_lat = float(baseline["baseline_latitude"])
+            baseline_lng = float(baseline["baseline_longitude"])
+            baseline_accuracy = float(baseline["baseline_accuracy_m"])
+            baseline_at = datetime.fromisoformat(str(baseline["baseline_recorded_at"]).replace("Z", "+00:00"))
+            if baseline_at.tzinfo is None:
+                baseline_at = baseline_at.replace(tzinfo=timezone.utc)
+        except (KeyError, TypeError, ValueError, json.JSONDecodeError):
+            raise HTTPException(status_code=409, detail="Pickup GPS verification data is invalid. Verify passenger OTP again.")
+
         now = datetime.now(timezone.utc)
+        current_fix, current_recorded_at = await self._latest_clean_driver_gps(driver.id, now)
+        verification_event_at = otp_event.created_at or baseline_at
+        if verification_event_at.tzinfo is None:
+            verification_event_at = verification_event_at.replace(tzinfo=timezone.utc)
+        if current_recorded_at <= baseline_at or current_recorded_at <= verification_event_at:
+            raise HTTPException(status_code=409, detail="Waiting for a new GPS location after passenger verification. Move the vehicle and retry.")
+
+        displacement_m = self._coordinate_distance_km(
+            baseline_lat, baseline_lng, float(current_fix.latitude), float(current_fix.longitude)
+        ) * 1000.0
+        accuracy_allowance_m = baseline_accuracy + float(current_fix.accuracy)
+        required_displacement_m = max(
+            self.MIN_DEPARTURE_DISPLACEMENT_METERS,
+            min(80.0, accuracy_allowance_m),
+        )
+        if displacement_m < required_displacement_m:
+            raise HTTPException(
+                status_code=409,
+                detail=(
+                    f"Trip has not started because GPS shows the vehicle is still at pickup. "
+                    f"Move away from pickup; at least {required_displacement_m:.0f} metres of verified movement is required."
+                ),
+            )
+
+        RideStateMachine.validate_transition(ride.status, RideStatus.IN_PROGRESS.value, ActorRole.DRIVER.value)
+        previous = ride.status
         ride.status = RideStatus.IN_PROGRESS.value
         ride.started_at = now
-        ride.otp_verified = True
-
-        event = RideStatusEvent(
+        self.db.add(RideStatusEvent(
             ride_id=ride.id,
-            previous_status=RideStatus.ARRIVED.value,
+            previous_status=previous,
             new_status=RideStatus.IN_PROGRESS.value,
             triggered_by_user_id=driver_user_id,
             trigger_actor=ActorRole.DRIVER.value,
-            notes="Trip commenced after successful passenger passcode verification"
-        )
-        self.db.add(event)
+            notes="Trip commenced after passenger OTP verification and GPS-confirmed departure from pickup",
+        ))
+        self.db.add(RideOperationalEvent(
+            ride_id=ride.id,
+            actor_user_id=driver_user_id,
+            action="TRIP_DEPARTURE_CONFIRMED",
+            details_json=json.dumps({
+                "baseline_recorded_at": baseline_at.isoformat(),
+                "departure_recorded_at": current_recorded_at.isoformat(),
+                "displacement_m": round(displacement_m, 1),
+                "required_displacement_m": round(required_displacement_m, 1),
+                "departure_accuracy_m": float(current_fix.accuracy),
+            }, ensure_ascii=False),
+            created_at=now,
+        ))
         await self.db.commit()
-
         await self._broadcast_ride_update(ride.id, RideStatus.IN_PROGRESS.value)
-
-        return {"ride_id": ride.id, "status": ride.status, "started_at": now.isoformat()}
+        return {"ride_id": ride.id, "status": ride.status, "started_at": now.isoformat(), "departure_distance_m": round(displacement_m, 1)}
 
     async def finish_trip(
         self,

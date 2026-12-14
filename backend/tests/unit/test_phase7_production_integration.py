@@ -221,6 +221,11 @@ async def test_end_to_end_ride_lifecycle_and_trip_breadcrumbs(db_session, monkey
             headers={"Authorization": f"Bearer {driver_token}"}
         )
         assert accept_resp.status_code == 200
+        # Arrival uses the actual booked pickup coordinates; the later departure
+        # sample below is deliberately displaced to prove the trip has started moving.
+        await LiveLocationService(db=db_session).ingest_driver_location(
+            driver_prof.id, 28.6250, 77.2185, accuracy_m=5.0, is_online=True, is_busy=True
+        )
 
         # 3. Driver arrives at pickup
         arrive_resp = await client.post(
@@ -236,6 +241,18 @@ async def test_end_to_end_ride_lifecycle_and_trip_breadcrumbs(db_session, monkey
             headers={"Authorization": f"Bearer {driver_token}"}
         )
         assert start_resp.status_code == 200
+        assert start_resp.json()["status"] == "ARRIVED"
+        assert start_resp.json()["otp_verified"] is True
+
+        await LiveLocationService(db=db_session).ingest_driver_location(
+            driver_prof.id, 28.6149, 77.2090, accuracy_m=5.0, speed_mps=3.0, is_online=True, is_busy=True
+        )
+        depart_resp = await client.post(
+            f"/api/v1/rides/{ride_id}/depart",
+            headers={"Authorization": f"Bearer {driver_token}"},
+        )
+        assert depart_resp.status_code == 200, depart_resp.text
+        assert depart_resp.json()["status"] == "IN_PROGRESS"
 
         # 5. Ingest real driver GPS telemetry while on active trip
         telemetry_payload = {

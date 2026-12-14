@@ -187,7 +187,7 @@ class AdminFinanceSupportService:
                  "effective_from": r.effective_from.isoformat() if r.effective_from else None,
                  "effective_until": r.effective_until.isoformat() if r.effective_until else None,
                  "is_active": r.is_active, "approval_status": r.approval_status,
-                 "approval_reason": r.approval_reason} for r in rows]
+                 "approval_reason": r.approval_reason, "created_by": r.created_by} for r in rows]
 
     async def activate_due_commission_rules(self) -> None:
         if getattr(CommissionRule, '__table__', None) is None:
@@ -232,19 +232,25 @@ class AdminFinanceSupportService:
     async def approve_commission_rule(self, admin_id: str, rule_id: str, approve: bool, reason: str) -> Dict[str, Any]:
         row = (await self.db.execute(select(CommissionRule).where(CommissionRule.id == rule_id).with_for_update())).scalar_one_or_none()
         if not row or row.approval_status != "PENDING": raise HTTPException(409, "Commission version is no longer awaiting approval.")
+        if row.created_by and row.created_by == admin_id:
+            raise HTTPException(403, "A different administrator must independently review this commission rule.")
         if len(reason.strip()) < 10: raise HTTPException(422, "Provide an approval reason of at least 10 characters.")
         now = datetime.now(timezone.utc)
+        effective_from = row.effective_from or now
+        if effective_from.tzinfo is None:
+            effective_from = effective_from.replace(tzinfo=timezone.utc)
+        row.effective_from = effective_from
         row.approval_status = "APPROVED" if approve else "REJECTED"
         row.approval_reason = reason.strip()
         if approve:
             # A scheduled version stays inactive until its effective time.
-            if row.effective_from <= now:
+            if effective_from <= now:
                 cat_filter = CommissionRule.category_id.is_(None) if row.category_id is None else (CommissionRule.category_id == row.category_id)
                 current = (await self.db.execute(select(CommissionRule).where(cat_filter,
                     CommissionRule.is_active.is_(True), CommissionRule.approval_status == "ACTIVE").with_for_update())).scalars().all()
                 for previous in current:
                     if previous.id != row.id:
-                        previous.effective_until = row.effective_from
+                        previous.effective_until = effective_from
                         previous.is_active = False
                 row.is_active = True
                 row.approval_status = "ACTIVE"

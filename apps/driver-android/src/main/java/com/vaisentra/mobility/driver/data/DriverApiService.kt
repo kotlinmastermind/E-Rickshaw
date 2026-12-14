@@ -188,6 +188,15 @@ interface DriverApiService {
     @POST("api/v1/rides/{ride_id}/start")
     suspend fun startTripWithOtp(@Path("ride_id") rideId: String, @Body body: StartTripOtpRequest): Response<Map<String, Any>>
 
+    @POST("api/v1/rides/{ride_id}/depart")
+    suspend fun confirmTripDeparture(@Path("ride_id") rideId: String): Response<Map<String, Any>>
+
+    @POST("api/v1/rides/{ride_id}/cancel")
+    suspend fun cancelRideBeforeDeparture(
+        @Path("ride_id") rideId: String,
+        @Body body: CancelRideRequest
+    ): Response<Map<String, Any>>
+
     @POST("api/v1/rides/{ride_id}/finish")
     suspend fun finishTrip(@Path("ride_id") rideId: String, @Body body: FinishTripRequest = FinishTripRequest()): Response<Map<String, Any>>
 

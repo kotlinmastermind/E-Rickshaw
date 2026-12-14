@@ -238,7 +238,7 @@ class CommissionService:
             if getattr(settings, "ENVIRONMENT", "development").lower() == "production":
                 raise HTTPException(
                     status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-                    detail="No active commission rule configured for this category or globally.",
+                    detail=("Production ride completion is blocked because no active commission rule covers this vehicle category. Submit a versioned commission draft in Admin > Payouts & Welfare > Commission Rules; a different administrator must approve it before it becomes active."),
                 )
             pct = DEFAULT_FALLBACK_COMMISSION_PERCENT
             rule_id = None

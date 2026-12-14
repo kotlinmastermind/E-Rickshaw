@@ -250,7 +250,7 @@ class DriverWorkflowRouter(
                 if (hasActive) {
                     when (activeRide?.status?.uppercase()) {
                         "ASSIGNED" -> DriverScreen.PICKUP_NAV
-                        "ARRIVED" -> DriverScreen.ARRIVED_PICKUP
+                        "ARRIVED" -> if (activeRide?.otpVerified == true) DriverScreen.BOARDING_OTP else DriverScreen.ARRIVED_PICKUP
                         else -> DriverScreen.IN_TRIP_NAV
                     }
                 } else {

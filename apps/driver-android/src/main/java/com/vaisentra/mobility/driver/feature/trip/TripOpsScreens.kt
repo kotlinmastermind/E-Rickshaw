@@ -673,8 +673,60 @@ fun BoardingOtpScreen(
     onShowToast: (String) -> Unit = {}
 ) {
     val rideId by DriverRepository.currentRideId.collectAsState()
+    val activeRide by DriverRepository.activeRide.collectAsState()
+    val otpVerified = activeRide?.takeIf { it.id == rideId }?.otpVerified == true
     var otpDigits by remember { mutableStateOf(listOf("", "", "", "", "", "")) }
     var isVerifying by remember { mutableStateOf(false) }
+    var isConfirmingDeparture by remember { mutableStateOf(false) }
+    var isCancellingRide by remember { mutableStateOf(false) }
+    var showCancelDialog by remember { mutableStateOf(false) }
+    var cancellationReason by remember { mutableStateOf("") }
+
+    if (showCancelDialog) {
+        AlertDialog(
+            onDismissRequest = { if (!isCancellingRide) showCancelDialog = false },
+            title = { Text("Cancel ride before departure?") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Use this only when the passenger will not be transported. The ride will be cancelled and the driver released.")
+                    OutlinedTextField(
+                        value = cancellationReason,
+                        onValueChange = { cancellationReason = it },
+                        label = { Text("Cancellation reason") },
+                        placeholder = { Text("Enter the actual reason") },
+                        enabled = !isCancellingRide,
+                        minLines = 2,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = !isCancellingRide && cancellationReason.trim().length >= 3,
+                    onClick = {
+                        isCancellingRide = true
+                        DriverRepository.cancelRideBeforeDeparture(
+                            rideId = rideId,
+                            reason = cancellationReason,
+                            onSuccess = {
+                                isCancellingRide = false
+                                showCancelDialog = false
+                                onShowToast("Ride cancelled before departure.")
+                                onNavigateBack()
+                            },
+                            onFailure = { message ->
+                                isCancellingRide = false
+                                onShowToast(message)
+                            }
+                        )
+                    }
+                ) { Text(if (isCancellingRide) "CANCELLING..." else "CONFIRM CANCELLATION") }
+            },
+            dismissButton = {
+                TextButton(enabled = !isCancellingRide, onClick = { showCancelDialog = false }) { Text("KEEP RIDE") }
+            }
+        )
+    }
 
     Column(
         modifier = Modifier
@@ -683,8 +735,8 @@ fun BoardingOtpScreen(
             .statusBarsPadding()
     ) {
         CockpitHeader(
-            title = "Start Trip OTP",
-            subtitle = "Verify 6-digit ride unlock code from commuter",
+            title = if (otpVerified) "Confirm Departure" else "Passenger OTP Verification",
+            subtitle = if (otpVerified) "Trip starts only after GPS confirms the vehicle has left pickup" else "Verify the passenger before the vehicle departs",
             onBack = onNavigateBack
         )
 
@@ -694,111 +746,180 @@ fun BoardingOtpScreen(
                 .padding(16.dp),
             verticalArrangement = Arrangement.SpaceBetween
         ) {
-            CockpitCard(glow = true) {
-                Text(
-                    "ASK COMMUTER FOR 6-DIGIT START OTP",
-                    color = CockpitTextMuted,
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.Bold,
-                    modifier = Modifier.fillMaxWidth(),
-                    textAlign = TextAlign.Center
-                )
-                Spacer(Modifier.height(16.dp))
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally)
-                ) {
-                    otpDigits.forEach { digit ->
-                        Box(
-                            modifier = Modifier
-                                .size(46.dp)
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(CockpitSurfaceHighlight),
-                            contentAlignment = Alignment.Center
+            if (!otpVerified) {
+                Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                    CockpitCard(glow = true) {
+                        Text(
+                            "ASK THE PASSENGER FOR THE 6-DIGIT START OTP",
+                            color = CockpitTextMuted,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.fillMaxWidth(),
+                            textAlign = TextAlign.Center
+                        )
+                        Spacer(Modifier.height(16.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally)
                         ) {
-                            Text(
-                                text = digit.ifEmpty { "•" },
-                                color = if (digit.isNotEmpty()) ElectricCyan else CockpitTextMuted,
-                                fontSize = 22.sp,
-                                fontWeight = FontWeight.Bold
-                            )
-                        }
-                    }
-                }
-
-                Spacer(Modifier.height(20.dp))
-
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    val rows = listOf(
-                        listOf("1", "2", "3"),
-                        listOf("4", "5", "6"),
-                        listOf("7", "8", "9"),
-                        listOf("C", "0", "⌫")
-                    )
-                    rows.forEach { row ->
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            row.forEach { key ->
-                                Button(
-                                    onClick = {
-                                        when (key) {
-                                            "C" -> otpDigits = listOf("", "", "", "", "", "")
-                                            "⌫" -> {
-                                                val lastIdx = otpDigits.indexOfLast { it.isNotEmpty() }
-                                                if (lastIdx >= 0) {
-                                                    otpDigits = otpDigits.toMutableList().also { it[lastIdx] = "" }
-                                                }
-                                            }
-                                            else -> {
-                                                val firstEmpty = otpDigits.indexOfFirst { it.isEmpty() }
-                                                if (firstEmpty >= 0) {
-                                                    otpDigits = otpDigits.toMutableList().also { it[firstEmpty] = key }
-                                                }
-                                            }
-                                        }
-                                    },
-                                    modifier = Modifier.weight(1f).height(48.dp),
-                                    colors = ButtonDefaults.buttonColors(containerColor = CockpitSurfaceHighlight),
-                                    shape = RoundedCornerShape(10.dp)
+                            otpDigits.forEach { digit ->
+                                Box(
+                                    modifier = Modifier
+                                        .size(46.dp)
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .background(CockpitSurfaceHighlight),
+                                    contentAlignment = Alignment.Center
                                 ) {
-                                    Text(key, color = CockpitTextPrimary, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                                    Text(
+                                        text = digit.ifEmpty { "•" },
+                                        color = if (digit.isNotEmpty()) ElectricCyan else CockpitTextMuted,
+                                        fontSize = 22.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                            }
+                        }
+                        Spacer(Modifier.height(20.dp))
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            val rows = listOf(
+                                listOf("1", "2", "3"),
+                                listOf("4", "5", "6"),
+                                listOf("7", "8", "9"),
+                                listOf("C", "0", "⌫")
+                            )
+                            rows.forEach { row ->
+                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                    row.forEach { key ->
+                                        Button(
+                                            onClick = {
+                                                when (key) {
+                                                    "C" -> otpDigits = listOf("", "", "", "", "", "")
+                                                    "⌫" -> {
+                                                        val lastIdx = otpDigits.indexOfLast { it.isNotEmpty() }
+                                                        if (lastIdx >= 0) {
+                                                            otpDigits = otpDigits.toMutableList().also { it[lastIdx] = "" }
+                                                        }
+                                                    }
+                                                    else -> {
+                                                        val firstEmpty = otpDigits.indexOfFirst { it.isEmpty() }
+                                                        if (firstEmpty >= 0) {
+                                                            otpDigits = otpDigits.toMutableList().also { it[firstEmpty] = key }
+                                                        }
+                                                    }
+                                                }
+                                            },
+                                            modifier = Modifier.weight(1f).height(48.dp),
+                                            colors = ButtonDefaults.buttonColors(containerColor = CockpitSurfaceHighlight),
+                                            shape = RoundedCornerShape(10.dp)
+                                        ) {
+                                            Text(key, color = CockpitTextPrimary, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                                        }
+                                    }
                                 }
                             }
                         }
                     }
+                    Text(
+                        "OTP verification does not start the trip meter. After verification, physically leave the pickup point and confirm departure.",
+                        color = CockpitTextMuted,
+                        fontSize = 12.sp
+                    )
+                }
+
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    CockpitButton(
+                        text = if (isVerifying) "VERIFYING PASSENGER..." else "VERIFY PASSENGER OTP",
+                        onClick = {
+                        val code = otpDigits.joinToString("")
+                        if (code.length == 6 && rideId.isNotBlank()) {
+                            isVerifying = true
+                            DriverRepository.verifyStartOtp(
+                                rideId = rideId,
+                                otp = code,
+                                onSuccess = {
+                                    isVerifying = false
+                                    onShowToast("Passenger verified. Trip remains at pickup until GPS confirms departure.")
+                                },
+                                onFailure = {
+                                    isVerifying = false
+                                    onShowToast("OTP verification failed. Check the code and GPS permission, then retry.")
+                                }
+                            )
+                        } else {
+                            onShowToast("Enter the 6-digit passenger OTP on an active ride")
+                        }
+                    },
+                        enabled = otpDigits.all { it.isNotEmpty() } && !isVerifying,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    CockpitButton(
+                        text = "CANCEL RIDE BEFORE DEPARTURE",
+                        onClick = {
+                            cancellationReason = ""
+                            showCancelDialog = true
+                        },
+                        enabled = !isVerifying && !isCancellingRide,
+                        modifier = Modifier.fillMaxWidth(),
+                        isOutlined = true
+                    )
+                }
+            } else {
+                Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                    CockpitCard(glow = true) {
+                        Text("PASSENGER VERIFIED", color = EmeraldPrimary, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        Spacer(Modifier.height(8.dp))
+                        Text(
+                            "The trip has not started yet.",
+                            color = CockpitTextPrimary,
+                            fontSize = 20.sp,
+                            fontWeight = FontWeight.ExtraBold
+                        )
+                        Spacer(Modifier.height(8.dp))
+                        Text(
+                            "Move the vehicle away from the pickup point. GPS must confirm real movement before navigation and the trip meter start.",
+                            color = CockpitTextMuted,
+                            fontSize = 13.sp
+                        )
+                    }
+                }
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    CockpitButton(
+                        text = if (isConfirmingDeparture) "CHECKING GPS DEPARTURE..." else "START NAVIGATION",
+                        onClick = {
+                        if (!isConfirmingDeparture && rideId.isNotBlank()) {
+                            isConfirmingDeparture = true
+                            DriverRepository.confirmTripDeparture(
+                                rideId = rideId,
+                                onSuccess = {
+                                    isConfirmingDeparture = false
+                                    onShowToast("GPS departure confirmed. Trip navigation started.")
+                                    onTripStarted()
+                                },
+                                onFailure = { message ->
+                                    isConfirmingDeparture = false
+                                    onShowToast(message)
+                                }
+                            )
+                        }
+                    },
+                        enabled = !isConfirmingDeparture && rideId.isNotBlank(),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    CockpitButton(
+                        text = "CANCEL RIDE BEFORE DEPARTURE",
+                        onClick = {
+                            cancellationReason = ""
+                            showCancelDialog = true
+                        },
+                        enabled = !isConfirmingDeparture && !isCancellingRide,
+                        modifier = Modifier.fillMaxWidth(),
+                        isOutlined = true
+                    )
                 }
             }
-
-            CockpitButton(
-                text = if (isVerifying) "VERIFYING OTP..." else "START RIDE",
-                onClick = {
-                    val code = otpDigits.joinToString("")
-                    if (code.length == 6 && rideId.isNotBlank()) {
-                        isVerifying = true
-                        DriverRepository.verifyStartOtp(
-                            rideId = rideId,
-                            otp = code,
-                            onSuccess = {
-                                isVerifying = false
-                                onShowToast("OTP $code verified! Meter is LIVE")
-                                onTripStarted()
-                            },
-                            onFailure = {
-                                isVerifying = false
-                                onShowToast("Invalid Start OTP. Please ask commuter.")
-                            }
-                        )
-                    } else {
-                        onShowToast("Enter 6-digit OTP on an active ride")
-                    }
-                },
-                enabled = otpDigits.all { it.isNotEmpty() } && !isVerifying,
-                modifier = Modifier.fillMaxWidth()
-            )
         }
     }
 }
-
 
 
 /**

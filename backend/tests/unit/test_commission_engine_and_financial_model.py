@@ -10,6 +10,7 @@ from sqlalchemy import select
 
 from backend.application.services.commission_service import CommissionService
 from backend.application.services.payment_service import PaymentService
+from backend.application.services.admin_finance_support_service import AdminFinanceSupportService
 from backend.domain.models.extended_models import AdministrativeAuditLog, CommissionRule
 from backend.domain.models.models import (
     CustomerProfile,
@@ -222,3 +223,45 @@ async def test_cash_payment_100_rupees_at_15_percent_model(db_session):
     by_cat = {e.category: e for e in entries}
     assert by_cat["CASH_TRIP_EARNING"].amount_cents == 10000
     assert by_cat["COMMISSION_RECEIVABLE"].amount_cents == -1500
+
+
+@pytest.mark.asyncio
+async def test_commission_draft_requires_a_different_admin_to_approve(db_session):
+    creator = User(
+        id=str(uuid.uuid4()),
+        phone_number=f"+91{uuid.uuid4().int % 10**10:010d}",
+        full_name="Commission Creator",
+        role="admin",
+    )
+    reviewer = User(
+        id=str(uuid.uuid4()),
+        phone_number=f"+91{uuid.uuid4().int % 10**10:010d}",
+        full_name="Independent Commission Reviewer",
+        role="admin",
+    )
+    db_session.add_all([creator, reviewer])
+    await db_session.flush()
+
+    service = AdminFinanceSupportService(db_session)
+    draft = await service.create_commission_draft(
+        creator.id,
+        category_id=None,
+        percent=15.0,
+        effective_from=None,
+        reason="Test policy draft requiring independent financial approval",
+    )
+
+    with pytest.raises(HTTPException) as self_approval:
+        await service.approve_commission_rule(
+            creator.id, draft["id"], True, "Creator attempts to approve their own draft"
+        )
+    assert self_approval.value.status_code == 403
+    pending = await db_session.get(CommissionRule, draft["id"])
+    assert pending.approval_status == "PENDING"
+    assert pending.is_active is False
+
+    approved = await service.approve_commission_rule(
+        reviewer.id, draft["id"], True, "Independent admin reviewed and approved this policy"
+    )
+    assert approved["approval_status"] == "ACTIVE"
+    assert approved["is_active"] is True

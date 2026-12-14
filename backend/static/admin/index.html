@@ -1294,14 +1294,16 @@
 
             <!-- SUBSECTION 3: COMMISSION RULES VERSIONING -->
             <div id="payout-subpanel-commission" class="hidden space-y-6">
+                <div class="rounded-xl border border-amber-glow/30 bg-amber-dim/20 p-3 text-xs text-amber-200">
+                    Production ride completion stays protected until an approved commission version is active. The creator cannot approve their own draft; no commission percentage is assumed or auto-deployed.
+                </div>
                 <div class="grid grid-cols-1 lg:grid-cols-3 gap-6">
                     <div class="glass-card p-5 rounded-2xl border border-border space-y-4 lg:col-span-1">
                         <h3 class="text-sm font-bold text-white flex items-center gap-2">
                             <i data-lucide="plus-circle" class="w-4 h-4 text-purple-400"></i> Draft New Commission
                             Version
                         </h3>
-                        <p class="text-xs text-slate-400">All commission rule changes are version-controlled and
-                            immutable in audit history.</p>
+                        <p class="text-xs text-slate-400">All commission changes are versioned. A different administrator must independently approve a draft before it becomes active.</p>
 
                         <div class="space-y-3">
                             <div>
@@ -1319,7 +1321,7 @@
                             </div>
                             <button onclick="submitNewCommissionRule()"
                                 class="w-full py-2.5 rounded-xl bg-purple-600 hover:bg-purple-500 text-white font-bold text-xs transition-all shadow-lg shadow-purple-600/20">
-                                Deploy Commission Rule to Live Fleet
+                                Submit for Independent Admin Review
                             </button>
                         </div>
                     </div>
@@ -8282,8 +8284,11 @@
                 if (status === "ACTIVE") badge = '<span class="px-2 py-0.5 rounded-md bg-emerald-dim text-emerald-glow font-mono text-[10px] font-bold">ACTIVE</span>';
                 if (status === "APPROVED") badge = '<span class="px-2 py-0.5 rounded-md bg-cyan-dim text-cyan-glow font-mono text-[10px] font-bold">APPROVED · SCHEDULED</span>';
                 if (status === "REJECTED") badge = '<span class="px-2 py-0.5 rounded-md bg-crimson-dim text-crimson-glow font-mono text-[10px] font-bold">REJECTED</span>';
+                const createdByCurrentAdmin = Boolean(c.created_by && STATE.adminUser?.id && String(c.created_by) === String(STATE.adminUser.id));
                 const actions = status === "PENDING"
-                    ? `<div class="flex gap-1"><button onclick="reviewCommissionRule('${c.id}', true)" class="px-2 py-1 rounded bg-emerald-dim text-emerald-glow">Approve</button><button onclick="reviewCommissionRule('${c.id}', false)" class="px-2 py-1 rounded bg-crimson-dim text-crimson-glow">Reject</button></div>`
+                    ? (createdByCurrentAdmin
+                        ? `<span class="text-amber-glow text-[10px]">Awaiting a different admin</span>`
+                        : `<div class="flex gap-1"><button onclick="reviewCommissionRule('${c.id}', true)" class="px-2 py-1 rounded bg-emerald-dim text-emerald-glow">Approve</button><button onclick="reviewCommissionRule('${c.id}', false)" class="px-2 py-1 rounded bg-crimson-dim text-crimson-glow">Reject</button></div>`)
                     : `<span class="text-slate-500">—</span>`;
                 tr.innerHTML = `
                     <td class="py-2.5 px-3 font-mono font-bold text-white">v${c.version || "?"}</td>
@@ -8333,7 +8338,7 @@
                 showToast('Regulatory justification must be at least 12 characters', 'error');
                 return;
             }
-            showToast(`Drafting Commission Rule (${percent}%)...`);
+            showToast(`Submitting commission draft (${percent}%) for independent review...`);
             try {
                 const headers = { 'Content-Type': 'application/json' };
                 if (STATE.adminToken) headers['Authorization'] = `Bearer ${STATE.adminToken}`;
@@ -8348,7 +8353,7 @@
                     })
                 });
                 if (res.ok) {
-                    showToast(`New Commission Rule draft (${percent}%) created successfully!`);
+                    showToast(`Commission draft (${percent}%) submitted. A different administrator must approve it before activation.`);
                     document.getElementById('new-commission-reason').value = '';
                     await loadCommissionsData();
                 } else {

@@ -1596,6 +1596,7 @@ object DriverRepository {
             try {
                 val res = DriverNetworkClient.apiService.startTripWithOtp(rideId, StartTripOtpRequest(otpCode = otp))
                 if (res.isSuccessful) {
+                    _activeRide.value = _activeRide.value?.takeIf { it.id == rideId }?.copy(status = "ARRIVED", otpVerified = true)
                     fetchActiveRide()
                     withContext(Dispatchers.Main) { onSuccess() }
                 } else {
@@ -1606,6 +1607,75 @@ object DriverRepository {
             } catch (e: Exception) {
                 Log.e(TAG, "Exception calling startTripWithOtp: ${e.message}")
                 withContext(Dispatchers.Main) { onFailure() }
+            }
+        }
+    }
+
+    fun confirmTripDeparture(
+        rideId: String,
+        onSuccess: () -> Unit,
+        onFailure: (String) -> Unit
+    ) {
+        if (rideId.isBlank()) {
+            onFailure("Active ride is unavailable. Refresh the ride and retry.")
+            return
+        }
+        scope.launch {
+            try {
+                val response = DriverNetworkClient.apiService.confirmTripDeparture(rideId)
+                if (response.isSuccessful) {
+                    _activeRide.value = _activeRide.value?.takeIf { it.id == rideId }?.copy(status = "IN_PROGRESS", otpVerified = true)
+                    fetchActiveRide()
+                    withContext(Dispatchers.Main) { onSuccess() }
+                } else {
+                    val body = response.errorBody()?.string().orEmpty()
+                    val detail = runCatching {
+                        org.json.JSONObject(body).optString("detail").takeIf { it.isNotBlank() }
+                    }.getOrNull() ?: "Could not confirm departure (HTTP ${response.code()})."
+                    withContext(Dispatchers.Main) { onFailure(detail) }
+                }
+            } catch (error: Exception) {
+                Log.e(TAG, "confirmTripDeparture failed: ${error.message}")
+                withContext(Dispatchers.Main) { onFailure("Network error while confirming departure. Keep the ride at pickup and retry.") }
+            }
+        }
+    }
+
+    fun cancelRideBeforeDeparture(
+        rideId: String,
+        reason: String,
+        onSuccess: () -> Unit,
+        onFailure: (String) -> Unit
+    ) {
+        if (rideId.isBlank()) {
+            onFailure("Active ride is unavailable. Refresh the ride and retry.")
+            return
+        }
+        if (reason.trim().length < 3) {
+            onFailure("Enter a cancellation reason of at least 3 characters.")
+            return
+        }
+        scope.launch {
+            try {
+                val response = DriverNetworkClient.apiService.cancelRideBeforeDeparture(
+                    rideId,
+                    CancelRideRequest(reason = reason.trim())
+                )
+                if (response.isSuccessful) {
+                    clearActiveRide()
+                    DriverWebSocketClient.disconnectRideTracking()
+                    fetchActiveRide()
+                    withContext(Dispatchers.Main) { onSuccess() }
+                } else {
+                    val body = response.errorBody()?.string().orEmpty()
+                    val detail = runCatching {
+                        org.json.JSONObject(body).optString("detail").takeIf { it.isNotBlank() }
+                    }.getOrNull() ?: "Could not cancel ride (HTTP ${response.code()})."
+                    withContext(Dispatchers.Main) { onFailure(detail) }
+                }
+            } catch (error: Exception) {
+                Log.e(TAG, "cancelRideBeforeDeparture failed: ${error.message}")
+                withContext(Dispatchers.Main) { onFailure("Network error while cancelling the ride. Verify ride status before retrying.") }
             }
         }
     }

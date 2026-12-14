@@ -345,8 +345,8 @@ async def test_full_auth_and_ride_lifecycle_with_concurrency(db_session, monkeyp
             await db_session.commit()
 
             live_locations = LiveLocationService(db=db_session)
-            await live_locations.ingest_driver_location(drv1_prof.id, 18.9217, 72.8332, is_online=True)
-            await live_locations.ingest_driver_location(drv2_prof.id, 18.9217, 72.8332, is_online=True)
+            await live_locations.ingest_driver_location(drv1_prof.id, 18.9217, 72.8332, accuracy_m=5.0, is_online=True)
+            await live_locations.ingest_driver_location(drv2_prof.id, 18.9217, 72.8332, accuracy_m=5.0, is_online=True)
             # Simulate the Driver app's explicit duty switch; GPS alone is not online authority.
             for candidate_headers in (drv1_headers, drv2_headers):
                 availability_resp = await client.post(
@@ -366,6 +366,10 @@ async def test_full_auth_and_ride_lifecycle_with_concurrency(db_session, monkeyp
             assert 409 in statuses
 
             winning_headers = drv1_headers if accept_resp1.status_code == 200 else drv2_headers
+            winning_driver_id = drv1_prof.id if accept_resp1.status_code == 200 else drv2_prof.id
+            await live_locations.ingest_driver_location(
+                winning_driver_id, 18.9217, 72.8332, accuracy_m=5.0, is_online=True, is_busy=True
+            )
 
             # 7. Driver Arrives
             arrive_resp = await client.post(f"/api/v1/rides/{ride_id}/arrive", headers=winning_headers)
@@ -378,7 +382,15 @@ async def test_full_auth_and_ride_lifecycle_with_concurrency(db_session, monkeyp
 
             good_start = await client.post(f"/api/v1/rides/{ride_id}/start", json={"otp_code": trip_otp}, headers=winning_headers)
             assert good_start.status_code == 200
-            assert good_start.json()["status"] == "IN_PROGRESS"
+            assert good_start.json()["status"] == "ARRIVED"
+            assert good_start.json()["otp_verified"] is True
+
+            await live_locations.ingest_driver_location(
+                winning_driver_id, 18.9227, 72.8332, accuracy_m=5.0, speed_mps=3.0, is_online=True, is_busy=True
+            )
+            depart_resp = await client.post(f"/api/v1/rides/{ride_id}/depart", headers=winning_headers)
+            assert depart_resp.status_code == 200, depart_resp.text
+            assert depart_resp.json()["status"] == "IN_PROGRESS"
 
             # 9. Driver Finishes Trip
             finish_resp = await client.post(f"/api/v1/rides/{ride_id}/finish", json={

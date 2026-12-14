@@ -690,6 +690,16 @@ async def start_trip(
         otp_code=payload.otp_code
     )
 
+@router.post("/{ride_id}/depart")
+async def confirm_trip_departure(
+    ride_id: str,
+    user: User = Depends(get_current_driver),
+    db: AsyncSession = Depends(get_db),
+):
+    """Start the trip meter only after the driver physically departs pickup."""
+    return await RideService(db).confirm_trip_departure(driver_user_id=user.id, ride_id=ride_id)
+
+
 @router.post("/{ride_id}/finish")
 async def finish_trip(
     ride_id: str,
