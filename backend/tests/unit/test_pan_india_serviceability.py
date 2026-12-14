@@ -13,6 +13,7 @@ from backend.application.services.admin_service import AdminService
 from backend.application.services.auth_service import AuthService
 from backend.application.services.driver_eligibility_service import DriverEligibilityService
 from backend.application.services.fare_service import FareRuleNotFoundError, FareService
+from backend.application.services.mapbox_modular_services import MapRoutingService
 from backend.application.services.ride_service import RideService
 from backend.application.services.service_area_service import ServiceAreaService
 from backend.application.services.smart_dispatch_service import SmartDispatchService
@@ -36,8 +37,39 @@ from backend.domain.models import (
     Vehicle,
     VehicleCategory,
 )
-RouteResult = SimpleNamespace
 from backend.main import app
+
+
+RouteResult = SimpleNamespace
+
+
+def _mapbox_route_payload(
+    origin,
+    destination,
+    *,
+    distance_km: float,
+    duration_minutes: float,
+    polyline: str,
+    provider: str = "MAPBOX_DIRECTIONS_V5",
+):
+    route = {
+        "distance_km": distance_km,
+        "duration_minutes": duration_minutes,
+        "polyline": polyline,
+        "provider": provider,
+        "route_label": "Test road route",
+        "points": [
+            {"latitude": float(origin[0]), "longitude": float(origin[1])},
+            {"latitude": float(destination[0]), "longitude": float(destination[1])},
+        ],
+        "steps": [],
+    }
+    return {
+        **route,
+        "success": True,
+        "routes": [route],
+        "alternatives": [],
+    }
 
 
 def _rect_poly(lat_min: float, lng_min: float, lat_max: float, lng_max: float) -> str:
@@ -284,20 +316,17 @@ async def test_05_booking_across_two_active_service_areas_hajipur_to_patna(db_se
     ))
     await db_session.commit()
 
-    async def _fake_route(plat, plng, dlat, dlng):
-        return RouteResult(
+    async def _fake_route(_routing_service, origin, destination, intermediate_stops=None, *, alternatives=False, allow_estimated_fallback=True):
+        assert allow_estimated_fallback is False
+        return _mapbox_route_payload(
+            origin, destination,
             distance_km=14.5,
             duration_minutes=32.0,
             polyline="hajipur_patna_poly",
-            provider="MAPBOX_DIRECTIONS_V5",
-            points=[
-                {"latitude": plat, "longitude": plng},
-                {"latitude": dlat, "longitude": dlng},
-            ],
         )
 
+    monkeypatch.setattr(MapRoutingService, "calculate_route", _fake_route)
     svc = FareService(db_session)
-    svc.maps_provider = type("M", (), {"get_route": staticmethod(_fake_route)})()
 
     # Exact Hajipur Colony Road -> Patna Junction route
     est = await svc.calculate_estimate(cat.id, 25.6907, 85.2223, 25.5941, 85.1376)
@@ -389,11 +418,17 @@ async def test_08_booking_beyond_configured_distance_limits_rejected(db_session:
     ))
     await db_session.commit()
 
-    async def _long_route(plat, plng, dlat, dlng):
-        return RouteResult(distance_km=18.0, duration_minutes=45.0, polyline="long_poly")
+    async def _long_route(_routing_service, origin, destination, intermediate_stops=None, *, alternatives=False, allow_estimated_fallback=True):
+        assert allow_estimated_fallback is False
+        return _mapbox_route_payload(
+            origin, destination,
+            distance_km=18.0,
+            duration_minutes=45.0,
+            polyline="long_poly",
+        )
 
+    monkeypatch.setattr(MapRoutingService, "calculate_route", _long_route)
     svc = FareService(db_session)
-    svc.maps_provider = type("M", (), {"get_route": staticmethod(_long_route)})()
 
     with pytest.raises(HTTPException) as exc:
         await svc.calculate_estimate(cat.id, 25.5941, 85.1376, 25.6100, 85.1500)
@@ -531,7 +566,7 @@ async def test_14_cross_area_dispatch_isolation(db_session: AsyncSession):
 
 
 @pytest.mark.asyncio
-async def test_15_correct_decimal_fare_calculation_for_valid_inter_area_journey(db_session: AsyncSession):
+async def test_15_correct_decimal_fare_calculation_for_valid_inter_area_journey(db_session: AsyncSession, monkeypatch):
     """Exact Decimal math for corridor override, surcharge, multiplier, surge, and tax."""
     cat = await _get_standard_category(db_session)
     db_session.add(MultiCityOperatingConfig(
@@ -578,20 +613,17 @@ async def test_15_correct_decimal_fare_calculation_for_valid_inter_area_journey(
     db_session.add(corridor)
     await db_session.commit()
 
-    async def _exact_route(plat, plng, dlat, dlng):
-        return RouteResult(
+    async def _exact_route(_routing_service, origin, destination, intermediate_stops=None, *, alternatives=False, allow_estimated_fallback=True):
+        assert allow_estimated_fallback is False
+        return _mapbox_route_payload(
+            origin, destination,
             distance_km=12.5,
             duration_minutes=30.0,
             polyline="corridor_poly",
-            provider="MAPBOX_DIRECTIONS_V5",
-            points=[
-                {"latitude": plat, "longitude": plng},
-                {"latitude": dlat, "longitude": dlng},
-            ],
         )
 
+    monkeypatch.setattr(MapRoutingService, "calculate_route", _exact_route)
     svc = FareService(db_session)
-    svc.maps_provider = type("M", (), {"get_route": staticmethod(_exact_route)})()
 
     est = await svc.calculate_estimate(cat.id, 25.6907, 85.2223, 25.5941, 85.1376)
     # Per-km/per-minute are split by the road polyline's share in each district;

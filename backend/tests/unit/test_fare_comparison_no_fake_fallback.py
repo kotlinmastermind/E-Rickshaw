@@ -13,6 +13,7 @@ from fastapi import HTTPException
 
 from backend.main import app
 from backend.application.services.fare_service import FareService
+from backend.application.services.mapbox_modular_services import MapRoutingService
 from backend.application.services.ride_service import RideService
 from backend.application.services.payment_service import PaymentService
 from backend.application.services.admin_governance_service import AdminGovernanceService
@@ -1720,22 +1721,26 @@ async def test_compare_all_classes_reuses_single_route_lookup_across_categories(
 
     route_calls = 0
 
-    async def fake_route(*args, **kwargs):
+    async def fake_route(_routing_service, origin, destination, intermediate_stops=None, *, alternatives=False, allow_estimated_fallback=True):
+        assert allow_estimated_fallback is False
         nonlocal route_calls
         route_calls += 1
-        return SimpleNamespace(
-            distance_km=5.0,
-            duration_minutes=12.0,
-            polyline="}_cxCqxmfO??",
-            provider="OSRM_WORLDWIDE_DRIVING",
-            points=[
-                {"latitude": 20.10, "longitude": 73.15},
-                {"latitude": 20.20, "longitude": 73.20},
+        route = {
+            "distance_km": 5.0,
+            "duration_minutes": 12.0,
+            "polyline": "}_cxCqxmfO??",
+            "provider": "OSRM_ROAD_FALLBACK",
+            "route_label": "Test road route",
+            "points": [
+                {"latitude": float(origin[0]), "longitude": float(origin[1])},
+                {"latitude": float(destination[0]), "longitude": float(destination[1])},
             ],
-        )
+            "steps": [],
+        }
+        return {**route, "success": True, "routes": [route], "alternatives": []}
 
     service = FareService(db_session)
-    monkeypatch.setattr(service.maps_provider, "get_route", fake_route)
+    monkeypatch.setattr(MapRoutingService, "calculate_route", fake_route)
     results = await service.compare_all_classes(20.10, 73.15, 20.20, 73.20)
     codes = [item["code"] for item in results]
     assert cat1.code in codes
