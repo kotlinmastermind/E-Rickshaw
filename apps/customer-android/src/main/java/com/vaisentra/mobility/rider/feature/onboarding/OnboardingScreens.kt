@@ -770,79 +770,13 @@ fun CustomerKycDocumentsScreen(onNavigate: (String) -> Unit) {
     }
 }
 
-// Screen 6: Passkey & Hardware Biometric Enrolment
-
-
+// Screen 6: Secure biometric passkey enrollment
+//
+// Passkey registration remains fail-closed on the backend until real Android
+// Credential Manager/WebAuthn attestation and signature verification ship.
+// Do not prompt for a fingerprint and then submit fabricated credential data.
 @Composable
 fun BiometricEnrolScreen(onNavigate: (String) -> Unit) {
-
-    val context = LocalContext.current
-    val scope = rememberCoroutineScope()
-    var isLoading by remember { mutableStateOf(false) }
-
-    fun enrollWithSystemBiometric() {
-        val activity = context as? FragmentActivity
-        if (activity == null) {
-            DialogController.showToast("MainActivity must extend FragmentActivity")
-            return
-        }
-
-        val biometricManager = BiometricManager.from(context)
-        val canAuth = biometricManager.canAuthenticate(
-            BiometricManager.Authenticators.BIOMETRIC_STRONG or
-                    BiometricManager.Authenticators.BIOMETRIC_WEAK
-        )
-
-        if (canAuth != BiometricManager.BIOMETRIC_SUCCESS) {
-            DialogController.showToast("Please enable Fingerprint or Face Unlock in device settings.")
-            return
-        }
-
-        val executor = ContextCompat.getMainExecutor(context)
-        val biometricPrompt = BiometricPrompt(
-            activity,
-            executor,
-            object : BiometricPrompt.AuthenticationCallback() {
-                override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
-                    super.onAuthenticationSucceeded(result)
-                    scope.launch {
-                        isLoading = true
-                        val credId = "passkey-${java.util.UUID.randomUUID()}"
-                        val pubKey = "android-keystore-${android.os.Build.MODEL}-${System.currentTimeMillis()}"
-
-                        val apiResult = RiderRepository.registerPasskey(credId, pubKey)
-                        isLoading = false
-
-                        apiResult.onSuccess {
-                            DialogController.showToast("Biometric Passkey registered successfully!")
-                            onNavigate("map_home")
-                        }.onFailure { err ->
-                            DialogController.showToast("Server Error: ${err.message}")
-                        }
-                    }
-                }
-
-                override fun onAuthenticationError(errorCode: Int, errString: CharSequence) {
-                    super.onAuthenticationError(errorCode, errString)
-                    DialogController.showToast("Cancelled: $errString")
-                }
-
-                override fun onAuthenticationFailed() {
-                    super.onAuthenticationFailed()
-                    DialogController.showToast("Biometric not recognized. Try again.")
-                }
-            }
-        )
-
-        val promptInfo = BiometricPrompt.PromptInfo.Builder()
-            .setTitle("Hardware Passkey")
-            .setSubtitle("Verify Fingerprint or Face ID")
-            .setNegativeButtonText("Cancel")
-            .build()
-
-        biometricPrompt.authenticate(promptInfo)
-    }
-
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -854,8 +788,8 @@ fun BiometricEnrolScreen(onNavigate: (String) -> Unit) {
         verticalArrangement = Arrangement.SpaceBetween
     ) {
         NeoHeader(
-            title = "Hardware Passkey",
-            subtitle = "Biometric 1-Tap Authorization",
+            title = "Biometric Passkey",
+            subtitle = "Secure device authentication",
             onBack = { onNavigate("auth_kyc") }
         )
 
@@ -871,30 +805,24 @@ fun BiometricEnrolScreen(onNavigate: (String) -> Unit) {
             }
             Spacer(modifier = Modifier.height(24.dp))
             Text(
-                text = "Biometric Face ID / Fingerprint",
+                text = "Fingerprint is ready on your device",
                 color = TextWhite,
                 fontSize = 20.sp,
                 fontWeight = FontWeight.Bold
             )
-            Spacer(modifier = Modifier.height(8.dp))
+            Spacer(modifier = Modifier.height(12.dp))
             Text(
-                text = "Encrypt ride tokens in Android Keystore with zero SMS delays.",
+                text = "Vaisentra Passkey enrollment is temporarily unavailable while secure server-side cryptographic verification is being completed. Your device fingerprint has not been registered with your Vaisentra account. You can continue using OTP sign-in.",
                 color = TextMuted,
                 fontSize = 13.sp,
                 textAlign = androidx.compose.ui.text.style.TextAlign.Center,
-                modifier = Modifier.padding(horizontal = 24.dp)
+                modifier = Modifier.padding(horizontal = 12.dp)
             )
         }
 
         Column(modifier = Modifier.fillMaxWidth()) {
             NeoButton(
-                text = if (isLoading) "Syncing with Server..." else "Enrol Biometric Passkey",
-                onClick = { if (!isLoading) enrollWithSystemBiometric() }
-            )
-            Spacer(modifier = Modifier.height(10.dp))
-            NeoButton(
-                text = "Skip to Home",
-                backgroundColor = SurfaceDark,
+                text = "Continue to Home",
                 onClick = { onNavigate("map_home") }
             )
             Spacer(modifier = Modifier.height(16.dp))

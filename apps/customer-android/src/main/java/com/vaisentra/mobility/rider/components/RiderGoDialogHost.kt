@@ -901,33 +901,19 @@ private fun GpsCalibrationPopup() {
 // 14. Biometric Passkey
 @Composable
 private fun BiometricPasskeyPopup() {
-    val scope = rememberCoroutineScope()
-    var isEnrolling by remember { mutableStateOf(false) }
-
     NeoCard {
-        Text(text = "🛡️ Enable Biometric Passkey", color = TextWhite, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+        Text(text = "🛡️ Biometric Passkey", color = TextWhite, fontSize = 18.sp, fontWeight = FontWeight.Bold)
         Spacer(modifier = Modifier.height(8.dp))
-        Text(text = "Use Fingerprint or Face ID for instant 1-tap ride authorization without SMS OTP delays.", color = TextMuted, fontSize = 13.sp)
-        Spacer(modifier = Modifier.height(16.dp))
-        NeoButton(
-            text = if (isEnrolling) "Enrolling Passkey..." else "Enrol Hardware Biometrics",
-            backgroundColor = SapphirePrimary,
-            enabled = !isEnrolling,
-            onClick = {
-                isEnrolling = true
-                scope.launch {
-                    val res = withContext(Dispatchers.IO) {
-                        RiderRepository.registerPasskey("passkey-hw-cred-modal", "secp256r1-public-key-blob")
-                    }
-                    isEnrolling = false
-                    if (res.isSuccess) {
-                        DialogController.dismiss()
-                        DialogController.showToast("Biometric Passkey Enrolled!")
-                    } else {
-                        DialogController.showToast("Enrollment failed: ${res.exceptionOrNull()?.message ?: "Please retry"}")
-                    }
-                }
-            }
+        Text(
+            text = "Passkey enrollment is temporarily unavailable while secure server-side cryptographic verification is being completed. Fingerprint verification on this device alone does not register a secure account passkey.",
+            color = TextMuted,
+            fontSize = 13.sp
+        )
+        Spacer(modifier = Modifier.height(12.dp))
+        Text(
+            text = "Continue using your existing OTP sign-in. Passkey enrollment will be enabled after the complete cryptographic flow is verified.",
+            color = TextMuted,
+            fontSize = 12.sp
         )
     }
 }
