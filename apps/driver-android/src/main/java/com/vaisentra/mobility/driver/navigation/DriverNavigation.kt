@@ -828,7 +828,8 @@ fun DriverNavigation() {
                 PickupNavScreen(
                     onNavigateBack = { router.returnToDutyDashboard() },
                     onArrived = { router.navigateTo(DriverScreen.ARRIVED_PICKUP) },
-                    onShowToast = { showToast(it) }
+                    onShowToast = { showToast(it) },
+                    onOpenChat = { router.navigateTo(DriverScreen.RIDE_CHAT) }
                 )
             }
 
