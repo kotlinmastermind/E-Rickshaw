@@ -8,7 +8,7 @@ from sqlalchemy import select, desc, func, or_, and_, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from backend.infrastructure.database.session import get_db
-from backend.api.deps import get_current_admin
+from backend.api.deps import get_current_admin, get_current_super_admin
 from backend.domain.state_machine.ride_state_machine import ACTIVE_RIDE_STATUSES
 from backend.domain.models import (
     User, Session, DriverProfile, CustomerProfile, Ride, VehicleCategory,
@@ -1582,10 +1582,14 @@ class VerifyPointPayload(BaseModel):
 
 class CommissionRulePayload(BaseModel):
     rule_name: str
-    category_id: Optional[str] = None
+    category_id: str = Field(..., min_length=1, max_length=36)
     commission_percentage: float = Field(..., ge=0.0, le=100.0)
     fixed_cut_cents: int = 0
     reason: str = Field(..., min_length=12, max_length=1000)
+
+
+class CommissionReviewerAccessPayload(BaseModel):
+    enabled: bool
 
 class CommissionRuleReviewPayload(BaseModel):
     approve: bool
@@ -2556,16 +2560,190 @@ async def settle_payout(
     return {"status": payout.status, "payout_id": payout.id, "settlement_reference": payout.payout_reference}
 
 # 7. Commission Settings
+@router.get("/commissions/access")
+async def get_commission_management_access(
+    admin: User = Depends(get_current_admin),
+    db: AsyncSession = Depends(get_db),
+):
+    """Return commission console capabilities and the live category catalogue."""
+    assigned_role_ids = (
+        await db.execute(select(AdminUserRole.role_id).where(AdminUserRole.user_id == admin.id))
+    ).scalars().all()
+    role_rows = (
+        await db.execute(select(AdminRole).where(AdminRole.id.in_(assigned_role_ids)))
+    ).scalars().all() if assigned_role_ids else []
+    can_manage = any(bool(role.is_superuser) for role in role_rows)
+
+    categories = (
+        await db.execute(
+            select(VehicleCategory)
+            .where(VehicleCategory.is_active.is_(True))
+            .order_by(VehicleCategory.sort_order.asc(), VehicleCategory.name.asc())
+        )
+    ).scalars().all()
+    return {
+        "can_manage": can_manage,
+        "can_review": True,
+        "categories": [
+            {"id": category.id, "code": category.code, "name": category.name}
+            for category in categories
+        ],
+    }
+
+
+@router.get("/commissions/reviewers")
+async def list_commission_reviewers(
+    admin: User = Depends(get_current_super_admin),
+    db: AsyncSession = Depends(get_db),
+):
+    """List active, non-superuser admins and their separate commission-review access."""
+    reviewer_role = (
+        await db.execute(
+            select(AdminRole).where(
+                AdminRole.name == "Commission Reviewer",
+                AdminRole.is_superuser.is_(False),
+            )
+        )
+    ).scalar_one_or_none()
+    if reviewer_role is None:
+        raise HTTPException(status_code=503, detail="Commission Reviewer role is not provisioned.")
+
+    assigned_ids = (
+        await db.execute(
+            select(AdminUserRole.user_id).where(AdminUserRole.role_id == reviewer_role.id)
+        )
+    ).scalars().all()
+    superuser_ids = (
+        select(AdminUserRole.user_id)
+        .join(AdminRole, AdminRole.id == AdminUserRole.role_id)
+        .where(AdminRole.is_superuser.is_(True))
+    )
+    candidates = (
+        await db.execute(
+            select(User)
+            .where(
+                func.lower(User.role) == "admin",
+                User.is_active.is_(True),
+                User.id != admin.id,
+                User.id.not_in(superuser_ids),
+            )
+            .order_by(User.full_name.asc(), User.id.asc())
+        )
+    ).scalars().all()
+    assigned = set(assigned_ids)
+    return [
+        {
+            "user_id": candidate.id,
+            "full_name": candidate.full_name,
+            "email": candidate.email,
+            "is_commission_reviewer": candidate.id in assigned,
+        }
+        for candidate in candidates
+    ]
+
+
+@router.put("/commissions/reviewers/{user_id}")
+async def update_commission_reviewer_access(
+    user_id: str,
+    payload: CommissionReviewerAccessPayload,
+    admin: User = Depends(get_current_super_admin),
+    db: AsyncSession = Depends(get_db),
+):
+    """Grant/revoke only the Commission Reviewer role; preserve all other roles."""
+    if user_id == admin.id:
+        raise HTTPException(status_code=409, detail="The Super Administrator cannot assign commission review access to their own account.")
+
+    candidate = (
+        await db.execute(
+            select(User).where(
+                User.id == user_id,
+                func.lower(User.role) == "admin",
+                User.is_active.is_(True),
+            )
+        )
+    ).scalar_one_or_none()
+    if candidate is None:
+        raise HTTPException(status_code=404, detail="Active administrator account not found.")
+
+    is_superuser = (
+        await db.execute(
+            select(AdminUserRole.id)
+            .join(AdminRole, AdminRole.id == AdminUserRole.role_id)
+            .where(AdminUserRole.user_id == user_id, AdminRole.is_superuser.is_(True))
+            .limit(1)
+        )
+    ).scalar_one_or_none()
+    if is_superuser:
+        raise HTTPException(status_code=409, detail="Super Administrators do not need a separate reviewer assignment.")
+
+    reviewer_role = (
+        await db.execute(
+            select(AdminRole).where(
+                AdminRole.name == "Commission Reviewer",
+                AdminRole.is_superuser.is_(False),
+            )
+        )
+    ).scalar_one_or_none()
+    if reviewer_role is None:
+        raise HTTPException(status_code=503, detail="Commission Reviewer role is not provisioned.")
+
+    assignment = (
+        await db.execute(
+            select(AdminUserRole).where(
+                AdminUserRole.user_id == user_id,
+                AdminUserRole.role_id == reviewer_role.id,
+            )
+        )
+    ).scalar_one_or_none()
+
+    changed = False
+    if payload.enabled and assignment is None:
+        db.add(AdminUserRole(user_id=user_id, role_id=reviewer_role.id, assigned_by=admin.id))
+        changed = True
+    elif not payload.enabled and assignment is not None:
+        await db.delete(assignment)
+        changed = True
+
+    if changed:
+        from backend.application.services.admin_finance_support_service import AdminFinanceSupportService
+        AdminFinanceSupportService(db).audit(
+            admin.id,
+            "COMMISSION_REVIEWER_ACCESS_GRANTED" if payload.enabled else "COMMISSION_REVIEWER_ACCESS_REVOKED",
+            "admin_user_roles",
+            user_id,
+            {"role_id": reviewer_role.id, "role_name": reviewer_role.name, "enabled": payload.enabled},
+        )
+        await db.commit()
+
+    return {
+        "user_id": user_id,
+        "is_commission_reviewer": payload.enabled,
+        "changed": changed,
+    }
+
+
 @router.post("/commissions")
 async def create_commission_rule(
     payload: CommissionRulePayload,
-    admin: User = Depends(get_current_admin),
+    admin: User = Depends(get_current_super_admin),
     db: AsyncSession = Depends(get_db)
 ):
+    category = await db.get(VehicleCategory, payload.category_id)
+    if category is None or not category.is_active:
+        raise HTTPException(status_code=404, detail="Active vehicle category not found.")
+
     from backend.application.services.admin_finance_support_service import AdminFinanceSupportService
     rule = await AdminFinanceSupportService(db).create_commission_draft(
-        admin.id, payload.category_id, payload.commission_percentage, None, payload.reason)
-    return {"status": "PENDING_APPROVAL", "rule_id": rule["id"], "version": rule["version"], "commission_percentage": payload.commission_percentage}
+        admin.id, category.id, payload.commission_percentage, None, payload.reason)
+    return {
+        "status": "PENDING_APPROVAL",
+        "rule_id": rule["id"],
+        "version": rule["version"],
+        "category_id": category.id,
+        "category_name": category.name,
+        "commission_percentage": payload.commission_percentage,
+    }
+
 
 @router.get("/commissions")
 async def list_commission_rules(
@@ -2574,7 +2752,29 @@ async def list_commission_rules(
 ):
     from backend.application.services.admin_finance_support_service import AdminFinanceSupportService
     rules = await AdminFinanceSupportService(db).commission_rules()
-    return [{**r, "commission_percentage": r["commission_percent"]} for r in rules]
+    category_ids = {rule.get("category_id") for rule in rules if rule.get("category_id")}
+    category_names = {}
+    if category_ids:
+        category_rows = (
+            await db.execute(
+                select(VehicleCategory.id, VehicleCategory.name, VehicleCategory.code)
+                .where(VehicleCategory.id.in_(category_ids))
+            )
+        ).all()
+        category_names = {
+            category_id: {"name": name, "code": code}
+            for category_id, name, code in category_rows
+        }
+    return [
+        {
+            **rule,
+            "commission_percentage": rule["commission_percent"],
+            "category_name": category_names.get(rule.get("category_id"), {}).get("name"),
+            "category_code": category_names.get(rule.get("category_id"), {}).get("code"),
+        }
+        for rule in rules
+    ]
+
 
 @router.post("/commissions/{rule_id}/review")
 async def review_commission_rule(
@@ -3698,3 +3898,4 @@ async def reject_driver_service_area_request(
     ))
     await db.commit()
     return {"request_id": request.id, "status": request.status, "admin_response": request.admin_response}
+

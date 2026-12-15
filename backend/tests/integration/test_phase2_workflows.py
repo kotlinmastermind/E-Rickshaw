@@ -1,5 +1,6 @@
 import pytest
 import httpx
+from sqlalchemy import select
 from httpx import ASGITransport
 from backend.main import app
 
@@ -90,7 +91,7 @@ async def test_phase2_customer_and_admin_workflows(db_session):
 
         # 5. Authenticate Admin
         from datetime import datetime, timezone, timedelta
-        from backend.domain.models import User, Session
+        from backend.domain.models import User, Session, AdminRole, AdminUserRole, VehicleCategory
         from backend.infrastructure.security.crypto import hash_password, create_jwt_token, hash_secret, generate_secure_otp
         from backend.api.deps import get_current_admin
 
@@ -107,7 +108,14 @@ async def test_phase2_customer_and_admin_workflows(db_session):
             mfa_enabled=True
         )
         db_session.add(admin_user)
+        super_admin_role = AdminRole(
+            name="Phase2 Super Administrator",
+            description="Integration test Super Admin role",
+            is_superuser=True,
+        )
+        db_session.add(super_admin_role)
         await db_session.flush()
+        db_session.add(AdminUserRole(user_id=admin_user.id, role_id=super_admin_role.id))
 
         admin_sess = Session(
             user_id=admin_user.id,
@@ -171,13 +179,21 @@ async def test_phase2_customer_and_admin_workflows(db_session):
             }, headers=admin_headers)
             assert surge_resp.status_code == 200
 
+            standard_category = (
+                await db_session.execute(
+                    select(VehicleCategory).where(VehicleCategory.code == "E_RICKSHAW_STANDARD")
+                )
+            ).scalar_one()
             comm_resp = await client.post("/api/v1/admin/commissions", json={
-                "rule_name": "Standard Fleet Take-Rate",
+                "rule_name": "Standard E-Rickshaw Platform Commission",
+                "category_id": standard_category.id,
                 "commission_percentage": 20.0,
                 "fixed_cut_cents": 0,
                 "reason": "Standard fleet commission update for city operation"
             }, headers=admin_headers)
-            assert comm_resp.status_code == 200
+            assert comm_resp.status_code == 200, comm_resp.text
+            assert comm_resp.json()["category_id"] == standard_category.id
+            assert comm_resp.json()["status"] == "PENDING_APPROVAL"
 
             # 8. Admin Broadcast Announcement
             bc_resp = await client.post("/api/v1/admin/broadcasts", json={
@@ -189,3 +205,4 @@ async def test_phase2_customer_and_admin_workflows(db_session):
             assert bc_resp.json()["status"] == "SENT"
         finally:
             app.dependency_overrides.pop(get_current_admin, None)
+

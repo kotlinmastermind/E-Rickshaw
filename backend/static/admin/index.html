@@ -1098,15 +1098,15 @@
         <section id="section-payouts" class="tab-section hidden flex-1 p-6 overflow-y-auto space-y-6">
             <div class="flex items-center justify-between">
                 <div>
-                    <h2 class="text-xl font-bold text-white flex items-center gap-2 text-emerald-glow">
+                    <h2 id="payouts-section-title" class="text-xl font-bold text-white flex items-center gap-2 text-emerald-glow">
                         <i data-lucide="wallet" class="w-6 h-6 text-emerald-glow"></i>
                         Driver Payouts, Settlement Gateway & Chauffeur Welfare Board
                     </h2>
-                    <p class="text-xs text-slate-400">Two-phase IMPS/UPI banking settlements, compensating ledger
+                    <p id="payouts-section-description" class="text-xs text-slate-400">Two-phase IMPS/UPI banking settlements, compensating ledger
                         reversals & 0% APR relief aid</p>
                 </div>
                 <div class="flex items-center gap-2">
-                    <button onclick="loadPayoutsData(); loadWelfareData();"
+                    <button id="payout-refresh-ledger-button" onclick="loadPayoutsData(); loadWelfareData();"
                         class="px-3 py-1.5 rounded-xl bg-card border border-border text-xs text-slate-300 hover:text-cyan-glow flex items-center gap-1.5 transition-all">
                         <i data-lucide="refresh-cw" class="w-3.5 h-3.5"></i> Refresh Ledger
                     </button>
@@ -1114,7 +1114,7 @@
             </div>
 
             <!-- Financial Summary Cards -->
-            <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+            <div id="payout-financial-summary" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
                 <div class="glass-card p-4 rounded-2xl border-l-4 border-l-emerald-glow">
                     <p class="text-xs text-slate-400 font-medium">Pending IMPS Withdrawals</p>
                     <p id="payout-stat-pending" class="text-2xl font-bold font-mono text-emerald-glow mt-1">₹0.00</p>
@@ -1152,8 +1152,8 @@
                     <i data-lucide="heart-handshake" class="w-4 h-4"></i> Chauffeur Welfare Board (0% APR)
                 </button>
                 <button onclick="switchPayoutSubtab('commission')" id="payout-subtab-btn-commission"
-                    class="px-4 py-2 rounded-xl text-xs font-bold transition-all text-slate-400 hover:text-white flex items-center gap-2">
-                    <i data-lucide="percent" class="w-4 h-4"></i> Commission Rules Versioning
+                    class="hidden px-4 py-2 rounded-xl text-xs font-bold transition-all text-slate-400 hover:text-white flex items-center gap-2">
+                    <i data-lucide="percent" class="w-4 h-4"></i> Commission Management
                 </button>
                 <button onclick="switchPayoutSubtab('earnings')" id="payout-subtab-btn-earnings"
                     class="px-4 py-2 rounded-xl text-xs font-bold transition-all text-slate-400 hover:text-white flex items-center gap-2">
@@ -1295,63 +1295,122 @@
             <!-- SUBSECTION 3: COMMISSION RULES VERSIONING -->
             <div id="payout-subpanel-commission" class="hidden space-y-6">
                 <div class="rounded-xl border border-amber-glow/30 bg-amber-dim/20 p-3 text-xs text-amber-200">
-                    Production ride completion stays protected until an approved commission version is active. The creator cannot approve their own draft; no commission percentage is assumed or auto-deployed.
+                    Only the Super Administrator can propose category rates. A separate Commission Reviewer must approve or reject each change. Rates are versioned; completed ride commission snapshots are not recalculated.
                 </div>
-                <div class="grid grid-cols-1 lg:grid-cols-3 gap-6">
-                    <div class="glass-card p-5 rounded-2xl border border-border space-y-4 lg:col-span-1">
-                        <h3 class="text-sm font-bold text-white flex items-center gap-2">
-                            <i data-lucide="plus-circle" class="w-4 h-4 text-purple-400"></i> Draft New Commission
-                            Version
-                        </h3>
-                        <p class="text-xs text-slate-400">All commission changes are versioned. A different administrator must independently approve a draft before it becomes active.</p>
 
+                <div id="commission-active-rates-panel" class="glass-card rounded-2xl border border-border p-5 space-y-3">
+                    <div class="flex items-center justify-between gap-3">
+                        <div>
+                            <h3 class="text-sm font-bold text-white">Active Category Commission Rates</h3>
+                            <p class="text-[11px] text-slate-400 mt-1">Current approved platform percentage for each active vehicle category.</p>
+                        </div>
+                        <button onclick="loadCommissionsData()" class="px-3 py-2 rounded-xl bg-card border border-border text-xs text-slate-300 hover:text-cyan-glow">
+                            <i data-lucide="refresh-cw" class="w-3.5 h-3.5 inline"></i> Refresh
+                        </button>
+                    </div>
+                    <div class="overflow-x-auto">
+                        <table class="w-full text-left text-xs">
+                            <thead class="bg-surface/90 text-slate-400 uppercase font-mono text-[10px] tracking-wider border-b border-border">
+                                <tr>
+                                    <th class="py-2.5 px-3">Vehicle Category</th>
+                                    <th class="py-2.5 px-3">Platform Commission</th>
+                                    <th class="py-2.5 px-3">Version</th>
+                                    <th class="py-2.5 px-3">Effective From</th>
+                                    <th class="py-2.5 px-3">Status</th>
+                                </tr>
+                            </thead>
+                            <tbody id="commission-active-rates-body" class="divide-y divide-border text-slate-300">
+                                <tr><td colspan="5" class="py-4 text-center text-slate-500">Loading category commission rates...</td></tr>
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
+
+                <div class="grid grid-cols-1 xl:grid-cols-3 gap-6">
+                    <div id="commission-create-panel" class="hidden glass-card p-5 rounded-2xl border border-border space-y-4">
+                        <div>
+                            <h3 class="text-sm font-bold text-white flex items-center gap-2">
+                                <i data-lucide="sliders-horizontal" class="w-4 h-4 text-purple-400"></i> Set Category Commission
+                            </h3>
+                            <p class="text-xs text-slate-400 mt-1">Choose one active vehicle category and the platform percentage. A new version is created; it does not overwrite previous records.</p>
+                        </div>
                         <div class="space-y-3">
                             <div>
-                                <label class="block text-[11px] text-slate-400 mb-1">Platform Commission (%)</label>
-                                <input type="number" id="new-commission-percent" min="0" max="30" step="0.5"
-                                    placeholder="Enter commission percentage"
-                                    class="w-full bg-card border border-border rounded-xl px-3 py-2 text-xs text-white focus:outline-none focus:border-cyan-glow/50 font-mono">
+                                <label for="new-commission-category" class="block text-[11px] text-slate-400 mb-1">Vehicle Category</label>
+                                <select id="new-commission-category" required
+                                    class="w-full bg-card border border-border rounded-xl px-3 py-2.5 text-xs text-white focus:outline-none focus:border-cyan-glow/50">
+                                    <option value="">Loading active vehicle categories...</option>
+                                </select>
                             </div>
                             <div>
-                                <label class="block text-[11px] text-slate-400 mb-1">Regulatory / Business
-                                    Justification</label>
-                                <textarea id="new-commission-reason" rows="2"
-                                    placeholder="e.g. Standard corridor operational commission"
+                                <label for="new-commission-percent" class="block text-[11px] text-slate-400 mb-1">Platform Commission (%)</label>
+                                <input type="number" id="new-commission-percent" min="0" max="100" step="0.1"
+                                    placeholder="Enter percentage (0–100)"
+                                    class="w-full bg-card border border-border rounded-xl px-3 py-2.5 text-xs text-white focus:outline-none focus:border-cyan-glow/50 font-mono">
+                                <p class="text-[10px] text-slate-500 mt-1">Driver share is calculated as 100% minus platform commission.</p>
+                            </div>
+                            <div>
+                                <label for="new-commission-reason" class="block text-[11px] text-slate-400 mb-1">Business Justification</label>
+                                <textarea id="new-commission-reason" rows="3" minlength="12" maxlength="1000"
+                                    placeholder="Explain why this category rate is being created or changed."
                                     class="w-full bg-card border border-border rounded-xl px-3 py-2 text-xs text-white focus:outline-none focus:border-cyan-glow/50"></textarea>
                             </div>
                             <button onclick="submitNewCommissionRule()"
                                 class="w-full py-2.5 rounded-xl bg-purple-600 hover:bg-purple-500 text-white font-bold text-xs transition-all shadow-lg shadow-purple-600/20">
-                                Submit for Independent Admin Review
+                                Submit Category Rate for Review
                             </button>
                         </div>
                     </div>
 
-                    <div class="glass-card p-5 rounded-2xl border border-border lg:col-span-2 space-y-3">
-                        <h3 class="text-sm font-bold text-white flex items-center gap-2">
-                            <i data-lucide="history" class="w-4 h-4 text-slate-400"></i> Version History of Commission
-                            Rates
-                        </h3>
+                    <div class="glass-card p-5 rounded-2xl border border-border xl:col-span-2 space-y-3">
+                        <div>
+                            <h3 class="text-sm font-bold text-white flex items-center gap-2">
+                                <i data-lucide="history" class="w-4 h-4 text-slate-400"></i> Commission Version History
+                            </h3>
+                            <p class="text-[11px] text-slate-400 mt-1">Includes pending, rejected, scheduled and previously active category rates.</p>
+                        </div>
                         <div class="overflow-x-auto">
                             <table class="w-full text-left text-xs">
-                                <thead
-                                    class="bg-surface/90 text-slate-400 uppercase font-mono text-[10px] tracking-wider border-b border-border">
+                                <thead class="bg-surface/90 text-slate-400 uppercase font-mono text-[10px] tracking-wider border-b border-border">
                                     <tr>
-                                        <th class="py-2.5 px-3">Rule Version</th>
+                                        <th class="py-2.5 px-3">Version</th>
+                                        <th class="py-2.5 px-3">Category</th>
                                         <th class="py-2.5 px-3">Platform %</th>
                                         <th class="py-2.5 px-3">Driver Share %</th>
                                         <th class="py-2.5 px-3">Status</th>
-                                        <th class="py-2.5 px-3">Deployed At</th>
+                                        <th class="py-2.5 px-3">Effective From</th>
                                         <th class="py-2.5 px-3">Action</th>
                                     </tr>
                                 </thead>
                                 <tbody id="commission-table-body" class="divide-y divide-border text-slate-300">
-                                    <tr>
-                                        <td colspan="6" class="py-4 text-center text-slate-500 font-mono">Loading
-                                            commission versions...</td>
-                                    </tr>
+                                    <tr><td colspan="7" class="py-4 text-center text-slate-500 font-mono">Loading commission versions...</td></tr>
                                 </tbody>
                             </table>
                         </div>
+                    </div>
+                </div>
+
+                <div id="commission-reviewer-access-panel" class="hidden glass-card rounded-2xl border border-border p-5 space-y-3">
+                    <div>
+                        <h3 class="text-sm font-bold text-white flex items-center gap-2">
+                            <i data-lucide="shield-check" class="w-4 h-4 text-cyan-glow"></i> Independent Commission Reviewer Access
+                        </h3>
+                        <p class="text-[11px] text-slate-400 mt-1">Grant or revoke only commission-review permission. Existing KYC and other admin roles are preserved. A reviewer cannot approve a rate they created.</p>
+                    </div>
+                    <div class="overflow-x-auto">
+                        <table class="w-full text-left text-xs">
+                            <thead class="bg-surface/90 text-slate-400 uppercase font-mono text-[10px] tracking-wider border-b border-border">
+                                <tr>
+                                    <th class="py-2.5 px-3">Administrator</th>
+                                    <th class="py-2.5 px-3">Email</th>
+                                    <th class="py-2.5 px-3">Commission Review Access</th>
+                                    <th class="py-2.5 px-3">Action</th>
+                                </tr>
+                            </thead>
+                            <tbody id="commission-reviewers-table-body" class="divide-y divide-border text-slate-300">
+                                <tr><td colspan="4" class="py-4 text-center text-slate-500">Loading administrator access...</td></tr>
+                            </tbody>
+                        </table>
                     </div>
                 </div>
             </div>
@@ -3154,6 +3213,8 @@
             payoutAccounts: [],
             welfare: [],
             commissions: [],
+            commissionAccess: null,
+            commissionReviewers: [],
             driverEarnings: [],
             driverEarningsTotal: 0,
             driverEarningsOffset: 0,
@@ -3648,9 +3709,12 @@
                 setTimeout(() => STATE.map?.resize(), 150);
             }
             if (tabId === 'payouts') {
-                loadPayoutsData();
-                loadWelfareData();
-                loadCommissionsData();
+                if (STATE.commissionAccess?.can_review && !STATE.commissionAccess?.can_manage) {
+                    switchPayoutSubtab('commission');
+                } else {
+                    loadPayoutsData();
+                    loadWelfareData();
+                }
             } else if (tabId === 'operating-cities') {
                 loadOperatingCities();
             } else if (tabId === 'geofences') {
@@ -5008,6 +5072,8 @@
                     return false;
                 }
             }
+
+            await refreshCommissionManagementAccess();
 
             // 2. Fetch Live Real-Time Mobility Feed from Supabase via FastAPI
             try {
@@ -7524,6 +7590,15 @@
         // DOMAIN: DRIVER PAYOUTS, WELFARE & COMMISSION RULES
         // =========================================================================
         function switchPayoutSubtab(subtabId) {
+            if (subtabId === 'commission' && !STATE.commissionAccess?.can_review) {
+                showToast('Commission access is restricted to the Super Administrator and assigned Commission Reviewer.', 'error');
+                subtabId = 'withdrawals';
+            }
+            if (STATE.commissionAccess?.can_review && !STATE.commissionAccess?.can_manage &&
+                !['commission'].includes(subtabId)) {
+                showToast('This administrator has access only to Commission Review.', 'error');
+                subtabId = 'commission';
+            }
             const panels = ['withdrawals', 'accounts', 'welfare', 'commission', 'earnings'];
             panels.forEach(p => {
                 const el = document.getElementById(`payout-subpanel-${p}`);
@@ -8236,24 +8311,189 @@
             });
         }
 
-        // --- Commission Rules Functions ---
-        async function loadCommissionsData() {
+        // --- Super Admin Category-wise Commission Management ---
+        async function refreshCommissionManagementAccess() {
+            const tab = document.getElementById('payout-subtab-btn-commission');
+            if (tab) tab.classList.add('hidden');
+            STATE.commissionAccess = { can_manage: false, can_review: false, categories: [] };
+            if (!STATE.adminToken) return false;
+
             try {
-                const headers = {};
-                if (STATE.adminToken) headers['Authorization'] = `Bearer ${STATE.adminToken}`;
-                const res = await fetch('/api/v1/admin/commissions', { headers });
+                let headers = { Authorization: 'Bearer ' + STATE.adminToken };
+                let response = await _nativeFetch('/api/v1/admin/commissions/access', { headers });
+                if (response.status === 401 && STATE.adminRefreshToken) {
+                    const refreshed = await refreshAdminSession();
+                    if (refreshed && STATE.adminToken) {
+                        headers = { Authorization: 'Bearer ' + STATE.adminToken };
+                        response = await _nativeFetch('/api/v1/admin/commissions/access', { headers });
+                    }
+                }
+                if (!response.ok) {
+                    if (response.status === 401) openAdminLoginModal();
+                    return false;
+                }
+
+                const access = await response.json();
+                STATE.commissionAccess = {
+                    can_manage: access.can_manage === true,
+                    can_review: access.can_review === true,
+                    categories: Array.isArray(access.categories) ? access.categories : []
+                };
+                if (tab && STATE.commissionAccess.can_review) tab.classList.remove('hidden');
+
+                const createPanel = document.getElementById('commission-create-panel');
+                if (createPanel) createPanel.classList.toggle('hidden', !STATE.commissionAccess.can_manage);
+                const reviewerPanel = document.getElementById('commission-reviewer-access-panel');
+                if (reviewerPanel) reviewerPanel.classList.toggle('hidden', !STATE.commissionAccess.can_manage);
+
+                const reviewerOnly = STATE.commissionAccess.can_review && !STATE.commissionAccess.can_manage;
+                ['withdrawals', 'accounts', 'welfare', 'earnings'].forEach(panel => {
+                    const button = document.getElementById('payout-subtab-btn-' + panel);
+                    const section = document.getElementById('payout-subpanel-' + panel);
+                    if (button) button.classList.toggle('hidden', reviewerOnly);
+                    if (section && reviewerOnly) section.classList.add('hidden');
+                });
+                const financeSummary = document.getElementById('payout-financial-summary');
+                if (financeSummary) financeSummary.classList.toggle('hidden', reviewerOnly);
+                const refreshButton = document.getElementById('payout-refresh-ledger-button');
+                if (refreshButton) refreshButton.classList.toggle('hidden', reviewerOnly);
+                const title = document.getElementById('payouts-section-title');
+                const description = document.getElementById('payouts-section-description');
+                if (title) title.textContent = reviewerOnly
+                    ? 'Commission Review'
+                    : 'Driver Payouts, Settlement Gateway & Chauffeur Welfare Board';
+                if (description) description.textContent = reviewerOnly
+                    ? 'Read category rates and independently approve or reject pending commission versions.'
+                    : 'Two-phase IMPS/UPI banking settlements, compensating ledger reversals & 0% APR relief aid';
+
+                const categorySelect = document.getElementById('new-commission-category');
+                if (categorySelect) {
+                    const selected = categorySelect.value;
+                    categorySelect.replaceChildren();
+                    const placeholder = document.createElement('option');
+                    placeholder.value = '';
+                    placeholder.textContent = 'Select active vehicle category';
+                    categorySelect.appendChild(placeholder);
+                    STATE.commissionAccess.categories.forEach(category => {
+                        const option = document.createElement('option');
+                        option.value = category.id;
+                        option.textContent = category.name + ' (' + category.code + ')';
+                        categorySelect.appendChild(option);
+                    });
+                    if (STATE.commissionAccess.categories.some(category => category.id === selected)) {
+                        categorySelect.value = selected;
+                    }
+                }
+
+                if (STATE.commissionAccess.can_manage) await loadCommissionReviewers();
+                if (reviewerOnly && STATE.currentTab === 'payouts') switchPayoutSubtab('commission');
+                return true;
+            } catch (err) {
+                console.error('Commission access could not be loaded:', err);
+                return false;
+            }
+        }
+
+        async function loadCommissionReviewers() {
+            if (!STATE.commissionAccess?.can_manage) return;
+            const tbody = document.getElementById('commission-reviewers-table-body');
+            if (tbody) tbody.innerHTML = '<tr><td colspan="4" class="py-4 text-center text-slate-500">Loading administrator access...</td></tr>';
+            try {
+                const response = await fetch('/api/v1/admin/commissions/reviewers');
+                const data = await response.json().catch(() => []);
+                if (!response.ok || !Array.isArray(data)) {
+                    throw new Error(data.detail || 'Commission reviewer list could not be loaded.');
+                }
+                STATE.commissionReviewers = data;
+                renderCommissionReviewersTable();
+            } catch (err) {
+                console.error('Commission reviewer list failed:', err);
+                if (tbody) tbody.innerHTML = '<tr><td colspan="4" class="py-4 text-center text-rose-300">Reviewer access list unavailable.</td></tr>';
+            }
+        }
+
+        function renderCommissionReviewersTable() {
+            const tbody = document.getElementById('commission-reviewers-table-body');
+            if (!tbody) return;
+            tbody.replaceChildren();
+            const reviewers = STATE.commissionReviewers || [];
+            if (!reviewers.length) {
+                const row = document.createElement('tr');
+                const cell = document.createElement('td');
+                cell.colSpan = 4;
+                cell.className = 'py-4 text-center text-slate-500';
+                cell.textContent = 'No other active administrator account is available for independent review.';
+                row.appendChild(cell);
+                tbody.appendChild(row);
+                return;
+            }
+
+            reviewers.forEach(reviewer => {
+                const row = document.createElement('tr');
+                row.className = 'hover:bg-surface/50';
+                const name = document.createElement('td');
+                name.className = 'py-3 px-3 font-semibold text-white';
+                name.textContent = reviewer.full_name || 'Administrator';
+                const email = document.createElement('td');
+                email.className = 'py-3 px-3 text-slate-400';
+                email.textContent = reviewer.email || 'Not provided';
+                const status = document.createElement('td');
+                status.className = 'py-3 px-3';
+                status.textContent = reviewer.is_commission_reviewer ? 'Assigned' : 'Not assigned';
+                status.classList.add(reviewer.is_commission_reviewer ? 'text-emerald-glow' : 'text-slate-400');
+                const actionCell = document.createElement('td');
+                actionCell.className = 'py-3 px-3';
+                const action = document.createElement('button');
+                action.type = 'button';
+                action.className = reviewer.is_commission_reviewer
+                    ? 'px-3 py-1.5 rounded-lg bg-crimson-dim text-crimson-glow hover:bg-crimson-dim/80'
+                    : 'px-3 py-1.5 rounded-lg bg-cyan-dim text-cyan-glow hover:bg-cyan-dim/80';
+                action.textContent = reviewer.is_commission_reviewer ? 'Revoke access' : 'Grant review access';
+                action.addEventListener('click', () => toggleCommissionReviewerAccess(
+                    reviewer.user_id, !reviewer.is_commission_reviewer
+                ));
+                actionCell.appendChild(action);
+                row.append(name, email, status, actionCell);
+                tbody.appendChild(row);
+            });
+        }
+
+        async function toggleCommissionReviewerAccess(userId, enabled) {
+            if (!STATE.commissionAccess?.can_manage) return;
+            const decision = enabled ? 'grant' : 'revoke';
+            if (!window.confirm('Are you sure you want to ' + decision + ' Commission Reviewer access?')) return;
+            try {
+                const response = await fetch('/api/v1/admin/commissions/reviewers/' + encodeURIComponent(userId), {
+                    method: 'PUT',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ enabled: enabled })
+                });
+                const body = await response.json().catch(() => ({}));
+                if (!response.ok) {
+                    showToast(body.detail || 'Commission reviewer access update failed.', 'error');
+                    return;
+                }
+                showToast(enabled ? 'Commission review access granted.' : 'Commission review access revoked.');
+                await loadCommissionReviewers();
+            } catch (err) {
+                showToast('Network error while updating commission reviewer access.', 'error');
+            }
+        }
+
+        async function loadCommissionsData() {
+            if (!STATE.commissionAccess?.can_review) return;
+            try {
+                const res = await fetch('/api/v1/admin/commissions');
                 if (res.ok) {
                     STATE.commissions = await res.json();
                     renderCommissionsTable();
-                    const activeRule = STATE.commissions.find(c => c.is_active && c.approval_status === 'ACTIVE');
-                    const rawPercent = activeRule
-                        ? (activeRule.platform_commission_percentage ?? activeRule.commission_percentage ?? activeRule.commission_percent)
-                        : null;
+                    renderCommissionActiveRates();
+                    const activeCount = STATE.commissions.filter(c => c.is_active && c.approval_status === 'ACTIVE').length;
                     const el = document.getElementById('payout-stat-commission');
-                    if (el) {
-                        const percent = rawPercent === null || rawPercent === undefined ? NaN : Number(rawPercent);
-                        el.innerText = Number.isFinite(percent) ? `${percent.toFixed(1)}%` : 'No active rule';
-                    }
+                    if (el) el.innerText = activeCount ? (activeCount + ' active rule' + (activeCount === 1 ? '' : 's')) : 'No active rule';
+                } else {
+                    const el = document.getElementById('payout-stat-commission');
+                    if (el) el.innerText = 'Unavailable';
                 }
             } catch (err) {
                 const el = document.getElementById('payout-stat-commission');
@@ -8262,106 +8502,209 @@
             }
         }
 
-        function renderCommissionsTable() {
-            const tbody = document.getElementById("commission-table-body");
+        function renderCommissionActiveRates() {
+            const tbody = document.getElementById('commission-active-rates-body');
             if (!tbody) return;
-            const list = STATE.commissions || [];
-            tbody.innerHTML = "";
-            if (list.length === 0) {
-                tbody.innerHTML = `<tr><td colspan="6" class="py-4 text-center text-slate-500 font-mono">No commission versions deployed yet.</td></tr>`;
+            tbody.replaceChildren();
+            const categories = STATE.commissionAccess?.categories || [];
+            const rules = STATE.commissions || [];
+            const globalFallback = rules.find(rule =>
+                !rule.category_id && rule.is_active && rule.approval_status === 'ACTIVE'
+            );
+
+            if (!categories.length) {
+                const row = document.createElement('tr');
+                const cell = document.createElement('td');
+                cell.colSpan = 5;
+                cell.className = 'py-4 text-center text-slate-500';
+                cell.textContent = 'No active vehicle categories are configured.';
+                row.appendChild(cell);
+                tbody.appendChild(row);
                 return;
             }
-            list.forEach(c => {
-                const tr = document.createElement("tr");
-                tr.className = "hover:bg-surface/50 transition-colors";
-                const platformPct = Number(c.platform_commission_percentage ?? c.commission_percentage);
-                const driverPct = Number(c.driver_share_percentage);
-                const platformLabel = Number.isFinite(platformPct) ? `${platformPct.toFixed(1)}%` : "N/A";
-                const driverLabel = Number.isFinite(driverPct) ? `${driverPct.toFixed(1)}%` : "N/A";
-                const status = c.approval_status || (c.is_active ? "ACTIVE" : "DRAFT");
-                let badge = `<span class="px-2 py-0.5 rounded-md bg-slate-700 text-slate-300 font-mono text-[10px] font-bold">${status}</span>`;
-                if (status === "PENDING") badge = '<span class="px-2 py-0.5 rounded-md bg-amber-dim text-amber-glow font-mono text-[10px] font-bold">PENDING REVIEW</span>';
-                if (status === "ACTIVE") badge = '<span class="px-2 py-0.5 rounded-md bg-emerald-dim text-emerald-glow font-mono text-[10px] font-bold">ACTIVE</span>';
-                if (status === "APPROVED") badge = '<span class="px-2 py-0.5 rounded-md bg-cyan-dim text-cyan-glow font-mono text-[10px] font-bold">APPROVED · SCHEDULED</span>';
-                if (status === "REJECTED") badge = '<span class="px-2 py-0.5 rounded-md bg-crimson-dim text-crimson-glow font-mono text-[10px] font-bold">REJECTED</span>';
-                const createdByCurrentAdmin = Boolean(c.created_by && STATE.adminUser?.id && String(c.created_by) === String(STATE.adminUser.id));
-                const actions = status === "PENDING"
-                    ? (createdByCurrentAdmin
-                        ? `<span class="text-amber-glow text-[10px]">Awaiting a different admin</span>`
-                        : `<div class="flex gap-1"><button onclick="reviewCommissionRule('${c.id}', true)" class="px-2 py-1 rounded bg-emerald-dim text-emerald-glow">Approve</button><button onclick="reviewCommissionRule('${c.id}', false)" class="px-2 py-1 rounded bg-crimson-dim text-crimson-glow">Reject</button></div>`)
-                    : `<span class="text-slate-500">—</span>`;
-                tr.innerHTML = `
-                    <td class="py-2.5 px-3 font-mono font-bold text-white">v${c.version || "?"}</td>
-                    <td class="py-2.5 px-3 font-mono font-bold text-purple-400">${platformLabel}</td>
-                    <td class="py-2.5 px-3 font-mono font-bold text-emerald-glow">${driverLabel}</td>
-                    <td class="py-2.5 px-3">${badge}</td>
-                    <td class="py-2.5 px-3 text-slate-400 font-mono text-[10px]">${(c.effective_from || c.created_at || "").slice(0, 10)}</td>
-                    <td class="py-2.5 px-3">${actions}</td>
-                `;
-                tbody.appendChild(tr);
+
+            categories.forEach(category => {
+                const row = document.createElement('tr');
+                row.className = 'hover:bg-surface/50';
+                const rule = rules.find(item =>
+                    item.category_id === category.id &&
+                    item.is_active &&
+                    item.approval_status === 'ACTIVE'
+                );
+                const appliedRule = rule || globalFallback;
+                const rawPercent = appliedRule
+                    ? (appliedRule.platform_commission_percentage ?? appliedRule.commission_percentage)
+                    : null;
+                const percent = rawPercent === null || rawPercent === undefined ? NaN : Number(rawPercent);
+                const values = [
+                    category.name + ' (' + category.code + ')',
+                    Number.isFinite(percent) ? percent.toFixed(2) + '%' : 'Not configured',
+                    appliedRule ? ('v' + (appliedRule.version || '—')) : '—',
+                    appliedRule ? (appliedRule.effective_from || '—').slice(0, 10) : '—',
+                    rule ? 'CATEGORY RATE' : (globalFallback ? 'LEGACY GLOBAL FALLBACK' : 'NO ACTIVE RATE')
+                ];
+                values.forEach((value, index) => {
+                    const cell = document.createElement('td');
+                    cell.className = 'py-3 px-3';
+                    cell.textContent = value;
+                    if (index === 1 && appliedRule) cell.classList.add('font-mono', 'font-bold', 'text-purple-300');
+                    if (index === 4) cell.classList.add(rule || globalFallback ? 'text-emerald-glow' : 'text-amber-glow');
+                    row.appendChild(cell);
+                });
+                tbody.appendChild(row);
+            });
+        }
+
+        function renderCommissionsTable() {
+            const tbody = document.getElementById('commission-table-body');
+            if (!tbody) return;
+            tbody.replaceChildren();
+            const list = STATE.commissions || [];
+            if (!list.length) {
+                const row = document.createElement('tr');
+                const cell = document.createElement('td');
+                cell.colSpan = 7;
+                cell.className = 'py-4 text-center text-slate-500 font-mono';
+                cell.textContent = 'No category commission versions created yet.';
+                row.appendChild(cell);
+                tbody.appendChild(row);
+                return;
+            }
+
+            list.forEach(rule => {
+                const row = document.createElement('tr');
+                row.className = 'hover:bg-surface/50 transition-colors';
+                const platformPct = Number(rule.platform_commission_percentage ?? rule.commission_percentage);
+                const driverPct = Number(rule.driver_share_percentage ?? rule.driver_share_percent);
+                const status = rule.approval_status || (rule.is_active ? 'ACTIVE' : 'DRAFT');
+                const category = rule.category_name
+                    ? rule.category_name + (rule.category_code ? ' (' + rule.category_code + ')' : '')
+                    : (rule.category_id ? 'Retired / unknown category' : 'Legacy global rule');
+                const values = [
+                    'v' + (rule.version || '?'),
+                    category,
+                    Number.isFinite(platformPct) ? platformPct.toFixed(2) + '%' : 'N/A',
+                    Number.isFinite(driverPct) ? driverPct.toFixed(2) + '%' : 'N/A',
+                    status,
+                    (rule.effective_from || '').slice(0, 10) || '—'
+                ];
+                values.forEach((value, index) => {
+                    const cell = document.createElement('td');
+                    cell.className = 'py-2.5 px-3';
+                    cell.textContent = value;
+                    if (index === 0) cell.classList.add('font-mono', 'font-bold', 'text-white');
+                    if (index === 2) cell.classList.add('font-mono', 'font-bold', 'text-purple-300');
+                    if (index === 3) cell.classList.add('font-mono', 'font-bold', 'text-emerald-glow');
+                    if (index === 4) {
+                        cell.classList.add('font-mono', 'text-[10px]', 'font-bold');
+                        if (status === 'ACTIVE') cell.classList.add('text-emerald-glow');
+                        else if (status === 'PENDING') cell.classList.add('text-amber-glow');
+                        else if (status === 'REJECTED') cell.classList.add('text-crimson-glow');
+                        else cell.classList.add('text-slate-400');
+                    }
+                    row.appendChild(cell);
+                });
+
+                const actions = document.createElement('td');
+                actions.className = 'py-2.5 px-3';
+                if (status === 'PENDING') {
+                    const createdByCurrentAdmin = Boolean(
+                        rule.created_by && STATE.adminUser?.id &&
+                        String(rule.created_by) === String(STATE.adminUser.id)
+                    );
+                    if (createdByCurrentAdmin) {
+                        actions.textContent = 'Awaiting a different admin';
+                        actions.classList.add('text-amber-glow', 'text-[10px]');
+                    } else {
+                        const approve = document.createElement('button');
+                        approve.type = 'button';
+                        approve.textContent = 'Approve';
+                        approve.className = 'px-2 py-1 rounded bg-emerald-dim text-emerald-glow mr-1';
+                        approve.addEventListener('click', () => reviewCommissionRule(rule.id, true));
+                        const reject = document.createElement('button');
+                        reject.type = 'button';
+                        reject.textContent = 'Reject';
+                        reject.className = 'px-2 py-1 rounded bg-crimson-dim text-crimson-glow';
+                        reject.addEventListener('click', () => reviewCommissionRule(rule.id, false));
+                        actions.append(approve, reject);
+                    }
+                } else {
+                    actions.textContent = '—';
+                    actions.classList.add('text-slate-500');
+                }
+                row.appendChild(actions);
+                tbody.appendChild(row);
             });
         }
 
         async function reviewCommissionRule(ruleId, approve) {
-            const decision = approve ? "approve" : "reject";
-            const reason = window.prompt(`Reason to ${decision} commission rule ${ruleId}:`);
+            const decision = approve ? 'approve' : 'reject';
+            const reason = window.prompt('Reason to ' + decision + ' commission rule ' + ruleId + ':');
             if (!reason || reason.trim().length < 10) {
-                showToast("A review reason of at least 10 characters is required.", "error");
+                showToast('A review reason of at least 10 characters is required.', 'error');
                 return;
             }
             try {
-                const headers = { "Content-Type": "application/json" };
-                if (STATE.adminToken) headers["Authorization"] = `Bearer ${STATE.adminToken}`;
-                const res = await fetch(`/api/v1/admin/commissions/${encodeURIComponent(ruleId)}/review`, {
-                    method: "POST", headers, body: JSON.stringify({ approve, reason: reason.trim() })
+                const res = await fetch('/api/v1/admin/commissions/' + encodeURIComponent(ruleId) + '/review', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ approve: approve, reason: reason.trim() })
                 });
+                const body = await res.json().catch(() => ({}));
                 if (!res.ok) {
-                    const err = await res.json();
-                    showToast(err.detail || "Commission rule review failed", "error");
+                    showToast(body.detail || 'Commission rule review failed', 'error');
                     return;
                 }
-                showToast(`Commission rule ${approve ? "approved" : "rejected"}.`);
+                showToast('Commission rule ' + (approve ? 'approved' : 'rejected') + '.');
                 await loadCommissionsData();
             } catch (err) {
-                showToast("Network error while reviewing commission rule", "error");
+                showToast('Network error while reviewing commission rule', 'error');
             }
         }
 
         async function submitNewCommissionRule() {
-            const percent = parseFloat(document.getElementById('new-commission-percent').value);
-            const reason = document.getElementById('new-commission-reason').value.trim();
-            if (isNaN(percent) || percent < 0 || percent > 50) {
-                showToast('Please enter a valid platform commission percentage (0-50%)', 'error');
+            if (!STATE.commissionAccess?.can_manage) {
+                showToast('Only the Super Administrator can propose a platform commission rate.', 'error');
+                return;
+            }
+            const categoryId = document.getElementById('new-commission-category')?.value || '';
+            const category = (STATE.commissionAccess.categories || []).find(item => item.id === categoryId);
+            const percent = Number(document.getElementById('new-commission-percent')?.value);
+            const reason = document.getElementById('new-commission-reason')?.value.trim() || '';
+            if (!category) {
+                showToast('Select an active vehicle category.', 'error');
+                return;
+            }
+            if (!Number.isFinite(percent) || percent < 0 || percent > 100) {
+                showToast('Enter a valid platform commission percentage from 0 to 100.', 'error');
                 return;
             }
             if (reason.length < 12) {
-                showToast('Regulatory justification must be at least 12 characters', 'error');
+                showToast('Business justification must be at least 12 characters.', 'error');
                 return;
             }
-            showToast(`Submitting commission draft (${percent}%) for independent review...`);
+
             try {
-                const headers = { 'Content-Type': 'application/json' };
-                if (STATE.adminToken) headers['Authorization'] = `Bearer ${STATE.adminToken}`;
-                const res = await fetch('/api/v1/admin/commissions', {
+                const response = await fetch('/api/v1/admin/commissions', {
                     method: 'POST',
-                    headers: headers,
+                    headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({
-                        rule_name: `Platform Tier ${percent}% Fee`,
-                        category_id: null,
+                        rule_name: category.name + ' Platform Commission ' + percent + '%',
+                        category_id: category.id,
                         commission_percentage: percent,
                         reason: reason
                     })
                 });
-                if (res.ok) {
-                    showToast(`Commission draft (${percent}%) submitted. A different administrator must approve it before activation.`);
-                    document.getElementById('new-commission-reason').value = '';
-                    await loadCommissionsData();
-                } else {
-                    const err = await res.json();
-                    showToast(err.detail || 'Commission rule creation failed', 'error');
+                const body = await response.json().catch(() => ({}));
+                if (!response.ok) {
+                    showToast(body.detail || 'Category commission draft could not be created.', 'error');
+                    return;
                 }
+                showToast(category.name + ' commission rate ' + percent + '% submitted for independent review.');
+                document.getElementById('new-commission-reason').value = '';
+                await loadCommissionsData();
             } catch (err) {
-                showToast('Network error while deploying commission rule', 'error');
+                showToast('Network error while submitting category commission rate.', 'error');
             }
         }
 
@@ -10628,3 +10971,4 @@
     </script>
 </body>
 </html>
+

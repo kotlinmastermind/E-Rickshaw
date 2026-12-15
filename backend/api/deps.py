@@ -284,7 +284,10 @@ _ADMIN_PERMISSION_PATHS = {
     ("GET", "/admin/financeops/payouts/reconciliation"): "admin.finance.payouts.read",
     ("POST", "/admin/financeops/payouts/{payout_id}/investigate"): "admin.finance.payouts.approve",
     ("POST", "/admin/financeops/payouts/{payout_id}/approve"): "admin.finance.payouts.approve",
-    ("GET", "/admin/commissions"): "admin.finance.commissions.manage",
+    ("GET", "/admin/commissions"): "admin.finance.commissions.review",
+    ("GET", "/admin/commissions/access"): "admin.finance.commissions.review",
+    ("GET", "/admin/commissions/reviewers"): "admin.finance.commissions.manage",
+    ("PUT", "/admin/commissions/reviewers/{user_id}"): "admin.finance.commissions.manage",
     ("POST", "/admin/commissions"): "admin.finance.commissions.manage",
     ("GET", "/admin/broadcasts"): "admin.broadcasts.manage",
     ("POST", "/admin/broadcasts"): "admin.broadcasts.manage",
@@ -400,7 +403,7 @@ _ADMIN_PERMISSION_PATHS = {
     ("POST", "/admin/audio-recordings/purge"): "admin.governance.retention",
     ("GET", "/admin/disputes"): "admin.support.manage",
     ("POST", "/admin/disputes/{dispute_id}/resolve"): "admin.support.manage",
-    ("POST", "/admin/commissions/{rule_id}/review"): "admin.finance.commissions.manage",
+    ("POST", "/admin/commissions/{rule_id}/review"): "admin.finance.commissions.review",
     ("GET", "/admin/corporate-billings"): "admin.corporate.read",
     ("GET", "/admin/corporate/accounts"): "admin.corporate.read",
     ("GET", "/admin/corporate/accounts/{account_id}"): "admin.corporate.read",
@@ -525,3 +528,25 @@ async def get_current_admin(
     if not permission:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=f"Administrator permission required: {needed}.")
     return user
+
+
+async def get_current_super_admin(
+    user: User = Depends(get_current_admin),
+    db: AsyncSession = Depends(get_db),
+) -> User:
+    """Require a provisioned Super Administrator role after normal MFA/session validation."""
+    has_super_role = (
+        await db.execute(
+            select(AdminRole.id)
+            .join(AdminUserRole, AdminUserRole.role_id == AdminRole.id)
+            .where(AdminUserRole.user_id == user.id, AdminRole.is_superuser.is_(True))
+            .limit(1)
+        )
+    ).scalar_one_or_none()
+    if not has_super_role:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Super Administrator access is required to configure platform commission rates.",
+        )
+    return user
+
