@@ -75,6 +75,7 @@ enum class DriverScreen(val title: String, val category: String) {
     WAITING_TIMER("19. Waiting Timer & Meter", "Trip Ops"),
     BOARDING_OTP("20. Commuter Boarding OTP", "Trip Ops"),
     IN_TRIP_NAV("21. In-Trip Turn Navigation", "Trip Ops"),
+    RIDE_CHAT("21A. Customer Ride Chat", "Trip Ops"),
     MULTI_STOP("22. Multi-Stop Waypoints", "Trip Ops"),
 
     // 5. Shared Pool Operations (24-26)
@@ -333,7 +334,8 @@ private val ACTIVE_TRIP_BACK_ROUTES = setOf(
     DriverScreen.ARRIVED_PICKUP.name,
     DriverScreen.WAITING_TIMER.name,
     DriverScreen.BOARDING_OTP.name,
-    DriverScreen.IN_TRIP_NAV.name
+    DriverScreen.IN_TRIP_NAV.name,
+    DriverScreen.RIDE_CHAT.name
 )
 
 private val HIDE_BOTTOM_BAR_ROUTES = setOf(
@@ -347,6 +349,7 @@ private val HIDE_BOTTOM_BAR_ROUTES = setOf(
     DriverScreen.WAITING_TIMER.name,
     DriverScreen.BOARDING_OTP.name,
     DriverScreen.IN_TRIP_NAV.name,
+    DriverScreen.RIDE_CHAT.name,
     DriverScreen.TRIP_COMPLETED_FARE.name,
     DriverScreen.CASH_COLLECTION.name,
     DriverScreen.UPI_SETTLEMENT.name
@@ -858,6 +861,13 @@ fun DriverNavigation() {
                 InTripNavScreen(
                     onNavigateBack = { router.returnToDutyDashboard() },
                     onEndTrip = { router.navigateTo(DriverScreen.TRIP_COMPLETED_FARE) },
+                    onShowToast = { showToast(it) }
+                )
+            }
+
+            composable(DriverScreen.RIDE_CHAT.name) {
+                DriverRideChatScreen(
+                    onNavigateBack = { router.popBack() },
                     onShowToast = { showToast(it) }
                 )
             }
