@@ -370,20 +370,21 @@ class CustomerBookingAndOtpUiTest {
         dragHandle.performTouchInput { swipeUp() }
         composeRule.onNodeWithContentDescription("Collapse fare sheet").assertIsDisplayed()
 
+        // A downward swipe dismisses the expanded sheet in one gesture.
         composeRule.onNodeWithContentDescription("Collapse fare sheet").performTouchInput { swipeDown() }
-        composeRule.onNodeWithContentDescription("Expand fare sheet").assertIsDisplayed()
-
-        composeRule.onNodeWithContentDescription("Expand fare sheet").performTouchInput { swipeDown() }
         val restoreSheet = composeRule.onNodeWithContentDescription("Show vehicle and fares")
         restoreSheet.assertIsDisplayed()
+
+        // Swiping the restore pill upward reopens the sheet expanded.
         restoreSheet.performTouchInput { swipeUp() }
         composeRule.onNodeWithContentDescription("Collapse fare sheet").assertIsDisplayed()
 
-        // The visible restore pill also supports a simple tap to reopen compactly.
+        // The sheet can be hidden again, and a tap restores it compactly.
         composeRule.onNodeWithContentDescription("Collapse fare sheet").performTouchInput { swipeDown() }
-        composeRule.onNodeWithContentDescription("Expand fare sheet").performTouchInput { swipeDown() }
         composeRule.onNodeWithContentDescription("Show vehicle and fares").performClick()
         composeRule.onNodeWithContentDescription("Expand fare sheet").assertIsDisplayed()
+        composeRule.onNodeWithContentDescription("Expand fare sheet").performClick()
+        composeRule.onNodeWithContentDescription("Collapse fare sheet").assertIsDisplayed()
     }
 
     @Test
