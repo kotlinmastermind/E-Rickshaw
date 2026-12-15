@@ -689,7 +689,8 @@ data class DriverTicketDto(
     @SerializedName("message") val message: String = "",
     @SerializedName("status") val status: String = "OPEN",
     @SerializedName("admin_response") val adminResponse: String? = null,
-    @SerializedName("created_at") val createdAt: String = ""
+    @SerializedName("created_at") val createdAt: String = "",
+    @SerializedName("legacy") val legacy: Boolean = true
 )
 
 data class DriverSupportTicketDto(
