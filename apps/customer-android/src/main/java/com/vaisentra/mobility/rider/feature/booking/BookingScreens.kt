@@ -2366,7 +2366,7 @@ fun VehicleFareMatrixScreen(onNavigate: (String) -> Unit) {
         .filterNot { it.routeIndex == selectedRoadRoute?.routeIndex }
         .map { it.points }
     val sheetMaxHeight = remember(screenHeightDp, isSheetExpanded) {
-        val ratio = if (isSheetExpanded) 0.74f else 0.58f
+        val ratio = if (isSheetExpanded) 0.82f else 0.58f
         (screenHeightDp * ratio).coerceAtLeast(280.dp)
     }
     val sheetDragThresholdPx = with(LocalDensity.current) { 24.dp.toPx() }
@@ -2568,14 +2568,21 @@ fun VehicleFareMatrixScreen(onNavigate: (String) -> Unit) {
                                     totalDrag += dragAmount
                                 },
                                 onDragEnd = {
+                                    val dragDistance = totalDrag
+                                    totalDrag = 0f
                                     when {
-                                        totalDrag <= -sheetDragThresholdPx -> {
+                                        dragDistance <= -sheetDragThresholdPx -> {
                                             sheetVisible = true
                                             isSheetExpanded = true
                                         }
-                                        totalDrag >= sheetDragThresholdPx -> {
-                                            sheetVisible = false
-                                            isSheetExpanded = false
+                                        dragDistance >= sheetDragThresholdPx -> {
+                                            if (isSheetExpanded) {
+                                                // First downward swipe: expanded -> compact.
+                                                isSheetExpanded = false
+                                            } else {
+                                                // Second downward swipe: compact -> hidden.
+                                                sheetVisible = false
+                                            }
                                         }
                                     }
                                 },
@@ -2973,7 +2980,9 @@ fun VehicleFareMatrixScreen(onNavigate: (String) -> Unit) {
                                 totalDrag += dragAmount
                             },
                             onDragEnd = {
-                                if (totalDrag <= -sheetDragThresholdPx) {
+                                val dragDistance = totalDrag
+                                totalDrag = 0f
+                                if (dragDistance <= -sheetDragThresholdPx) {
                                     sheetVisible = true
                                     isSheetExpanded = true
                                 }
