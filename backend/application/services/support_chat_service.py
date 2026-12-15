@@ -17,9 +17,8 @@ from backend.domain.models import (
 class SupportChatService:
     @staticmethod
     async def _ensure_ride_participant(session: AsyncSession, ride: Ride, user_id: str) -> None:
-        user = await session.get(User, user_id)
-        if user and (user.role or "").strip().lower() in ("admin", "superadmin", "super administrator"):
-            return
+        # Ride chat is private to the ride's customer and assigned driver.
+        # Support administrators reply through SupportTicket; they do not join ride chats.
         allowed_user_ids = set()
         if ride.customer_id:
             cust = await session.get(CustomerProfile, ride.customer_id)
@@ -70,10 +69,11 @@ class SupportChatService:
         session.add(ticket)
         await session.flush()
 
+        owner = await session.get(User, user_id)
         initial_msg = SupportMessage(
             ticket_id=ticket.id,
             sender_user_id=user_id,
-            sender_role="CUSTOMER",
+            sender_role="DRIVER" if owner and (owner.role or "").strip().lower() == "driver" else "CUSTOMER",
             message=description,
             is_internal_only=False
         )
@@ -116,10 +116,13 @@ class SupportChatService:
         msg_res = await session.execute(msg_stmt)
         messages = msg_res.scalars().all()
 
+        owner = await session.get(User, ticket.user_id)
         return {
             "id": ticket.id,
             "ticket_number": ticket.ticket_number,
             "user_id": ticket.user_id,
+            "user_name": owner.full_name if owner else None,
+            "user_role": (owner.role or "customer").upper() if owner else None,
             "ride_id": ticket.ride_id,
             "category": ticket.category,
             "subject": ticket.subject,
@@ -133,6 +136,7 @@ class SupportChatService:
                 {
                     "id": m.id,
                     "sender_user_id": m.sender_user_id,
+                    "sender_role": m.sender_role,
                     "message": m.message,
                     "message_text": m.message,
                     "attachment_path": m.attachment_path,
@@ -163,11 +167,21 @@ class SupportChatService:
         if is_internal_only and not is_staff:
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Only staff can create internal notes")
 
+        clean_message = (message_text or "").strip()
+        if not clean_message or len(clean_message) > 4000:
+            raise HTTPException(status_code=422, detail="Support message must contain 1 to 4,000 characters.")
+
+        sender = await session.get(User, sender_user_id)
+        if sender is None:
+            raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Message sender is not available.")
+        sender_role = "ADMIN" if is_staff else (
+            "DRIVER" if (sender.role or "").strip().lower() == "driver" else "CUSTOMER"
+        )
         msg = SupportMessage(
             ticket_id=ticket.id,
             sender_user_id=sender_user_id,
-            sender_role="ADMIN" if is_staff else "CUSTOMER",
-            message=message_text,
+            sender_role=sender_role,
+            message=clean_message,
             is_internal_only=is_internal_only,
             attachment_path=attachment_path
         )
@@ -220,6 +234,15 @@ class SupportChatService:
         if not ride:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Ride not found")
         await SupportChatService._ensure_ride_participant(session, ride, sender_user_id)
+        ride_status = (ride.status or "").strip().upper()
+        if ride_status not in {"ASSIGNED", "ARRIVED", "IN_PROGRESS", "PAUSED"}:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Ride chat becomes available after a driver accepts the ride and closes when the ride ends."
+            )
+        clean_message = (message_text or "").strip()
+        if not clean_message or len(clean_message) > 2000:
+            raise HTTPException(status_code=422, detail="Ride chat message must contain 1 to 2,000 characters.")
 
         chat = await SupportChatService.get_or_create_ride_chat(session, ride_id)
         msg = RideChatMessage(
@@ -227,7 +250,7 @@ class SupportChatService:
             ride_id=ride.id,
             sender_user_id=sender_user_id,
             sender_role=sender_role.upper(),
-            message=message_text,
+            message=clean_message,
             is_read=False
         )
         session.add(msg)
@@ -244,6 +267,12 @@ class SupportChatService:
         if not ride:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Ride not found")
         await SupportChatService._ensure_ride_participant(session, ride, current_user_id)
+        ride_status = (ride.status or "").strip().upper()
+        if ride_status not in {"ASSIGNED", "ARRIVED", "IN_PROGRESS", "PAUSED"}:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Ride chat is available only after driver acceptance and before the ride is closed."
+            )
 
         chat = await SupportChatService.get_or_create_ride_chat(session, ride_id)
         stmt = (

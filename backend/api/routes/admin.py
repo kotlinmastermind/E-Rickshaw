@@ -14,7 +14,8 @@ from backend.domain.models import (
     User, Session, DriverProfile, CustomerProfile, Ride, VehicleCategory,
     DriverAvailability, DriverLocation, FareRule, Vehicle, DriverVehicleAssignment, DriverDocument,
     AdministrativeAuditLog, CustomerKycDocument, CustomerKycAuditLog, GeofenceZone, RideAssignment,
-    MultiCityOperatingConfig, AuditLog, AdminInvitation, AdminRole, AdminUserRole
+    MultiCityOperatingConfig, AuditLog, AdminInvitation, AdminRole, AdminUserRole,
+    SupportTicket, SupportMessage
 )
 from backend.infrastructure.security.crypto import create_jwt_token, decode_jwt_token,hash_secret , verify_password
 from backend.application.services.admin_service import AdminService
@@ -1612,45 +1613,248 @@ class PayoutConfirmManualTransferPayload(BaseModel):
 class PayoutFailPayload(BaseModel):
     failure_reason: str = Field(..., min_length=4, max_length=500)
 
-# 1. Support Tickets
+# 1. Unified Customer + Driver Support Inbox
+class AdminSupportMessagePayload(BaseModel):
+    message_text: str = Field(..., min_length=1, max_length=4000)
+    is_internal_only: bool = False
+
+
+class AdminLegacyDriverReplyPayload(BaseModel):
+    message_text: str = Field(..., min_length=1, max_length=4000)
+    status: Optional[str] = Field(None, pattern="^(OPEN|IN_REVIEW|RESOLVED)$")
+
+
 @router.get("/support/tickets")
 async def list_all_support_tickets(
     status: Optional[str] = None,
+    audience: Optional[str] = Query(None, pattern="^(CUSTOMER|DRIVER)$"),
+    limit: int = Query(100, ge=1, le=300),
     admin: User = Depends(get_current_admin),
     db: AsyncSession = Depends(get_db)
 ):
-    from backend.domain.models import SupportTicket
-    from sqlalchemy import select
-    stmt = select(SupportTicket).order_by(SupportTicket.created_at.desc())
+    latest_message = (
+        select(SupportMessage.message)
+        .where(SupportMessage.ticket_id == SupportTicket.id)
+        .order_by(SupportMessage.created_at.desc())
+        .limit(1)
+        .scalar_subquery()
+    )
+    latest_sender_role = (
+        select(SupportMessage.sender_role)
+        .where(SupportMessage.ticket_id == SupportTicket.id)
+        .order_by(SupportMessage.created_at.desc())
+        .limit(1)
+        .scalar_subquery()
+    )
+    unread_count = (
+        select(func.count(SupportMessage.id))
+        .where(
+            SupportMessage.ticket_id == SupportTicket.id,
+            SupportMessage.sender_role.in_(["CUSTOMER", "DRIVER"]),
+            SupportMessage.is_internal_only.is_(False),
+            SupportMessage.read_at.is_(None)
+        )
+        .correlate(SupportTicket)
+        .scalar_subquery()
+    )
+    stmt = (
+        select(SupportTicket, User, latest_message, latest_sender_role, unread_count)
+        .join(User, User.id == SupportTicket.user_id)
+        .order_by(SupportTicket.updated_at.desc(), SupportTicket.created_at.desc())
+        .limit(limit)
+    )
     if status:
-        stmt = stmt.where(SupportTicket.status == status)
-    res = await db.execute(stmt)
-    tickets = res.scalars().all()
-    return [
+        stmt = stmt.where(SupportTicket.status == status.upper())
+    if audience == "CUSTOMER":
+        stmt = stmt.where(func.lower(User.role) == "customer")
+    elif audience == "DRIVER":
+        stmt = stmt.where(func.lower(User.role) == "driver")
+
+    rows = (await db.execute(stmt)).all()
+    tickets = [
         {
-            "id": t.id,
-            "ticket_number": t.ticket_number,
-            "complaint_reference_number": t.complaint_reference_number,
-            "user_id": t.user_id,
-            "ride_id": t.ride_id,
-            "subject": t.subject,
-            "category": t.category,
-            "status": t.status,
-            "priority": t.priority,
-            "assigned_squad": t.assigned_squad,
-            "language_preference": t.language_preference,
-            "is_escalated": t.is_escalated,
-            "escalation_reason": t.escalation_reason,
-            "lost_item_category": t.lost_item_category,
-            "lost_item_status": t.lost_item_status,
-            "csat_score": t.csat_score,
-            "data_retention_days": t.data_retention_days,
-            "refund_amount_cents": t.refund_amount_cents,
-            "assigned_to": t.assigned_admin_id,
-            "created_at": t.created_at.isoformat()
+            "id": ticket.id,
+            "ticket_number": ticket.ticket_number,
+            "complaint_reference_number": ticket.complaint_reference_number,
+            "user_id": ticket.user_id,
+            "user_name": owner.full_name,
+            "user_role": (owner.role or "customer").upper(),
+            "phone_masked": f"••••{(owner.phone_number or '')[-4:]}",
+            "ride_id": ticket.ride_id,
+            "subject": ticket.subject,
+            "category": ticket.category,
+            "status": ticket.status,
+            "priority": ticket.priority,
+            "assigned_squad": ticket.assigned_squad,
+            "language_preference": ticket.language_preference,
+            "is_escalated": ticket.is_escalated,
+            "assigned_to": ticket.assigned_admin_id,
+            "last_message": (last_message or "")[:240],
+            "last_sender_role": last_sender_role or "",
+            "unread_count": int(unread or 0),
+            "legacy": False,
+            "created_at": ticket.created_at.isoformat(),
+            "updated_at": ticket.updated_at.isoformat() if ticket.updated_at else ticket.created_at.isoformat()
         }
-        for t in tickets
+        for ticket, owner, last_message, last_sender_role, unread in rows
     ]
+
+    # Historical Driver Help Desk rows pre-date the unified support_messages model.
+    # Surface them in this inbox with a legacy marker and keep their existing reply endpoint.
+    from backend.domain.models import DriverOnboardingTicket
+    legacy_query = (
+        select(DriverOnboardingTicket, DriverProfile, User)
+        .join(DriverProfile, DriverOnboardingTicket.driver_id == DriverProfile.id)
+        .join(User, DriverProfile.user_id == User.id)
+        .order_by(DriverOnboardingTicket.created_at.desc())
+        .limit(limit)
+    )
+    if audience in (None, "DRIVER"):
+        legacy_rows = (await db.execute(legacy_query)).all()
+        tickets.extend(
+            {
+                "id": f"legacy-driver:{legacy.id}",
+                "legacy_driver_ticket_id": legacy.id,
+                "ticket_number": f"LEGACY-{legacy.id[:8].upper()}",
+                "user_id": owner.id,
+                "user_name": owner.full_name,
+                "user_role": "DRIVER",
+                "phone_masked": f"••••{(owner.phone_number or '')[-4:]}",
+                "ride_id": None,
+                "subject": legacy.subject,
+                "category": "DRIVER_SUPPORT",
+                "status": legacy.status,
+                "priority": "MEDIUM",
+                "assigned_squad": "FLEET_OPERATIONS",
+                "last_message": legacy.admin_response or legacy.message,
+                "last_sender_role": "ADMIN" if legacy.admin_response else "DRIVER",
+                "unread_count": 0,
+                "legacy": True,
+                "created_at": legacy.created_at.isoformat() if legacy.created_at else "",
+                "updated_at": legacy.resolved_at.isoformat() if legacy.resolved_at else legacy.created_at.isoformat()
+            }
+            for legacy, _driver, owner in legacy_rows
+        )
+    if status:
+        tickets = [row for row in tickets if str(row["status"]).upper() == status.upper()]
+    return sorted(tickets, key=lambda row: row.get("updated_at") or row.get("created_at") or "", reverse=True)[:limit]
+
+
+@router.get("/support/tickets/{ticket_id}")
+async def get_admin_support_ticket(
+    ticket_id: str,
+    admin: User = Depends(get_current_admin),
+    db: AsyncSession = Depends(get_db)
+):
+    from backend.application.services.support_chat_service import SupportChatService
+    if ticket_id.startswith("legacy-driver:"):
+        from backend.domain.models import DriverOnboardingTicket, DriverProfile
+        legacy_id = ticket_id.split(":", 1)[1]
+        row = (await db.execute(
+            select(DriverOnboardingTicket, DriverProfile, User)
+            .join(DriverProfile, DriverOnboardingTicket.driver_id == DriverProfile.id)
+            .join(User, DriverProfile.user_id == User.id)
+            .where(DriverOnboardingTicket.id == legacy_id)
+        )).first()
+        if not row:
+            raise HTTPException(status_code=404, detail="Legacy driver support ticket not found.")
+        legacy, _driver, owner = row
+        messages = [{
+            "id": f"legacy-driver-message:{legacy.id}",
+            "sender_user_id": owner.id,
+            "sender_role": "DRIVER",
+            "message": legacy.message,
+            "message_text": legacy.message,
+            "is_internal_only": False,
+            "created_at": legacy.created_at.isoformat() if legacy.created_at else ""
+        }]
+        if legacy.admin_response:
+            messages.append({
+                "id": f"legacy-admin-message:{legacy.id}",
+                "sender_user_id": admin.id,
+                "sender_role": "ADMIN",
+                "message": legacy.admin_response,
+                "message_text": legacy.admin_response,
+                "is_internal_only": False,
+                "created_at": legacy.resolved_at.isoformat() if legacy.resolved_at else ""
+            })
+        return {
+            "id": ticket_id,
+            "legacy": True,
+            "legacy_driver_ticket_id": legacy.id,
+            "ticket_number": f"LEGACY-{legacy.id[:8].upper()}",
+            "user_id": owner.id,
+            "user_name": owner.full_name,
+            "user_role": "DRIVER",
+            "subject": legacy.subject,
+            "category": "DRIVER_SUPPORT",
+            "status": legacy.status,
+            "messages": messages
+        }
+    return await SupportChatService.get_ticket_with_messages(
+        session=db, ticket_id=ticket_id, current_user_id=admin.id, is_staff=True
+    )
+
+
+@router.post("/support/tickets/{ticket_id}/messages")
+async def reply_to_support_ticket(
+    ticket_id: str,
+    payload: AdminSupportMessagePayload,
+    admin: User = Depends(get_current_admin),
+    db: AsyncSession = Depends(get_db)
+):
+    if ticket_id.startswith("legacy-driver:"):
+        raise HTTPException(status_code=409, detail="Use the legacy driver ticket reply workflow for this historical ticket.")
+    from backend.application.services.support_chat_service import SupportChatService
+    msg = await SupportChatService.post_ticket_message(
+        session=db,
+        ticket_id=ticket_id,
+        sender_user_id=admin.id,
+        message_text=payload.message_text,
+        is_internal_only=payload.is_internal_only,
+        is_staff=True
+    )
+    await db.commit()
+    return {"status": "SENT", "message_id": msg.id, "sender_role": msg.sender_role, "created_at": msg.created_at.isoformat()}
+
+
+@router.post("/support/tickets/{ticket_id}/read")
+async def mark_admin_support_ticket_read(
+    ticket_id: str,
+    admin: User = Depends(get_current_admin),
+    db: AsyncSession = Depends(get_db)
+):
+    if ticket_id.startswith("legacy-driver:"):
+        return {"status": "READ", "updated": 0}
+    result = await db.execute(
+        update(SupportMessage)
+        .where(
+            SupportMessage.ticket_id == ticket_id,
+            SupportMessage.sender_role.in_(["CUSTOMER", "DRIVER"]),
+            SupportMessage.is_internal_only.is_(False),
+            SupportMessage.read_at.is_(None)
+        )
+        .values(read_at=datetime.now(timezone.utc))
+    )
+    await db.commit()
+    return {"status": "READ", "updated": result.rowcount or 0}
+
+
+@router.post("/support/legacy-driver-tickets/{ticket_id}/reply")
+async def reply_to_legacy_driver_ticket(
+    ticket_id: str,
+    payload: AdminLegacyDriverReplyPayload,
+    admin: User = Depends(get_current_admin),
+    db: AsyncSession = Depends(get_db)
+):
+    from backend.application.services.driver_onboarding_service import DriverOnboardingService
+    ticket = await DriverOnboardingService(db).review_onboarding_ticket(
+        ticket_id=ticket_id,
+        ticket_status=payload.status or "IN_REVIEW",
+        admin_response=payload.message_text
+    )
+    return {"status": "SENT", **ticket}
+
 
 @router.put("/support/tickets/{ticket_id}/status")
 async def update_support_ticket_status(

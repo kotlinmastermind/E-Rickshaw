@@ -208,16 +208,42 @@ fun SupportTicketsScreen(onNavigate: (String) -> Unit) {
     }
 }
 
-// Screen 44: Live Support Executive Chat
+// Screen 44: Live Support Executive Chat (real ticket + message thread)
 @Composable
 fun LiveSupportChatScreen(onNavigate: (String) -> Unit) {
     val scope = rememberCoroutineScope()
-    var msg by remember { mutableStateOf("") }
-    val chats = remember {
-        mutableStateListOf(
-            Pair("Vaisentra Concierge", "Hello! Welcome to RiderGo 24/7 Operations. How can I assist your commute today?")
-        )
+    val tickets by RiderRepository.supportTickets.collectAsState()
+    var selectedTicketId by remember { mutableStateOf("") }
+    var messages by remember { mutableStateOf<List<Map<String, Any>>>(emptyList()) }
+    var messageInput by remember { mutableStateOf("") }
+    var subject by remember { mutableStateOf("") }
+    var description by remember { mutableStateOf("") }
+    var showNewTicket by remember { mutableStateOf(false) }
+    var isSending by remember { mutableStateOf(false) }
+    var loadError by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(Unit) {
+        withContext(Dispatchers.IO) { RiderRepository.fetchSupportTickets() }
+            .onFailure { loadError = it.message ?: "Could not load support tickets." }
     }
+
+    LaunchedEffect(selectedTicketId) {
+        if (selectedTicketId.isBlank()) {
+            messages = emptyList()
+        } else {
+            while (true) {
+                val result = withContext(Dispatchers.IO) {
+                    RiderRepository.getSupportTicketMessages(selectedTicketId)
+                }
+                result.onSuccess { rows -> messages = rows }
+                    .onFailure { loadError = it.message ?: "Could not refresh messages." }
+                kotlinx.coroutines.delay(2500L)
+            }
+        }
+    }
+
+    val selectedTicket = tickets.firstOrNull { it.id == selectedTicketId }
+    val ticketClosed = selectedTicket?.status?.uppercase()?.let { it == "RESOLVED" || it == "CLOSED" } == true
 
     Column(
         modifier = Modifier
@@ -226,55 +252,188 @@ fun LiveSupportChatScreen(onNavigate: (String) -> Unit) {
             .imePadding()
             .padding(16.dp)
     ) {
-        NeoHeader(title = "Support Operations Chat", subtitle = "SLA < 2 Mins • Live Executive", onBack = { onNavigate("support_tickets") })
-        Spacer(modifier = Modifier.height(12.dp))
+        NeoHeader(
+            title = if (selectedTicketId.isBlank()) "Support Operations Chat" else "Ticket Conversation",
+            subtitle = if (selectedTicketId.isBlank()) "Customer care • Admin Desk" else selectedTicket?.ticketNumber?.ifBlank { selectedTicket.subject } ?: "Secure support thread",
+            onBack = {
+                if (selectedTicketId.isNotBlank()) {
+                    selectedTicketId = ""
+                    messageInput = ""
+                } else {
+                    onNavigate("support_tickets")
+                }
+            }
+        )
+        Spacer(modifier = Modifier.height(10.dp))
 
-        LazyColumn(
-            modifier = Modifier.weight(1f),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            itemsIndexed(chats, key = { idx, item -> "${idx}_${item.first}_${item.second.hashCode()}" }) { _, (sender, text) ->
-                val isMe = sender == "You"
-                Column(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalAlignment = if (isMe) Alignment.End else Alignment.Start
+        if (selectedTicketId.isBlank()) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                NeoButton(
+                    text = if (showNewTicket) "Cancel" else "New Support Chat",
+                    onClick = { showNewTicket = !showNewTicket },
+                    modifier = Modifier.weight(1f),
+                    icon = "✉️"
+                )
+                NeoButton(
+                    text = "Refresh",
+                    onClick = { scope.launch(Dispatchers.IO) { RiderRepository.fetchSupportTickets() } },
+                    modifier = Modifier.weight(1f),
+                    backgroundColor = SurfaceElevated,
+                    icon = "↻"
+                )
+            }
+            Spacer(modifier = Modifier.height(10.dp))
+
+            if (showNewTicket) {
+                NeoCard(cornerRadius = 14.dp) {
+                    Text("START A SUPPORT CONVERSATION", color = ElectricCyan, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                    Spacer(modifier = Modifier.height(8.dp))
+                    NeoTextField(value = subject, onValueChange = { subject = it }, placeholder = "What do you need help with?", label = "Subject")
+                    Spacer(modifier = Modifier.height(8.dp))
+                    NeoTextField(value = description, onValueChange = { description = it }, placeholder = "Describe your issue. Our admin team will reply here.", label = "Message")
+                    Spacer(modifier = Modifier.height(10.dp))
+                    NeoButton(
+                        text = if (isSending) "Creating..." else "Create Support Chat",
+                        enabled = !isSending && subject.trim().length >= 4 && description.trim().length >= 10,
+                        onClick = {
+                            isSending = true
+                            scope.launch {
+                                val result = withContext(Dispatchers.IO) {
+                                    RiderRepository.createSupportTicket(subject, "RIDE_INQUIRY", description)
+                                }
+                                isSending = false
+                                result.onSuccess { body ->
+                                    subject = ""
+                                    description = ""
+                                    showNewTicket = false
+                                    val id = body["ticket_id"]?.toString().orEmpty()
+                                    withContext(Dispatchers.IO) { RiderRepository.fetchSupportTickets() }
+                                    if (id.isNotBlank()) selectedTicketId = id
+                                    else loadError = "Ticket was created but the conversation ID was not returned."
+                                }.onFailure {
+                                    loadError = it.message ?: "Could not create support ticket."
+                                }
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+                Spacer(modifier = Modifier.height(10.dp))
+            }
+
+            if (!loadError.isNullOrBlank()) {
+                Text(loadError.orEmpty(), color = CrimsonRed, fontSize = 11.sp)
+            }
+            Text("YOUR SUPPORT TICKETS", color = TextMuted, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+            Spacer(modifier = Modifier.height(6.dp))
+            if (tickets.isEmpty()) {
+                Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text("💬", fontSize = 36.sp)
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Text("No conversations yet", color = TextWhite, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                        Text("Create a support chat and Admin/Super Admin replies will appear here.", color = TextMuted, fontSize = 12.sp, textAlign = TextAlign.Center)
+                    }
+                }
+            } else {
+                LazyColumn(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    NeoCard(
-                        backgroundColor = if (isMe) SapphirePrimary else SurfaceCard,
-                        cornerRadius = 14.dp,
-                        modifier = Modifier.widthIn(max = 280.dp)
-                    ) {
-                        Text(text = sender, color = if (isMe) TextWhite else ElectricCyan, fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                        Spacer(modifier = Modifier.height(2.dp))
-                        Text(text = text, color = TextWhite, fontSize = 13.sp)
+                    items(tickets, key = { it.id }) { ticket ->
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(SurfaceCard)
+                                .clickable { selectedTicketId = ticket.id; loadError = null }
+                                .padding(14.dp)
+                        ) {
+                            Column {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(ticket.subject, color = TextWhite, fontSize = 13.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text(ticket.status, color = if (ticket.status.uppercase() in setOf("RESOLVED", "CLOSED")) EmeraldGreen else ElectricCyan, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                                }
+                                Spacer(modifier = Modifier.height(4.dp))
+                                Text(ticket.ticketNumber.ifBlank { ticket.id.take(8) } + " • " + ticket.category, color = TextMuted, fontSize = 10.sp)
+                                Text("Tap to view messages and replies", color = TextMuted, fontSize = 10.sp)
+                            }
+                        }
                     }
                 }
             }
-        }
-
-        Spacer(modifier = Modifier.height(10.dp))
-        Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Box(modifier = Modifier.weight(1f)) {
-                NeoTextField(value = msg, onValueChange = { msg = it }, placeholder = "Type to concierge executive...")
-            }
-            Spacer(modifier = Modifier.width(8.dp))
-            Box(
-                modifier = Modifier
-                    .size(50.dp)
-                    .clip(RoundedCornerShape(14.dp))
-                    .background(SapphirePrimary)
-                    .clickable {
-                        if (msg.isNotBlank()) {
-                            val msgText = msg
-                            chats.add(Pair("You", msgText))
-                            msg = ""
-                            scope.launch(Dispatchers.IO) {
-                                RiderRepository.sendTicketMessage("ticket-active", msgText)
+        } else {
+            Text(
+                text = if (ticketClosed) "This ticket is closed. Create a new support conversation for further help." else "Messages refresh automatically. Admin and Super Admin replies appear here.",
+                color = TextMuted,
+                fontSize = 11.sp
+            )
+            Spacer(modifier = Modifier.height(8.dp))
+            if (messages.isEmpty()) {
+                Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                    Text("No messages yet. Send your first message to the admin desk.", color = TextMuted, fontSize = 12.sp, textAlign = TextAlign.Center)
+                }
+            } else {
+                LazyColumn(
+                    modifier = Modifier.weight(1f).fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    itemsIndexed(messages, key = { index, row -> row["id"]?.toString() ?: "message-" + index }) { _, row ->
+                        val role = row["sender_role"]?.toString()?.uppercase().orEmpty()
+                        val body = row["message_text"]?.toString() ?: row["message"]?.toString().orEmpty()
+                        val isMe = role == "CUSTOMER"
+                        Column(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalAlignment = if (isMe) Alignment.End else Alignment.Start
+                        ) {
+                            NeoCard(backgroundColor = if (isMe) SapphirePrimary else SurfaceCard, cornerRadius = 12.dp, modifier = Modifier.widthIn(max = 300.dp)) {
+                                Text(if (isMe) "YOU" else if (role == "ADMIN") "VAISENTRA ADMIN DESK" else role, color = if (isMe) TextWhite else ElectricCyan, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                                Spacer(modifier = Modifier.height(3.dp))
+                                Text(body, color = TextWhite, fontSize = 13.sp)
                             }
                         }
-                    },
-                contentAlignment = Alignment.Center
-            ) { Text(text = "➤", color = TextWhite, fontSize = 18.sp) }
+                    }
+                }
+            }
+            Spacer(modifier = Modifier.height(8.dp))
+            Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Box(modifier = Modifier.weight(1f)) {
+                    NeoTextField(value = messageInput, onValueChange = { messageInput = it.take(4000) }, placeholder = "Write a message to support...")
+                }
+                Spacer(modifier = Modifier.width(8.dp))
+                NeoButton(
+                    text = if (isSending) "..." else "Send",
+                    enabled = !isSending && !ticketClosed && messageInput.isNotBlank(),
+                    onClick = {
+                        val body = messageInput.trim()
+                        isSending = true
+                        scope.launch {
+                            val result = withContext(Dispatchers.IO) {
+                                RiderRepository.sendTicketMessage(selectedTicketId, body)
+                            }
+                            isSending = false
+                            if (result.getOrNull() == true) {
+                                messageInput = ""
+                                val refreshed = withContext(Dispatchers.IO) { RiderRepository.getSupportTicketMessages(selectedTicketId) }
+                                refreshed.onSuccess { messages = it }
+                            } else {
+                                loadError = result.exceptionOrNull()?.message ?: "Message was not sent."
+                            }
+                        }
+                    }
+                )
+            }
+            if (!loadError.isNullOrBlank()) {
+                Text(loadError.orEmpty(), color = CrimsonRed, fontSize = 11.sp)
+            }
         }
     }
 }

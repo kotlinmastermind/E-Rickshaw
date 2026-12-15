@@ -659,6 +659,9 @@ object DriverRepository {
     private val _driverTickets = MutableStateFlow<List<DriverTicketDto>>(emptyList())
     val driverTickets: StateFlow<List<DriverTicketDto>> = _driverTickets.asStateFlow()
 
+    private val _supportTickets = MutableStateFlow<List<DriverSupportTicketDto>>(emptyList())
+    val supportTickets: StateFlow<List<DriverSupportTicketDto>> = _supportTickets.asStateFlow()
+
     private val _notifications = MutableStateFlow<List<NotificationItemDto>>(emptyList())
     val notifications: StateFlow<List<NotificationItemDto>> = _notifications.asStateFlow()
 
@@ -2576,8 +2579,8 @@ object DriverRepository {
             val res = DriverNetworkClient.apiService.getDriverTickets()
             val body = res.body()
             if (res.isSuccessful && body != null) {
-                _driverTickets.value = body
-                Result.success(body)
+                _driverTickets.value = body.filter { it.legacy }
+                Result.success(_driverTickets.value)
             } else {
                 Result.failure(IllegalStateException("getDriverTickets failed: HTTP ${res.code()}"))
             }
@@ -2599,6 +2602,94 @@ object DriverRepository {
             }
         } catch (e: Exception) {
             Result.failure(e)
+        }
+    }
+
+    suspend fun fetchSupportTickets(): Result<List<DriverSupportTicketDto>> {
+        return try {
+            val response = DriverNetworkClient.apiService.getSupportTickets()
+            val body = response.body()
+            if (response.isSuccessful && body != null) {
+                _supportTickets.value = body
+                Result.success(body)
+            } else {
+                Result.failure(IllegalStateException("Support inbox unavailable: HTTP " + response.code()))
+            }
+        } catch (error: Exception) {
+            Result.failure(error)
+        }
+    }
+
+    suspend fun createSupportTicket(subject: String, category: String, description: String): Result<String> {
+        return try {
+            val response = DriverNetworkClient.apiService.createSupportTicket(
+                mapOf(
+                    "subject" to subject.trim(),
+                    "category" to category.trim().uppercase(),
+                    "description" to description.trim(),
+                    "priority" to "MEDIUM"
+                )
+            )
+            val body = response.body()
+            val duplicate = body?.get("status")?.toString() == "DUPLICATE_WARNING"
+            val ticketId = if (duplicate) body?.get("existing_ticket_id")?.toString().orEmpty()
+                else body?.get("ticket_id")?.toString().orEmpty()
+            if (response.isSuccessful && ticketId.isNotBlank()) {
+                fetchSupportTickets()
+                Result.success(ticketId)
+            } else {
+                Result.failure(IllegalStateException(body?.get("message")?.toString() ?: "Support ticket creation failed: HTTP " + response.code()))
+            }
+        } catch (error: Exception) {
+            Result.failure(error)
+        }
+    }
+
+    suspend fun fetchSupportTicketMessages(ticketId: String): Result<List<Map<String, Any>>> {
+        return try {
+            val response = DriverNetworkClient.apiService.getSupportTicketMessages(ticketId)
+            val body = response.body()
+            if (response.isSuccessful && body != null) Result.success(body)
+            else Result.failure(IllegalStateException("Could not load support messages: HTTP " + response.code()))
+        } catch (error: Exception) {
+            Result.failure(error)
+        }
+    }
+
+    suspend fun sendSupportTicketMessage(ticketId: String, message: String): Result<Boolean> {
+        val clean = message.trim()
+        if (clean.isBlank()) return Result.failure(IllegalArgumentException("Message cannot be empty."))
+        return try {
+            val response = DriverNetworkClient.apiService.sendSupportTicketMessage(ticketId, mapOf("message_text" to clean))
+            if (response.isSuccessful) Result.success(true)
+            else Result.failure(IllegalStateException("Support reply failed: HTTP " + response.code()))
+        } catch (error: Exception) {
+            Result.failure(error)
+        }
+    }
+
+    suspend fun fetchRideChatMessages(rideId: String): Result<List<Map<String, Any>>> {
+        return try {
+            val response = DriverNetworkClient.apiService.getRideChatMessages(rideId)
+            val body = response.body()
+            if (response.isSuccessful && body != null) Result.success(body)
+            else Result.failure(IllegalStateException("Ride chat unavailable: HTTP " + response.code()))
+        } catch (error: Exception) {
+            Result.failure(error)
+        }
+    }
+
+    suspend fun sendRideChatMessage(rideId: String, message: String): Result<Boolean> {
+        val clean = message.trim()
+        if (clean.isBlank()) return Result.failure(IllegalArgumentException("Message cannot be empty."))
+        return try {
+            val response = DriverNetworkClient.apiService.sendRideChatMessage(
+                rideId, ChatMessagePayloadRequest(message = clean, messageText = clean)
+            )
+            if (response.isSuccessful) Result.success(true)
+            else Result.failure(IllegalStateException("Ride chat send failed: HTTP " + response.code()))
+        } catch (error: Exception) {
+            Result.failure(error)
         }
     }
 

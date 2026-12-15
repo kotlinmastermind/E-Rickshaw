@@ -250,7 +250,8 @@ fun OfferQueueScreen(
 fun PickupNavScreen(
     onNavigateBack: () -> Unit = {},
     onArrived: () -> Unit = {},
-    onShowToast: (String) -> Unit = {}
+    onShowToast: (String) -> Unit = {},
+    onOpenChat: () -> Unit = {}
 ) {
     val context = androidx.compose.ui.platform.LocalContext.current
     val rideId by DriverRepository.currentRideId.collectAsState()
@@ -315,6 +316,13 @@ fun PickupNavScreen(
             subtitle = "Ride: ${rideId.ifBlank { "Active Pickup" }}",
             onBack = onNavigateBack
         )
+        if (activeRide?.status?.uppercase()?.let { it in setOf("ASSIGNED", "ARRIVED", "IN_PROGRESS", "PAUSED") } == true) {
+            CockpitButton(
+                text = "CHAT WITH CUSTOMER",
+                onClick = onOpenChat,
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 4.dp)
+            )
+        }
 
         Box(
             modifier = Modifier
@@ -929,7 +937,8 @@ fun BoardingOtpScreen(
 fun InTripNavScreen(
     onNavigateBack: () -> Unit = {},
     onEndTrip: () -> Unit = {},
-    onShowToast: (String) -> Unit = {}
+    onShowToast: (String) -> Unit = {},
+    onOpenChat: () -> Unit = {}
 ) {
     val context = androidx.compose.ui.platform.LocalContext.current
     val rideId by DriverRepository.currentRideId.collectAsState()
@@ -1002,6 +1011,11 @@ fun InTripNavScreen(
             title = "Trip In Progress (Live Voice Nav)",
             subtitle = "Ride: ${rideId.ifBlank { "Active Trip" }}",
             onBack = onNavigateBack
+        )
+        CockpitButton(
+            text = "CHAT WITH CUSTOMER",
+            onClick = onOpenChat,
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 4.dp)
         )
 
         Box(
@@ -1406,6 +1420,126 @@ fun WaitingTimerScreenPreview() {
 fun BoardingOtpScreenPreview() {
     DriverGoTheme {
         BoardingOtpScreen()
+    }
+}
+
+/**
+ * Customer/driver one-to-one chat for the currently accepted ride.
+ */
+@Composable
+fun DriverRideChatScreen(
+    onNavigateBack: () -> Unit = {},
+    onShowToast: (String) -> Unit = {}
+) {
+    val scope = rememberCoroutineScope()
+    val activeRide by DriverRepository.activeRide.collectAsState()
+    val currentRideId by DriverRepository.currentRideId.collectAsState()
+    val rideId = activeRide?.id?.takeIf { it.isNotBlank() } ?: currentRideId
+    val chatAvailable = activeRide?.status?.uppercase()?.let { it in setOf("ASSIGNED", "ARRIVED", "IN_PROGRESS", "PAUSED") } == true
+    var messages by remember { mutableStateOf<List<Map<String, Any>>>(emptyList()) }
+    var message by remember { mutableStateOf("") }
+    var isSending by remember { mutableStateOf(false) }
+
+    LaunchedEffect(rideId) {
+        DriverRepository.fetchActiveRide()
+        if (!rideId.isNullOrBlank()) {
+            while (true) {
+                DriverRepository.fetchRideChatMessages(rideId).onSuccess { messages = it }
+                    .onFailure { /* Keep the last confirmed conversation visible during transient network loss. */ }
+                kotlinx.coroutines.delay(2500L)
+            }
+        }
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(CockpitBackground)
+            .statusBarsPadding()
+            .imePadding()
+            .padding(16.dp)
+    ) {
+        CockpitHeader(
+            title = "Chat with Customer",
+            subtitle = "Ride: " + (rideId?.take(8) ?: "Unavailable"),
+            onBack = onNavigateBack
+        )
+        Spacer(Modifier.height(8.dp))
+        Text(
+            if (chatAvailable) "Only this ride's customer can read and reply to these messages."
+            else "Ride chat opens after the driver accepts the ride.",
+            color = CockpitTextMuted,
+            fontSize = 11.sp
+        )
+        Spacer(Modifier.height(8.dp))
+        if (!chatAvailable) {
+            Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                Text("Chat will be available once this ride is assigned to you.", color = CockpitTextMuted, fontSize = 13.sp)
+            }
+        } else if (messages.isEmpty()) {
+            Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                Text("No messages yet. Send a pickup or meeting-point update to the customer.", color = CockpitTextMuted, fontSize = 13.sp)
+            }
+        } else {
+            LazyColumn(
+                modifier = Modifier.weight(1f).fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                items(items = messages, key = { it["id"]?.toString() ?: it.hashCode().toString() }) { row ->
+                    val role = row["sender_role"]?.toString()?.uppercase().orEmpty()
+                    val body = row["message_text"]?.toString() ?: row["message"]?.toString().orEmpty()
+                    val isMe = role == "DRIVER"
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = if (isMe) Arrangement.End else Arrangement.Start) {
+                        Surface(
+                            color = if (isMe) CockpitSurfaceHighlight else CockpitCardBackground,
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier.widthIn(max = 300.dp)
+                        ) {
+                            Column(Modifier.padding(12.dp)) {
+                                Text(
+                                    if (isMe) "YOU" else "CUSTOMER",
+                                    color = if (isMe) PilotElectricCyan else CockpitTextPrimary,
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Spacer(Modifier.height(3.dp))
+                                Text(body, color = CockpitTextPrimary, fontSize = 13.sp)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        Spacer(Modifier.height(8.dp))
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedTextField(
+                value = message,
+                onValueChange = { message = it.take(2000) },
+                modifier = Modifier.weight(1f),
+                enabled = chatAvailable && !isSending && !rideId.isNullOrBlank(),
+                placeholder = { Text("Message your customer") },
+                maxLines = 4
+            )
+            CockpitButton(
+                text = if (isSending) "..." else "Send",
+                enabled = chatAvailable && !isSending && message.isNotBlank() && !rideId.isNullOrBlank(),
+                onClick = {
+                    val body = message.trim()
+                    val targetRideId = rideId.orEmpty()
+                    isSending = true
+                    scope.launch {
+                        val result = DriverRepository.sendRideChatMessage(targetRideId, body)
+                        isSending = false
+                        if (result.getOrNull() == true) {
+                            message = ""
+                            DriverRepository.fetchRideChatMessages(targetRideId).onSuccess { messages = it }
+                        } else {
+                            onShowToast(result.exceptionOrNull()?.message ?: "Message was not sent.")
+                        }
+                    }
+                }
+            )
+        }
     }
 }
 

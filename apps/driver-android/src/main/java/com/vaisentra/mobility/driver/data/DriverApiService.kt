@@ -310,6 +310,9 @@ interface DriverApiService {
     @POST("api/v1/rides/{ride_id}/stops/{stop_id}/arrive")
     suspend fun arriveAtRideStop(@Path("ride_id") rideId: String, @Path("stop_id") stopId: String): Response<Map<String, Any>>
 
+    @GET("api/v1/rides/{ride_id}/chat/messages")
+    suspend fun getRideChatMessages(@Path("ride_id") rideId: String): Response<List<Map<String, Any>>>
+
     @POST("api/v1/rides/{ride_id}/chat/messages")
     suspend fun sendRideChatMessage(@Path("ride_id") rideId: String, @Body body: ChatMessagePayloadRequest): Response<Map<String, Any>>
 
@@ -324,6 +327,18 @@ interface DriverApiService {
 
     @POST("api/v1/driver-onboarding/service-area-requests")
     suspend fun submitDriverServiceAreaRequest(@Body body: CreateDriverServiceAreaRequest): Response<DriverServiceAreaRequestSubmitResponse>
+
+    @GET("api/v1/support/tickets")
+    suspend fun getSupportTickets(): Response<List<DriverSupportTicketDto>>
+
+    @POST("api/v1/support/tickets")
+    suspend fun createSupportTicket(@Body body: Map<String, @JvmSuppressWildcards Any>): Response<Map<String, Any>>
+
+    @GET("api/v1/support/tickets/{ticket_id}/messages")
+    suspend fun getSupportTicketMessages(@Path("ticket_id") ticketId: String): Response<List<Map<String, Any>>>
+
+    @POST("api/v1/support/tickets/{ticket_id}/messages")
+    suspend fun sendSupportTicketMessage(@Path("ticket_id") ticketId: String, @Body body: Map<String, String>): Response<Map<String, Any>>
 
     @GET("api/v1/driver-onboarding/tickets")
     suspend fun getDriverTickets(): Response<List<DriverTicketDto>>

@@ -457,7 +457,11 @@ data class SupportTicketDto(
     @SerializedName("subject") val subject: String,
     @SerializedName("category") val category: String,
     @SerializedName("status") val status: String,
-    @SerializedName("created_at") val createdAt: String
+    @SerializedName("created_at") val createdAt: String,
+    @SerializedName("ticket_number") val ticketNumber: String = "",
+    @SerializedName("priority") val priority: String = "MEDIUM",
+    @SerializedName("ride_id") val rideId: String? = null,
+    @SerializedName("updated_at") val updatedAt: String? = null
 )
 
 data class LoyaltySummaryDto(

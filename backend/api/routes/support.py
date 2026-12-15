@@ -319,12 +319,13 @@ async def get_ticket_details(
     user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db)
 ):
-    is_staff = (user.role or "").strip().lower() in ("admin", "superadmin", "super administrator")
+    # Customer/driver-facing routes never grant staff visibility. The admin router
+    # exposes staff-only ticket operations behind get_current_admin + RBAC.
     data = await SupportChatService.get_ticket_with_messages(
         session=db,
         ticket_id=ticket_id,
         current_user_id=user.id,
-        is_staff=is_staff
+        is_staff=False
     )
     ticket = await db.get(SupportTicket, ticket_id)
     if ticket:
@@ -349,12 +350,13 @@ async def get_ticket_messages(
     user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db)
 ):
-    is_staff = (user.role or "").strip().lower() in ("admin", "superadmin", "super administrator")
+    # Customer/driver-facing routes never grant staff visibility. The admin router
+    # exposes staff-only ticket operations behind get_current_admin + RBAC.
     data = await SupportChatService.get_ticket_with_messages(
         session=db,
         ticket_id=ticket_id,
         current_user_id=user.id,
-        is_staff=is_staff
+        is_staff=False
     )
     return data["messages"]
 
@@ -365,7 +367,6 @@ async def reply_to_ticket(
     user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db)
 ):
-    is_staff = (user.role or "").strip().lower() in ("admin", "superadmin", "super administrator")
     msg = await SupportChatService.post_ticket_message(
         session=db,
         ticket_id=ticket_id,
@@ -373,7 +374,7 @@ async def reply_to_ticket(
         message_text=payload.message_text,
         is_internal_only=payload.is_internal_only,
         attachment_path=payload.attachment_path,
-        is_staff=is_staff
+        is_staff=False
     )
     await db.commit()
     return {

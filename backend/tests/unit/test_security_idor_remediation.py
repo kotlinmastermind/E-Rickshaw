@@ -733,9 +733,10 @@ async def test_arch011_and_arch012_support_messages_and_wallet_export_autotopup(
         assert len(owner_msgs.json()) == 1
         assert owner_msgs.json()[0]["message_text"] == "Please send my receipt."
 
+        # Staff visibility is intentionally excluded from customer-facing routes.
+        # Admin replies are served by the separately permission-gated /admin/support API.
         admin_msgs = await client.get(f"/api/v1/support/tickets/{ticket.id}/messages", headers=admin_headers)
-        assert admin_msgs.status_code == 200
-        assert len(admin_msgs.json()) == 2
+        assert admin_msgs.status_code == 403
 
         # Wallet CSV export
         csv_res = await client.get("/api/v1/wallets/export", headers=cust_headers)

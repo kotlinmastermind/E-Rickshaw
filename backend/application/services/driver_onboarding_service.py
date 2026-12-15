@@ -1073,6 +1073,7 @@ class DriverOnboardingService:
         ticket_list = [
             {
                 "ticket_id": t.id,
+                "legacy": True,
                 "subject": t.subject,
                 "message": t.message,
                 "status": t.status,
@@ -1097,6 +1098,7 @@ class DriverOnboardingService:
                 if st.id not in existing_ids:
                     ticket_list.append({
                         "ticket_id": st.id,
+                        "legacy": False,
                         "subject": f"[{st.category}] {st.subject}",
                         "message": st.internal_notes or "Support ticket logged with safety & compliance desk",
                         "status": st.status,

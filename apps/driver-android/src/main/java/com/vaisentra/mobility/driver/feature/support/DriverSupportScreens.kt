@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
@@ -22,6 +23,7 @@ import com.vaisentra.mobility.driver.components.*
 import com.vaisentra.mobility.driver.data.DriverRepository
 import com.vaisentra.mobility.driver.data.DriverLocationManager
 import com.vaisentra.mobility.driver.data.DriverServiceAreaRequestDto
+import com.vaisentra.mobility.driver.data.DriverSupportTicketDto
 import com.vaisentra.mobility.driver.theme.*
 import kotlinx.coroutines.launch
 
@@ -268,6 +270,8 @@ fun DriverHelpdeskScreen(
     onShowToast: (String) -> Unit = {}
 ) {
     val tickets by DriverRepository.driverTickets.collectAsState()
+    val supportTickets by DriverRepository.supportTickets.collectAsState()
+    var selectedSupportTicketId by remember { mutableStateOf("") }
     var showCreateForm by remember { mutableStateOf(false) }
     var subject by remember { mutableStateOf("") }
     var message by remember { mutableStateOf("") }
@@ -286,7 +290,20 @@ fun DriverHelpdeskScreen(
 
     LaunchedEffect(Unit) {
         DriverRepository.fetchDriverTickets()
+        DriverRepository.fetchSupportTickets()
         DriverRepository.fetchDriverServiceAreaRequests().onSuccess { serviceAreaRequests = it }
+    }
+
+    if (selectedSupportTicketId.isNotBlank()) {
+        val selected = supportTickets.firstOrNull { it.id == selectedSupportTicketId }
+        if (selected != null) {
+            DriverSupportConversationScreen(
+                ticket = selected,
+                onNavigateBack = { selectedSupportTicketId = "" },
+                onShowToast = onShowToast
+            )
+            return
+        }
     }
 
     Column(
@@ -387,6 +404,44 @@ fun DriverHelpdeskScreen(
             }
 
             item {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("SUPPORT CONVERSATIONS", color = CockpitTextMuted, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                    Text("Customer + Admin Desk", color = PilotElectricCyan, fontSize = 10.sp)
+                }
+            }
+            if (supportTickets.isEmpty()) {
+                item {
+                    CockpitCard(cornerRadius = 12.dp) {
+                        Text("No support conversations yet. Raise a ticket to chat with the Vaisentra Admin Desk.", color = CockpitTextMuted, fontSize = 11.sp)
+                    }
+                }
+            } else {
+                items(items = supportTickets, key = { it.id }) { ticket ->
+                    CockpitCard(cornerRadius = 12.dp, modifier = Modifier.clickable { selectedSupportTicketId = ticket.id }) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(ticket.subject, color = PilotTextWhite, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            CockpitBadge(
+                                text = ticket.status,
+                                backgroundColor = if (ticket.status.uppercase() in setOf("RESOLVED", "CLOSED")) PilotOnlineGreen.copy(alpha = 0.18f) else PilotAmber.copy(alpha = 0.18f),
+                                textColor = if (ticket.status.uppercase() in setOf("RESOLVED", "CLOSED")) PilotOnlineGreen else PilotAmber
+                            )
+                        }
+                        Spacer(Modifier.height(5.dp))
+                        Text(ticket.ticketNumber.ifBlank { ticket.id.take(8) } + " • " + ticket.category, color = CockpitTextMuted, fontSize = 10.sp)
+                        Text("Tap to open the admin conversation", color = PilotElectricCyan, fontSize = 10.sp)
+                    }
+                }
+            }
+
+            item {
                 CockpitButton(
                     text = if (showCreateForm) "Cancel New Ticket" else "+ Raise New Helpdesk Ticket",
                     onClick = { showCreateForm = !showCreateForm },
@@ -403,7 +458,7 @@ fun DriverHelpdeskScreen(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text("NEW SUPPORT TICKET", color = CockpitTextMuted, fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                            Text("Target: driver_onboarding_tickets", color = PilotElectricCyan, fontSize = 10.sp)
+                            Text("Target: shared support_tickets", color = PilotElectricCyan, fontSize = 10.sp)
                         }
                         Spacer(Modifier.height(8.dp))
                         CockpitTextField(
@@ -426,15 +481,17 @@ fun DriverHelpdeskScreen(
                             onClick = {
                                 isSubmitting = true
                                 scope.launch {
-                                    val res = DriverRepository.createDriverTicket(subject, message)
+                                    val res = DriverRepository.createSupportTicket(subject, "DRIVER_SUPPORT", message)
                                     isSubmitting = false
                                     if (res.isSuccess) {
                                         subject = ""
                                         message = ""
                                         showCreateForm = false
-                                        onShowToast("Support ticket created in Supabase!")
+                                        DriverRepository.fetchSupportTickets()
+                                        selectedSupportTicketId = res.getOrNull().orEmpty()
+                                        onShowToast("Support conversation created. The admin desk can reply here.")
                                     } else {
-                                        onShowToast("Failed: ${res.exceptionOrNull()?.message}")
+                                        onShowToast("Failed: " + (res.exceptionOrNull()?.message ?: "Could not create ticket."))
                                     }
                                 }
                             },
@@ -451,8 +508,8 @@ fun DriverHelpdeskScreen(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text("REGISTERED HELPDESK TICKETS", color = CockpitTextMuted, fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                    Text("Table: driver_onboarding_tickets", color = PilotElectricCyan, fontSize = 10.sp)
+                    Text("HISTORICAL HELP DESK REQUESTS", color = CockpitTextMuted, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                    Text("Legacy tickets", color = PilotElectricCyan, fontSize = 10.sp)
                 }
             }
 
@@ -529,6 +586,115 @@ fun DriverHelpdeskScreen(
                     }
                 }
             }
+        }
+    }
+}
+
+/**
+ * Shared customer-visible driver support conversation. Messages are persisted in support_messages.
+ */
+@Composable
+private fun DriverSupportConversationScreen(
+    ticket: DriverSupportTicketDto,
+    onNavigateBack: () -> Unit,
+    onShowToast: (String) -> Unit
+) {
+    val scope = rememberCoroutineScope()
+    var messages by remember { mutableStateOf<List<Map<String, Any>>>(emptyList()) }
+    var message by remember { mutableStateOf("") }
+    var isSending by remember { mutableStateOf(false) }
+    val isClosed = ticket.status.uppercase() in setOf("RESOLVED", "CLOSED")
+
+    LaunchedEffect(ticket.id) {
+        while (true) {
+            DriverRepository.fetchSupportTicketMessages(ticket.id).onSuccess { messages = it }
+                .onFailure { onShowToast(it.message ?: "Could not refresh support messages.") }
+            kotlinx.coroutines.delay(2500L)
+        }
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(CockpitBackground)
+            .statusBarsPadding()
+            .padding(16.dp)
+    ) {
+        CockpitHeader(
+            title = "Driver Helpdesk Chat",
+            subtitle = ticket.ticketNumber.ifBlank { ticket.subject },
+            onBack = onNavigateBack
+        )
+        Spacer(Modifier.height(8.dp))
+        Text(
+            if (isClosed) "This ticket is closed. Raise a new helpdesk ticket for further assistance."
+            else "Admin and Super Admin replies appear here automatically.",
+            color = CockpitTextMuted,
+            fontSize = 11.sp
+        )
+        Spacer(Modifier.height(8.dp))
+        if (messages.isEmpty()) {
+            Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                Text("No messages yet. Send your first message to the admin desk.", color = CockpitTextMuted, fontSize = 12.sp)
+            }
+        } else {
+            LazyColumn(
+                modifier = Modifier.weight(1f).fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                items(items = messages, key = { it["id"]?.toString() ?: it.hashCode().toString() }) { row ->
+                    val role = row["sender_role"]?.toString()?.uppercase().orEmpty()
+                    val body = row["message_text"]?.toString() ?: row["message"]?.toString().orEmpty()
+                    val isMe = role == "DRIVER"
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = if (isMe) Arrangement.End else Arrangement.Start) {
+                        Surface(
+                            color = if (isMe) CockpitSurfaceHighlight else CockpitCardBackground,
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier.widthIn(max = 300.dp)
+                        ) {
+                            Column(Modifier.padding(12.dp)) {
+                                Text(
+                                    if (isMe) "YOU" else if (role == "ADMIN") "VAISENTRA ADMIN DESK" else role,
+                                    color = if (isMe) PilotTextWhite else PilotElectricCyan,
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Spacer(Modifier.height(3.dp))
+                                Text(body, color = PilotTextWhite, fontSize = 13.sp)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        Spacer(Modifier.height(8.dp))
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedTextField(
+                value = message,
+                onValueChange = { message = it.take(4000) },
+                modifier = Modifier.weight(1f),
+                enabled = !isClosed && !isSending,
+                placeholder = { Text("Message Vaisentra support") },
+                maxLines = 4
+            )
+            CockpitButton(
+                text = if (isSending) "..." else "Send",
+                enabled = !isClosed && !isSending && message.isNotBlank(),
+                onClick = {
+                    val body = message.trim()
+                    isSending = true
+                    scope.launch {
+                        val result = DriverRepository.sendSupportTicketMessage(ticket.id, body)
+                        isSending = false
+                        if (result.getOrNull() == true) {
+                            message = ""
+                            DriverRepository.fetchSupportTicketMessages(ticket.id).onSuccess { messages = it }
+                        } else {
+                            onShowToast(result.exceptionOrNull()?.message ?: "Message was not sent.")
+                        }
+                    }
+                }
+            )
         }
     }
 }
