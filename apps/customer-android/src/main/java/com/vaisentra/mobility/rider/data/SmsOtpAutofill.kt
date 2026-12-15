@@ -38,11 +38,13 @@ object SmsOtpAutofill {
      */
     suspend fun start(context: Context): String? {
         val appContext = context.applicationContext
-        val appHash = calculateAppHash(appContext) ?: return null
         mutableCode.value = null
-
         synchronized(lock) {
             unregisterLocked()
+        }
+        val appHash = calculateAppHash(appContext) ?: return null
+
+        synchronized(lock) {
             val newReceiver = object : BroadcastReceiver() {
                 override fun onReceive(context: Context, intent: Intent) {
                     if (intent.action != SmsRetriever.SMS_RETRIEVED_ACTION) return
@@ -128,39 +130,46 @@ object SmsOtpAutofill {
         receiver = null
     }
 
-    private fun calculateAppHash(context: Context): String? = runCatching {
-        val packageName = context.packageName
-        val packageInfo = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-            context.packageManager.getPackageInfo(
-                packageName,
-                PackageManager.GET_SIGNING_CERTIFICATES
-            )
-        } else {
-            @Suppress("DEPRECATION")
-            context.packageManager.getPackageInfo(packageName, PackageManager.GET_SIGNATURES)
-        }
+    private fun calculateAppHash(context: Context): String? {
+        return runCatching {
+            val packageName = context.packageName
+            val packageInfo = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                context.packageManager.getPackageInfo(
+                    packageName,
+                    PackageManager.GET_SIGNING_CERTIFICATES
+                )
+            } else {
+                @Suppress("DEPRECATION")
+                context.packageManager.getPackageInfo(packageName, PackageManager.GET_SIGNATURES)
+            }
 
-        val signatures = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-            packageInfo.signingInfo?.apkContentsSigners
-        } else {
-            @Suppress("DEPRECATION")
-            packageInfo.signatures
-        } ?: return null
+            val signatures = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                packageInfo.signingInfo?.apkContentsSigners
+            } else {
+                @Suppress("DEPRECATION")
+                packageInfo.signatures
+            }
 
-        // The SMS Retriever app hash is tied to the installed app signing identity.
-        if (signatures.size != 1) return null
-        calculateAppHash(packageName, signatures.single().toCharsString())
-    }.getOrNull()
+            // The SMS Retriever app hash is tied to the installed app signing identity.
+            signatures
+                ?.takeIf { it.size == 1 }
+                ?.singleOrNull()
+                ?.toCharsString()
+                ?.let { signature -> calculateAppHash(packageName, signature) }
+        }.getOrNull()
+    }
 
-    internal fun calculateAppHash(packageName: String, signatureChars: String): String? = runCatching {
+    internal fun calculateAppHash(packageName: String, signatureChars: String): String? {
         if (packageName.isBlank() || signatureChars.isBlank()) return null
-        val digest = MessageDigest.getInstance("SHA-256")
-            .digest("$packageName $signatureChars".toByteArray(Charsets.UTF_8))
-        val firstNineBytes = digest.copyOfRange(0, 9)
-        Base64.encodeToString(firstNineBytes, Base64.NO_PADDING or Base64.NO_WRAP)
-            .take(11)
-            .takeIf { it.length == 11 }
-    }.getOrNull()
+        return runCatching {
+            val digest = MessageDigest.getInstance("SHA-256")
+                .digest("$packageName $signatureChars".toByteArray(Charsets.UTF_8))
+            val firstNineBytes = digest.copyOfRange(0, 9)
+            Base64.encodeToString(firstNineBytes, Base64.NO_PADDING or Base64.NO_WRAP)
+                .take(11)
+                .takeIf { it.length == 11 }
+        }.getOrNull()
+    }
 
     internal fun parseOtpFromSms(message: String): String? {
         val matches = Regex("(?<!\\d)\\d{6}(?!\\d)")
