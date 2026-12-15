@@ -22,13 +22,18 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipeDown
+import androidx.compose.ui.test.swipeUp
 import androidx.compose.ui.unit.dp
 import androidx.test.espresso.Espresso
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -360,6 +365,51 @@ class CustomerBookingAndOtpUiTest {
             assertTrue("$label right overflows screen (${rootBounds.right}): $b", b.right <= rootBounds.right + 1.dp)
             assertTrue("$label bottom overflows screen (${rootBounds.bottom}): $b", b.bottom <= rootBounds.bottom + 1.dp)
         }
+
+        // First upward swipe expands the compact fare sheet.
+        composeRule.onNodeWithContentDescription("Expand fare sheet")
+            .performTouchInput { swipeUp() }
+        val expandedHandle = composeRule.onNodeWithContentDescription("Collapse fare sheet")
+        expandedHandle.assertIsDisplayed()
+
+        // First downward swipe collapses the sheet; it must remain visible.
+        expandedHandle.performTouchInput { swipeDown() }
+        val compactHandle = composeRule.onNodeWithContentDescription("Expand fare sheet")
+        compactHandle.assertIsDisplayed()
+        assertTrue(
+            "The restore pill must not appear after only one downward swipe",
+            composeRule.onAllNodesWithContentDescription("Show vehicle and fares")
+                .fetchSemanticsNodes().isEmpty()
+        )
+
+        // Second downward swipe hides the compact sheet and exposes the restore pill.
+        compactHandle.performTouchInput { swipeDown() }
+        val restoreSheet = composeRule.onNodeWithContentDescription("Show vehicle and fares")
+        restoreSheet.assertIsDisplayed()
+
+        // Swiping the restore pill upward reopens the sheet expanded.
+        restoreSheet.performTouchInput { swipeUp() }
+        val expandedAfterSwipeRestore =
+            composeRule.onNodeWithContentDescription("Collapse fare sheet")
+        expandedAfterSwipeRestore.assertIsDisplayed()
+
+        // The same two-step downward sequence works after swipe-to-restore.
+        expandedAfterSwipeRestore.performTouchInput { swipeDown() }
+        val compactAfterSwipeRestore =
+            composeRule.onNodeWithContentDescription("Expand fare sheet")
+        compactAfterSwipeRestore.assertIsDisplayed()
+        compactAfterSwipeRestore.performTouchInput { swipeDown() }
+        val restoreAfterSecondHide =
+            composeRule.onNodeWithContentDescription("Show vehicle and fares")
+        restoreAfterSecondHide.assertIsDisplayed()
+
+        // Tapping the restore pill reopens compactly; tapping the handle expands it.
+        restoreAfterSecondHide.performClick()
+        val compactAfterTapRestore =
+            composeRule.onNodeWithContentDescription("Expand fare sheet")
+        compactAfterTapRestore.assertIsDisplayed()
+        compactAfterTapRestore.performClick()
+        composeRule.onNodeWithContentDescription("Collapse fare sheet").assertIsDisplayed()
     }
 
     @Test
