@@ -18,6 +18,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -43,7 +44,10 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
@@ -2196,11 +2200,10 @@ fun VehicleFareMatrixScreen(onNavigate: (String) -> Unit) {
     var isLoading by remember { mutableStateOf(true) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
     var isNetworkError by remember { mutableStateOf(false) }
-    var sheetVisible by remember { mutableStateOf(false) }
+    var sheetVisible by remember { mutableStateOf(true) }
     var isSheetExpanded by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
-        sheetVisible = true
         RiderRepository.fetchCorporateAccount()
     }
 
@@ -2362,9 +2365,10 @@ fun VehicleFareMatrixScreen(onNavigate: (String) -> Unit) {
         .filterNot { it.routeIndex == selectedRoadRoute?.routeIndex }
         .map { it.points }
     val sheetMaxHeight = remember(screenHeightDp, isSheetExpanded) {
-        val ratio = if (isSheetExpanded) 0.68f else 0.58f
+        val ratio = if (isSheetExpanded) 0.82f else 0.58f
         (screenHeightDp * ratio).coerceAtLeast(280.dp)
     }
+    val sheetDragThresholdPx = with(LocalDensity.current) { 24.dp.toPx() }
 
     Box(
         modifier = Modifier
@@ -2540,24 +2544,50 @@ fun VehicleFareMatrixScreen(onNavigate: (String) -> Unit) {
                 modifier = Modifier
                     .fillMaxWidth()
                     .heightIn(min = 260.dp, max = sheetMaxHeight)
+                    .fillMaxHeight()
                     .clip(RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
                     .background(SurfaceElevated.copy(alpha = 0.98f))
                     .border(1.dp, BorderSubtle, RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
                     .padding(horizontal = 16.dp, vertical = 12.dp)
             ) {
-                // Drag handle (tap to expand/compact sheet)
+                // Accessible drag handle: swipe up to expand, swipe down to
+                // compact, then swipe down again to hide the sheet completely.
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clickable { isSheetExpanded = !isSheetExpanded }
-                        .padding(vertical = 4.dp),
+                        .height(40.dp)
+                        .semantics {
+                            contentDescription = if (isSheetExpanded) "Collapse fare sheet" else "Expand fare sheet"
+                        }
+                        .pointerInput(sheetVisible, isSheetExpanded, sheetDragThresholdPx) {
+                            var totalDrag = 0f
+                            detectVerticalDragGestures(
+                                onVerticalDrag = { change, dragAmount ->
+                                    change.consume()
+                                    totalDrag += dragAmount
+                                },
+                                onDragEnd = {
+                                    when {
+                                        totalDrag <= -sheetDragThresholdPx -> {
+                                            sheetVisible = true
+                                            isSheetExpanded = true
+                                        }
+                                        totalDrag >= sheetDragThresholdPx -> {
+                                            if (isSheetExpanded) isSheetExpanded = false else sheetVisible = false
+                                        }
+                                    }
+                                },
+                                onDragCancel = { totalDrag = 0f }
+                            )
+                        }
+                        .clickable { isSheetExpanded = !isSheetExpanded },
                     contentAlignment = Alignment.Center
                 ) {
                     Box(
                         modifier = Modifier
-                            .width(40.dp)
-                            .height(4.dp)
-                            .clip(RoundedCornerShape(2.dp))
+                            .width(44.dp)
+                            .height(5.dp)
+                            .clip(RoundedCornerShape(3.dp))
                             .background(BorderSubtle)
                     )
                 }
@@ -2915,6 +2945,54 @@ fun VehicleFareMatrixScreen(onNavigate: (String) -> Unit) {
                         }
                     },
                     icon = if (canBook) "⚡" else null
+                )
+            }
+        }
+
+        // Restore affordance remains visible on the map after the fare sheet is hidden.
+        AnimatedVisibility(
+            visible = !sheetVisible,
+            enter = slideInVertically(animationSpec = tween(durationMillis = 220)) { it } + fadeIn(),
+            exit = slideOutVertically(animationSpec = tween(durationMillis = 180)) { it } + fadeOut(),
+            modifier = Modifier.align(Alignment.BottomCenter)
+        ) {
+            Row(
+                modifier = Modifier
+                    .padding(horizontal = 16.dp, vertical = 12.dp)
+                    .clip(RoundedCornerShape(24.dp))
+                    .background(SurfaceElevated.copy(alpha = 0.98f))
+                    .border(1.dp, BorderSubtle, RoundedCornerShape(24.dp))
+                    .semantics { contentDescription = "Show vehicle and fares" }
+                    .pointerInput(sheetDragThresholdPx) {
+                        var totalDrag = 0f
+                        detectVerticalDragGestures(
+                            onVerticalDrag = { change, dragAmount ->
+                                change.consume()
+                                totalDrag += dragAmount
+                            },
+                            onDragEnd = {
+                                if (totalDrag <= -sheetDragThresholdPx) {
+                                    sheetVisible = true
+                                    isSheetExpanded = true
+                                }
+                            },
+                            onDragCancel = { totalDrag = 0f }
+                        )
+                    }
+                    .clickable {
+                        sheetVisible = true
+                        isSheetExpanded = false
+                    }
+                    .padding(horizontal = 22.dp, vertical = 13.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(text = "⌃", color = ElectricCyan, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+                Text(
+                    text = "Show vehicle & fares",
+                    color = TextWhite,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Bold
                 )
             }
         }
