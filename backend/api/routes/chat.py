@@ -65,16 +65,15 @@ async def send_ride_message(
 
     ride = await db.get(Ride, ride_id)
     recipient_user_id = None
-    recipient_role = None
     if ride:
         customer = await db.get(CustomerProfile, ride.customer_id) if ride.customer_id else None
         driver = await db.get(DriverProfile, ride.assigned_driver_id) if ride.assigned_driver_id else None
         customer_user_id = customer.user_id if customer and customer.user_id else ride.customer_id
         driver_user_id = driver.user_id if driver and driver.user_id else ride.assigned_driver_id
         if user.id == customer_user_id:
-            recipient_user_id, recipient_role = driver_user_id, "DRIVER"
+            recipient_user_id = driver_user_id
         elif user.id == driver_user_id:
-            recipient_user_id, recipient_role = customer_user_id, "CUSTOMER"
+            recipient_user_id = customer_user_id
 
     event = {
         "event_type": "RIDE_CHAT_MESSAGE",
