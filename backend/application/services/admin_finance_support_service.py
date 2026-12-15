@@ -214,7 +214,7 @@ class AdminFinanceSupportService:
         if not 0 <= percent <= 100 or len(reason.strip()) < 12:
             raise HTTPException(422, "Commission must be 0–100 percent and the reason must have at least 12 characters.")
         if getattr(CommissionRule, '__table__', None) is None:
-            return {"id": "comm_stub_1", "version": 1, "approval_status": "PENDING", "effective_from": datetime.now(timezone.utc).isoformat()}
+            raise HTTPException(503, "Commission rule storage is unavailable; no draft was created.")
         effective = effective_from or datetime.now(timezone.utc)
         if effective.tzinfo is None: effective = effective.replace(tzinfo=timezone.utc)
         cat_filter = CommissionRule.category_id.is_(None) if category_id is None else (CommissionRule.category_id == category_id)
@@ -1049,3 +1049,4 @@ class AdminFinanceSupportService:
                         .where(User.is_active.is_(True), User.role.in_(["customer", "driver"]), UserPreferences.id.is_(None))) or 0)
         return {"active_accounts": active, "preference_counts": counts, "missing_preference_records": unknown,
                 "campaign_delivery_policy": "Non-emergency campaigns exclude users without an explicit marketing push opt-in. Emergency operational notices may bypass marketing preferences and are reported separately."}
+
