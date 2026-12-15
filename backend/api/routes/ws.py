@@ -228,7 +228,7 @@ class ConnectionManager:
             for ws in dead_sockets:
                 self.ride_channels[ride_id].discard(ws)
 
-    async def broadcast_ride_update(self, ride_id: str, message: dict):
+    async def broadcast_ride_update(self, ride_id: str, message: dict, *, include_admin: bool = True):
         await self._deliver_ride_local(ride_id, message)
         try:
             pubsub_msg = dict(message)
@@ -236,7 +236,9 @@ class ConnectionManager:
             await redis_client.publish(f"ride:updates:{ride_id}", pubsub_msg)
         except Exception as pub_err:
             logger.debug(f"Redis publish failed for ride {ride_id}: {pub_err}")
-        await self.broadcast_admin(message)
+        # Private ride-chat payloads must never be copied to the Admin operational feed.
+        if include_admin:
+            await self.broadcast_admin(message)
 
     async def broadcast_to_ride(self, ride_id: str, message: dict):
         """Convenience alias for broadcast_ride_update."""
