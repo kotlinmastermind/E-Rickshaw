@@ -250,7 +250,8 @@ fun OfferQueueScreen(
 fun PickupNavScreen(
     onNavigateBack: () -> Unit = {},
     onArrived: () -> Unit = {},
-    onShowToast: (String) -> Unit = {}
+    onShowToast: (String) -> Unit = {},
+    onOpenChat: () -> Unit = {}
 ) {
     val context = androidx.compose.ui.platform.LocalContext.current
     val rideId by DriverRepository.currentRideId.collectAsState()
@@ -315,6 +316,13 @@ fun PickupNavScreen(
             subtitle = "Ride: ${rideId.ifBlank { "Active Pickup" }}",
             onBack = onNavigateBack
         )
+        if (activeRide?.status?.uppercase()?.let { it in setOf("ASSIGNED", "ARRIVED", "IN_PROGRESS", "PAUSED") } == true) {
+            CockpitButton(
+                text = "CHAT WITH CUSTOMER",
+                onClick = onOpenChat,
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 4.dp)
+            )
+        }
 
         Box(
             modifier = Modifier
