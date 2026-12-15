@@ -134,7 +134,14 @@ async def test_ride_chat_is_unavailable_before_acceptance_and_shared_after_assig
         is_active=True,
         is_verified=True,
     )
-    db_session.add_all([customer, driver, outsider])
+    admin = User(
+        phone_number=_phone(),
+        full_name="Support Administrator",
+        role="admin",
+        is_active=True,
+        is_verified=True,
+    )
+    db_session.add_all([customer, driver, outsider, admin])
     await db_session.flush()
 
     customer_profile = CustomerProfile(user_id=customer.id)
@@ -230,6 +237,14 @@ async def test_ride_chat_is_unavailable_before_acceptance_and_shared_after_assig
             current_user_id=outsider.id,
         )
     assert outsider_denied.value.status_code == 403
+
+    with pytest.raises(HTTPException) as admin_denied:
+        await SupportChatService.get_chat_history(
+            session=db_session,
+            ride_id=ride.id,
+            current_user_id=admin.id,
+        )
+    assert admin_denied.value.status_code == 403
 
     ride.status = "COMPLETED"
     await db_session.flush()
