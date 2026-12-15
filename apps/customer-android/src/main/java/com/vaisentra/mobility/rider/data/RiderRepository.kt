@@ -955,9 +955,19 @@ object RiderRepository {
             if (!rideId.isNullOrBlank()) payload["ride_id"] = rideId
             val response = NetworkClient.apiService.createSupportTicket(payload)
             val body = response.body()
-            if (response.isSuccessful && body != null && body["status"]?.toString() != "DUPLICATE_WARNING") {
-                fetchSupportTickets()
-                Result.success(body)
+            if (response.isSuccessful && body != null) {
+                val duplicate = body["status"]?.toString() == "DUPLICATE_WARNING"
+                val existingId = body["existing_ticket_id"]?.toString().orEmpty()
+                val ticketId = if (duplicate) existingId else body["ticket_id"]?.toString().orEmpty()
+                if (ticketId.isBlank()) {
+                    Result.failure(Exception(body["message"]?.toString() ?: "Support ticket creation returned no ticket ID."))
+                } else {
+                    fetchSupportTickets()
+                    Result.success(
+                        if (duplicate) mapOf("ticket_id" to ticketId, "duplicate_warning" to true)
+                        else body
+                    )
+                }
             } else {
                 Result.failure(Exception(body?.get("message")?.toString() ?: "Support ticket creation failed (HTTP " + response.code() + ")."))
             }
