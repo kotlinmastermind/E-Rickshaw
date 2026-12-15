@@ -21,6 +21,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.vaisentra.mobility.driver.components.*
 import com.vaisentra.mobility.driver.data.DriverRepository
+import com.vaisentra.mobility.driver.data.DriverWebSocketClient
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withTimeoutOrNull
 import com.vaisentra.mobility.driver.theme.*
 import java.util.Locale
 import kotlin.time.Duration.Companion.seconds
@@ -1442,11 +1445,22 @@ fun DriverRideChatScreen(
 
     LaunchedEffect(rideId) {
         DriverRepository.fetchActiveRide()
-        if (!rideId.isNullOrBlank()) {
-            while (true) {
+        if (!rideId.isNullOrBlank() && chatAvailable) {
+            DriverWebSocketClient.connectRideTracking(rideId)
+            suspend fun refreshChat() {
                 DriverRepository.fetchRideChatMessages(rideId).onSuccess { messages = it }
                     .onFailure { /* Keep the last confirmed conversation visible during transient network loss. */ }
-                kotlinx.coroutines.delay(2500L)
+            }
+            refreshChat()
+            var lastEventVersion = DriverWebSocketClient.rideChatEventVersion.value
+            while (true) {
+                val newVersion = withTimeoutOrNull(30_000L) {
+                    DriverWebSocketClient.rideChatEventVersion.first { it != lastEventVersion }
+                }
+                if (newVersion != null) lastEventVersion = newVersion
+                // Live WebSocket events refresh immediately; this interval reconciles
+                // messages if a socket reconnect or temporary network outage lost an event.
+                refreshChat()
             }
         }
     }
