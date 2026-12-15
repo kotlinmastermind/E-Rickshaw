@@ -1427,7 +1427,7 @@ fun DriverRideChatScreen(
     val activeRide by DriverRepository.activeRide.collectAsState()
     val currentRideId by DriverRepository.currentRideId.collectAsState()
     val rideId = activeRide?.id?.takeIf { it.isNotBlank() } ?: currentRideId
-    val chatAvailable = activeRide?.status?.uppercase() in setOf("ASSIGNED", "ARRIVED", "IN_PROGRESS", "PAUSED")
+    val chatAvailable = activeRide?.status?.uppercase()?.let { it in setOf("ASSIGNED", "ARRIVED", "IN_PROGRESS", "PAUSED") } == true
     var messages by remember { mutableStateOf<List<Map<String, Any>>>(emptyList()) }
     var message by remember { mutableStateOf("") }
     var isSending by remember { mutableStateOf(false) }
