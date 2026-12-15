@@ -27,6 +27,9 @@ import com.vaisentra.mobility.rider.components.*
 import com.vaisentra.mobility.rider.data.MapSearchResult
 import com.vaisentra.mobility.rider.data.NativeLocationEvaluator
 import com.vaisentra.mobility.rider.data.RiderRepository
+import com.vaisentra.mobility.rider.data.RiderWebSocketClient
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withTimeoutOrNull
 import com.vaisentra.mobility.rider.feature.booking.BookingLocationBridge
 import com.vaisentra.mobility.rider.feature.booking.stableResultKey
 import com.vaisentra.mobility.rider.theme.*
@@ -1281,7 +1284,8 @@ fun InTripChatScreen(onNavigate: (String) -> Unit) {
     val chatAvailable = activeRide?.status?.uppercase()?.let { it in setOf("ASSIGNED", "ARRIVED", "IN_PROGRESS", "PAUSED") } == true
     LaunchedEffect(rideId, chatAvailable) {
         if (!rideId.isNullOrBlank() && chatAvailable) {
-            while (true) {
+            RiderWebSocketClient.connectRideTracking(rideId)
+            suspend fun refreshChat() {
                 val res = withContext(Dispatchers.IO) {
                     RiderRepository.getInTripChatMessages(rideId)
                 }
@@ -1295,7 +1299,17 @@ fun InTripChatScreen(onNavigate: (String) -> Unit) {
                         if (body.isNotBlank()) chatHistory.add(sender to body)
                     }
                 }
-                kotlinx.coroutines.delay(2500L)
+            }
+            refreshChat()
+            var lastEventVersion = RiderWebSocketClient.rideChatEventVersion.value
+            while (true) {
+                val newVersion = withTimeoutOrNull(30_000L) {
+                    RiderWebSocketClient.rideChatEventVersion.first { it != lastEventVersion }
+                }
+                if (newVersion != null) lastEventVersion = newVersion
+                // WebSocket delivers new messages immediately; periodic reconciliation
+                // recovers missed events after a brief network handover.
+                refreshChat()
             }
         }
     }
