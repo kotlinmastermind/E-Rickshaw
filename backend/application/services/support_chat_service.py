@@ -17,9 +17,8 @@ from backend.domain.models import (
 class SupportChatService:
     @staticmethod
     async def _ensure_ride_participant(session: AsyncSession, ride: Ride, user_id: str) -> None:
-        user = await session.get(User, user_id)
-        if user and (user.role or "").strip().lower() in ("admin", "superadmin", "super administrator"):
-            return
+        # Ride chat is private to the ride's customer and assigned driver.
+        # Support administrators reply through SupportTicket; they do not join ride chats.
         allowed_user_ids = set()
         if ride.customer_id:
             cust = await session.get(CustomerProfile, ride.customer_id)
