@@ -496,6 +496,7 @@ class SupportAdvancedService:
             "HARASSMENT": "SAFETY_INCIDENTS",
             "LOST_PROPERTY": "FLEET_OPERATIONS",
             "VEHICLE_CONDITION": "FLEET_OPERATIONS",
+            "DRIVER_SUPPORT": "FLEET_OPERATIONS",
             "RIDE_INQUIRY": "VIP_CONCIERGE",
             "ACCOUNT": "VIP_CONCIERGE",
             "VIP_SERVICE": "VIP_CONCIERGE"
@@ -523,10 +524,12 @@ class SupportAdvancedService:
         self.db.add(ticket)
         await self.db.flush()
 
+        owner = await self.db.get(User, user_id)
+        sender_role = "DRIVER" if owner and (owner.role or "").strip().lower() == "driver" else "CUSTOMER"
         initial_msg = SupportMessage(
             ticket_id=ticket.id,
             sender_user_id=user_id,
-            sender_role="CUSTOMER",
+            sender_role=sender_role,
             message=description,
             is_internal_only=False
         )
