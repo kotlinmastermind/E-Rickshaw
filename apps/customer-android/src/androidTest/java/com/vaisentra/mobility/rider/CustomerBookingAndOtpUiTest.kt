@@ -25,10 +25,14 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipeDown
+import androidx.compose.ui.test.swipeUp
 import androidx.compose.ui.unit.dp
 import androidx.test.espresso.Espresso
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -360,6 +364,26 @@ class CustomerBookingAndOtpUiTest {
             assertTrue("$label right overflows screen (${rootBounds.right}): $b", b.right <= rootBounds.right + 1.dp)
             assertTrue("$label bottom overflows screen (${rootBounds.bottom}): $b", b.bottom <= rootBounds.bottom + 1.dp)
         }
+
+        // The fare sheet supports drag detents and can be restored after hiding.
+        val dragHandle = composeRule.onNodeWithContentDescription("Expand fare sheet")
+        dragHandle.performTouchInput { swipeUp() }
+        composeRule.onNodeWithContentDescription("Collapse fare sheet").assertIsDisplayed()
+
+        composeRule.onNodeWithContentDescription("Collapse fare sheet").performTouchInput { swipeDown() }
+        composeRule.onNodeWithContentDescription("Expand fare sheet").assertIsDisplayed()
+
+        composeRule.onNodeWithContentDescription("Expand fare sheet").performTouchInput { swipeDown() }
+        val restoreSheet = composeRule.onNodeWithContentDescription("Show vehicle and fares")
+        restoreSheet.assertIsDisplayed()
+        restoreSheet.performTouchInput { swipeUp() }
+        composeRule.onNodeWithContentDescription("Collapse fare sheet").assertIsDisplayed()
+
+        // The visible restore pill also supports a simple tap to reopen compactly.
+        composeRule.onNodeWithContentDescription("Collapse fare sheet").performTouchInput { swipeDown() }
+        composeRule.onNodeWithContentDescription("Expand fare sheet").performTouchInput { swipeDown() }
+        composeRule.onNodeWithContentDescription("Show vehicle and fares").performClick()
+        composeRule.onNodeWithContentDescription("Expand fare sheet").assertIsDisplayed()
     }
 
     @Test
