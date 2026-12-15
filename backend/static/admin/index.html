@@ -763,7 +763,8 @@
                         class="bg-card border border-border rounded-xl px-3 py-2 text-xs text-white">
                         <option value="">All statuses</option>
                         <option value="OPEN">Open</option>
-                        <option value="IN_REVIEW">In review</option>
+                        <option value="INVESTIGATING">Investigating</option>
+                        <option value="IN_REVIEW">In review (legacy driver)</option>
                         <option value="RESOLVED">Resolved</option>
                         <option value="CLOSED">Closed</option>
                     </select>
@@ -800,7 +801,8 @@
                             <div class="flex items-center gap-2">
                                 <select id="support-status-select" class="bg-surface border border-border rounded-lg px-2 py-1.5 text-xs text-white">
                                     <option value="OPEN">Open</option>
-                                    <option value="IN_REVIEW">In review</option>
+                                    <option value="INVESTIGATING">Investigating</option>
+                                    <option value="IN_REVIEW">In review (legacy driver)</option>
                                     <option value="RESOLVED">Resolved</option>
                                     <option value="CLOSED">Closed</option>
                                 </select>
@@ -3826,6 +3828,7 @@
                 loadGiftCards();
             } else if (tabId === 'support') {
                 loadAdminSupportInbox();
+                startAdminSupportPolling();
             } else if (tabId === 'audio') {
                 loadAudioSessions();
             } else if (tabId === 'safety') {
@@ -10873,6 +10876,8 @@
         let adminSupportTickets = [];
         let activeAdminSupportTicketId = '';
         let activeAdminSupportTicket = null;
+        let adminSupportPollingHandle = null;
+        let adminSupportPollInFlight = false;
 
         function adminSupportHeaders(json = false) {
             const headers = {};
@@ -10881,10 +10886,10 @@
             return headers;
         }
 
-        async function loadAdminSupportInbox() {
+        async function loadAdminSupportInbox(silent = false) {
             const root = document.getElementById('support-ticket-list');
             const count = document.getElementById('support-inbox-count');
-            if (root) root.innerHTML = '<div class="p-5 text-xs text-slate-500">Loading conversations...</div>';
+            if (root && !silent) root.innerHTML = '<div class="p-5 text-xs text-slate-500">Loading conversations...</div>';
             const audience = document.getElementById('support-audience-filter')?.value || '';
             const status = document.getElementById('support-status-filter')?.value || '';
             let url = '/api/v1/admin/support/tickets?limit=200';
@@ -10916,6 +10921,49 @@
                 if (root) root.innerHTML = '<div class="p-5 text-xs text-rose-300">' + escHtml(error.message || 'Could not load support inbox.') + '</div>';
                 if (count) count.textContent = 'Inbox unavailable';
             }
+        }
+
+        async function refreshAdminSupportConversation() {
+            const ticketId = activeAdminSupportTicketId;
+            if (!ticketId) return;
+            try {
+                const response = await fetch('/api/v1/admin/support/tickets/' + encodeURIComponent(ticketId), {
+                    headers: adminSupportHeaders()
+                });
+                const detail = await response.json().catch(() => ({}));
+                if (!response.ok || ticketId !== activeAdminSupportTicketId) return;
+                activeAdminSupportTicket = detail;
+                renderAdminSupportMessages(detail.messages || []);
+                const input = document.getElementById('support-reply-input');
+                const send = document.getElementById('support-reply-send');
+                const closed = ['RESOLVED', 'CLOSED'].includes(String(detail.status || '').toUpperCase());
+                if (input) input.disabled = closed;
+                if (send) send.disabled = closed;
+                const statusSelect = document.getElementById('support-status-select');
+                if (statusSelect) statusSelect.value = detail.status || 'OPEN';
+                if (!detail.legacy) {
+                    await fetch('/api/v1/admin/support/tickets/' + encodeURIComponent(ticketId) + '/read', {
+                        method: 'POST', headers: adminSupportHeaders()
+                    });
+                }
+            } catch (error) {
+                // Keep the last confirmed thread visible during a temporary refresh failure.
+            }
+        }
+
+        function startAdminSupportPolling() {
+            if (adminSupportPollingHandle) return;
+            adminSupportPollingHandle = window.setInterval(async () => {
+                const section = document.getElementById('section-support');
+                if (!section || section.classList.contains('hidden') || adminSupportPollInFlight) return;
+                adminSupportPollInFlight = true;
+                try {
+                    await loadAdminSupportInbox(true);
+                    await refreshAdminSupportConversation();
+                } finally {
+                    adminSupportPollInFlight = false;
+                }
+            }, 5000);
         }
 
         function renderAdminSupportTicketList() {
