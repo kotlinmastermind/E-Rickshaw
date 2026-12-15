@@ -925,13 +925,57 @@ object RiderRepository {
 
     suspend fun fetchSupportTickets(): Result<List<SupportTicketDto>> {
         return try {
-            val res = NetworkClient.apiService.getSupportTickets()
-            if (res.isSuccessful && res.body() != null) {
-                _supportTickets.value = res.body()!!
-                Result.success(res.body()!!)
-            } else Result.success(_supportTickets.value)
+            val response = NetworkClient.apiService.getSupportTickets()
+            val body = response.body()
+            if (response.isSuccessful && body != null) {
+                _supportTickets.value = body
+                Result.success(body)
+            } else {
+                Result.failure(Exception("Support inbox unavailable (HTTP " + response.code() + ")."))
+            }
         } catch (e: Exception) {
-            Result.success(_supportTickets.value)
+            if (e is CancellationException) throw e
+            Result.failure(e)
+        }
+    }
+
+    suspend fun createSupportTicket(
+        subject: String,
+        category: String,
+        description: String,
+        rideId: String? = null
+    ): Result<Map<String, Any>> {
+        return try {
+            val payload = mutableMapOf<String, Any>(
+                "subject" to subject.trim(),
+                "category" to category.trim().uppercase(),
+                "description" to description.trim(),
+                "priority" to "MEDIUM"
+            )
+            if (!rideId.isNullOrBlank()) payload["ride_id"] = rideId
+            val response = NetworkClient.apiService.createSupportTicket(payload)
+            val body = response.body()
+            if (response.isSuccessful && body != null && body["status"]?.toString() != "DUPLICATE_WARNING") {
+                fetchSupportTickets()
+                Result.success(body)
+            } else {
+                Result.failure(Exception(body?.get("message")?.toString() ?: "Support ticket creation failed (HTTP " + response.code() + ")."))
+            }
+        } catch (e: Exception) {
+            if (e is CancellationException) throw e
+            Result.failure(e)
+        }
+    }
+
+    suspend fun getSupportTicketMessages(ticketId: String): Result<List<Map<String, Any>>> {
+        return try {
+            val response = NetworkClient.apiService.getTicketMessages(ticketId)
+            val body = response.body()
+            if (response.isSuccessful && body != null) Result.success(body)
+            else Result.failure(Exception("Could not load support conversation (HTTP " + response.code() + ")."))
+        } catch (e: Exception) {
+            if (e is CancellationException) throw e
+            Result.failure(e)
         }
     }
 
