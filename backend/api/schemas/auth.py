@@ -17,6 +17,13 @@ class OtpRequestPayload(BaseModel):
     """Payload to request Twilio SMS OTP."""
     phone_number: str = Field(..., description="Mobile number in E.164 or 10-digit format", json_schema_extra={"example": "+919876543210"})
     role: Optional[str] = Field(default="customer", description="customer or driver")
+    app_hash: Optional[str] = Field(
+        default=None,
+        min_length=11,
+        max_length=11,
+        pattern=r"^[A-Za-z0-9+/]{11}$",
+        description="Google SMS Retriever app hash",
+    )
 
 class OtpVerifyPayload(BaseModel):
     """Payload to verify Twilio SMS OTP and authenticate/login user."""

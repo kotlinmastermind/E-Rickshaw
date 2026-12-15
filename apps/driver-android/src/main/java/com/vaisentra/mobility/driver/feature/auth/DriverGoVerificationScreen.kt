@@ -17,10 +17,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -32,7 +29,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -53,12 +49,14 @@ fun DriverGoVerificationScreen(
     resendTimerText: String = "00:30",
     isVerifying: Boolean = false,
     canResend: Boolean = resendTimerText == "00:00",
-    onVerifyClick: (String) -> Unit = {},
     onResendClick: () -> Unit = {},
     onChangeNumberClick: (() -> Unit)? = null,
+    externalCode: String? = null,
+    onCodeChange: ((String) -> Unit)? = null,
 ) {
     // OTP digits stay in memory only and are not written into saved instance state.
-    var code by remember { mutableStateOf(initialCode) }
+    var internalCode by remember { mutableStateOf(initialCode) }
+    val code = externalCode ?: internalCode
 
     Column(
         modifier = modifier
@@ -91,7 +89,8 @@ fun DriverGoVerificationScreen(
                     codeLength = codeLength,
                     onCodeChange = { newCode ->
                         if (!isVerifying && (newCode.length <= codeLength) && newCode.all { it.isDigit() }) {
-                            code = newCode
+                            internalCode = newCode
+                            onCodeChange?.invoke(newCode)
                         }
                     },
                 )
@@ -115,53 +114,31 @@ fun DriverGoVerificationScreen(
                     )
                 }
 
-                Spacer(modifier = Modifier.height(24.dp))
-
-                Button(
-                    onClick = { onVerifyClick(code) },
-                    enabled = !isVerifying && code.length == codeLength,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(56.dp),
-                    shape = RoundedCornerShape(20.dp),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = Color(0xFF141210),
-                        contentColor = Color.White,
-                        disabledContainerColor = Color(0xFF6E6862),
-                    ),
+                Spacer(modifier = Modifier.height(18.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.Center,
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Row(
-                        horizontalArrangement = Arrangement.Center,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        if (isVerifying) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(20.dp),
-                                color = Color.White,
-                                strokeWidth = 2.dp,
-                            )
-                            Spacer(modifier = Modifier.width(10.dp))
-                            Text(
-                                text = "Verifying...",
-                                fontSize = 16.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = Color.White,
-                            )
-                        } else {
-                            Text(
-                                text = stringResource(id = R.string.verify_button_text),
-                                fontSize = 18.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = Color.White,
-                            )
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Icon(
-                                painter = painterResource(id = R.drawable.ic_check),
-                                contentDescription = stringResource(id = R.string.verify_button_text),
-                                tint = Color.White,
-                                modifier = Modifier.size(20.dp),
-                            )
-                        }
+                    if (isVerifying) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(18.dp),
+                            color = Color(0xFFFF5A26),
+                            strokeWidth = 2.dp,
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = "Verifying OTP...",
+                            color = Color(0xFF4A443F),
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    } else {
+                        Text(
+                            text = "Code will be verified automatically",
+                            color = Color(0xFF6E6862),
+                            fontSize = 13.sp,
+                        )
                     }
                 }
 

@@ -88,3 +88,32 @@ def test_sms_provider_factory_rejects_unsupported_provider():
         with pytest.raises(ValueError, match="Unsupported SMS_PROVIDER"):
             get_sms_provider()
     sms_mod._sms_provider_instance = None
+
+
+@pytest.mark.asyncio
+async def test_twilio_send_includes_valid_sms_retriever_app_hash():
+    provider = TwilioVerifyProvider(account_sid="AC123", auth_token="tok", verify_service_sid="VA123")
+    mock_resp = MagicMock()
+    mock_resp.status_code = 201
+    mock_resp.json.return_value = {"sid": "VE123", "status": "pending"}
+    mock_client = MagicMock()
+    mock_client.post = AsyncMock(return_value=mock_resp)
+
+    with patch("backend.integrations.sms.provider.get_http_client", return_value=mock_client):
+        result = await provider.send_verification_otp(
+            "+919876543210",
+            app_hash="Abcdefghijk",
+        )
+
+    assert result["success"] is True
+    request_kwargs = mock_client.post.await_args.kwargs
+    assert request_kwargs["data"]["AppHash"] == "Abcdefghijk"
+    assert request_kwargs["data"]["Channel"] == "sms"
+
+
+@pytest.mark.asyncio
+async def test_twilio_send_rejects_malformed_sms_retriever_app_hash():
+    provider = TwilioVerifyProvider(account_sid="AC123", auth_token="tok", verify_service_sid="VA123")
+    with pytest.raises(HTTPException) as exc_info:
+        await provider.send_verification_otp("+919876543210", app_hash="not-an-app-hash")
+    assert exc_info.value.status_code == 400

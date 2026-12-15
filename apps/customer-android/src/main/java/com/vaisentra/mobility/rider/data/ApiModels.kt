@@ -20,7 +20,8 @@ fun normalizeIndianPhone(raw: String): String {
 
 // --- Authentication & User Profile (Supabase: users, customer_profiles) ---
 data class OtpSendRequest(
-    @SerializedName("phone_number") val phoneNumber: String
+    @SerializedName("phone_number") val phoneNumber: String,
+    @SerializedName("app_hash") val appHash: String? = null
 )
 
 data class OtpResponse(

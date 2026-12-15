@@ -718,7 +718,7 @@ object DriverRepository {
         get() = DriverNetworkClient.getPendingOtpPhone().orEmpty()
         set(value) { DriverNetworkClient.savePendingOtpPhone(value) }
 
-    suspend fun requestOtp(phone: String): Result<Boolean> {
+    suspend fun requestOtp(phone: String, appHash: String? = null): Result<Boolean> {
         return try {
             val normalizedPhone = normalizeIndianPhone(phone)
                 ?: return Result.failure(IllegalArgumentException("Please enter a valid 10-digit mobile number"))
@@ -726,7 +726,7 @@ object DriverRepository {
                 "otp_driver_${java.util.UUID.randomUUID()}"
             }
             val res = DriverNetworkClient.apiService.sendOtp(
-                OtpSendRequest(phoneNumber = normalizedPhone, role = "driver"),
+                OtpSendRequest(phoneNumber = normalizedPhone, role = "driver", appHash = appHash),
                 idempotencyKey
             )
             if (res.isSuccessful) {
@@ -862,7 +862,8 @@ object DriverRepository {
         fullName: String,
         password: String,
         licenseNumber: String,
-        vehicleType: String
+        vehicleType: String,
+        appHash: String? = null
     ): Result<Boolean> {
         return try {
             val normPhone = normalizeIndianPhone(phone)
@@ -879,7 +880,7 @@ object DriverRepository {
             if (res.isSuccessful) {
                 pendingAuthPhone = normPhone
                 pendingOtpPhone = normPhone
-                val otpResult = requestOtp(normPhone)
+                val otpResult = requestOtp(normPhone, appHash)
                 if (otpResult.isSuccess) {
                     Result.success(true)
                 } else {

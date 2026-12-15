@@ -678,14 +678,15 @@ object RiderRepository {
         }
     }
 
-    suspend fun requestOtp(phone: String): Result<OtpResponse> {
-        return requestOtpInternal(phone) { request, idempotencyKey ->
+    suspend fun requestOtp(phone: String, appHash: String? = null): Result<OtpResponse> {
+        return requestOtpInternal(phone, appHash) { request, idempotencyKey ->
             NetworkClient.apiService.sendOtp(request, idempotencyKey)
         }
     }
 
     internal suspend fun requestOtpInternal(
         phone: String,
+        appHash: String? = null,
         sender: suspend (OtpSendRequest, String) -> retrofit2.Response<OtpResponse>
     ): Result<OtpResponse> {
         val normalized = normalizeIndianPhone(phone)
@@ -710,7 +711,7 @@ object RiderRepository {
         lastOtpIdempotencyKey = idempotencyKey
 
         return try {
-            val res = sender(OtpSendRequest(normalized), idempotencyKey)
+            val res = sender(OtpSendRequest(normalized, appHash), idempotencyKey)
             if (res.isSuccessful) {
                 otpIdempotencyKeys.remove(normalized)
                 val body = res.body() ?: OtpResponse()

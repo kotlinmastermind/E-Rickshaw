@@ -148,7 +148,11 @@ async def request_otp(
         window_seconds=300,
     )
     service = AuthService(db)
-    return await service.request_otp(payload.phone_number, idempotency_key=idempotency_key)
+    return await service.request_otp(
+        payload.phone_number,
+        idempotency_key=idempotency_key,
+        app_hash=payload.app_hash,
+    )
 
 @router.post("/otp/verify", dependencies=[Depends(auth_rate_limiter)])
 async def verify_otp(payload: OtpVerifyPayload, request: Request, db: AsyncSession = Depends(get_db)):
