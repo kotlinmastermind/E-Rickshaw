@@ -69,7 +69,7 @@ async def send_ride_message(
         "message_text": msg.message,
         "sent_at": msg.sent_at.isoformat(),
     }
-    await ws_manager.broadcast_ride_update(ride_id, event)
+    await ws_manager.broadcast_ride_update(ride_id, event, include_admin=False)
 
     if recipient_user_id:
         try:
