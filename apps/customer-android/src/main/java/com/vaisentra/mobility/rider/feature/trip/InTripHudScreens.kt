@@ -1279,8 +1279,8 @@ fun InTripChatScreen(onNavigate: (String) -> Unit) {
 
     val rideId = activeRide?.id
     val chatAvailable = activeRide?.status?.uppercase()?.let { it in setOf("ASSIGNED", "ARRIVED", "IN_PROGRESS", "PAUSED") } == true
-    LaunchedEffect(rideId) {
-        if (!rideId.isNullOrBlank()) {
+    LaunchedEffect(rideId, chatAvailable) {
+        if (!rideId.isNullOrBlank() && chatAvailable) {
             while (true) {
                 val res = withContext(Dispatchers.IO) {
                     RiderRepository.getInTripChatMessages(rideId)
@@ -1357,6 +1357,14 @@ fun InTripChatScreen(onNavigate: (String) -> Unit) {
         }
 
         Spacer(modifier = Modifier.height(10.dp))
+        if (!chatAvailable) {
+            Text(
+                text = "Chat becomes available after the driver accepts this ride.",
+                color = TextMuted,
+                fontSize = 11.sp
+            )
+            Spacer(modifier = Modifier.height(6.dp))
+        }
         Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Box(modifier = Modifier.weight(1f)) {
                 NeoTextField(value = chatInput, onValueChange = { chatInput = it }, placeholder = "Type message in English or Hindi...")
