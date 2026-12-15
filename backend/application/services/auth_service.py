@@ -55,7 +55,12 @@ class AuthService:
         self.db.add(session)
         return access_token, refresh_token
 
-    async def request_otp(self, phone_number: str, idempotency_key: Optional[str] = None) -> Dict[str, Any]:
+    async def request_otp(
+        self,
+        phone_number: str,
+        idempotency_key: Optional[str] = None,
+        app_hash: Optional[str] = None,
+    ) -> Dict[str, Any]:
         """
         Dispatches telecom SMS verification passcode via Twilio Verify Service.
         Includes Redis cooldown and optional idempotency caching to prevent SMS flooding.
@@ -108,7 +113,10 @@ class AuthService:
 
         sms_provider = get_sms_provider()
         try:
-            await sms_provider.send_verification_otp(norm_phone)
+            if app_hash is not None:
+                await sms_provider.send_verification_otp(norm_phone, app_hash=app_hash)
+            else:
+                await sms_provider.send_verification_otp(norm_phone)
         except Exception as provider_error:
             # Release only when the provider definitively rejected the request. A timeout,
             # connection reset, or 5xx can happen after Twilio accepted the SMS; retaining

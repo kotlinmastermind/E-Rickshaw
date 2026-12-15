@@ -5,7 +5,8 @@ import com.google.gson.annotations.SerializedName
 // --- Driver Auth & Profile (FastAPI: /api/v1/auth/login, /api/v1/auth/otp/*, /api/v1/drivers/profile, /documents) ---
 data class OtpSendRequest(
     @SerializedName("phone_number") val phoneNumber: String,
-    @SerializedName("role") val role: String = "driver"
+    @SerializedName("role") val role: String = "driver",
+    @SerializedName("app_hash") val appHash: String? = null
 )
 
 data class OtpVerifyRequest(

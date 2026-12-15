@@ -236,7 +236,7 @@ class CustomerBookingAndOtpUiTest {
                             phone = entered
                             step = "auth_otp"
                         },
-                        requestOtp = { enteredPhone ->
+                        requestOtp = { enteredPhone, _ ->
                             RiderRepository.pendingOtpPhone = enteredPhone
                             NetworkClient.savePendingOtpCooldownSeconds(enteredPhone, 60)
                             otpSendCalls.incrementAndGet()

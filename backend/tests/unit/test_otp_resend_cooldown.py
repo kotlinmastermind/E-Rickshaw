@@ -194,7 +194,11 @@ async def test_android_otp_send_route_honors_idempotency_key_for_driver_role(db_
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as ac:
         headers = {"Idempotency-Key": "otp_driver_android-test-001"}
-        payload = {"phone_number": "+919876500019", "role": "driver"}
+        payload = {
+            "phone_number": "+919876500019",
+            "role": "driver",
+            "app_hash": "Abcdefghijk",
+        }
 
         first = await ac.post("/api/v1/auth/otp/send", json=payload, headers=headers)
         assert first.status_code == 200, first.text
@@ -203,7 +207,7 @@ async def test_android_otp_send_route_honors_idempotency_key_for_driver_role(db_
         assert retry.status_code == 200, retry.text
         assert retry.json() == first.json()
 
-    provider.send_verification_otp.assert_awaited_once_with("+919876500019")
+    provider.send_verification_otp.assert_awaited_once_with("+919876500019", app_hash="Abcdefghijk")
 
 
 @pytest.mark.asyncio
@@ -248,3 +252,17 @@ async def test_driver_otp_response_restores_document_onboarding_after_process_re
     assert verified["is_new_user"] is False
     assert verified["access_token"]
     provider.verify_otp.assert_awaited_once_with(phone, "123456")
+
+
+@pytest.mark.asyncio
+async def test_invalid_android_sms_retriever_app_hash_is_rejected_before_provider_call(db_session, monkeypatch):
+    provider = AsyncMock()
+    monkeypatch.setattr(auth_service, "get_sms_provider", lambda: provider)
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as ac:
+        response = await ac.post(
+            "/api/v1/auth/otp/send",
+            json={"phone_number": "+919876500021", "role": "driver", "app_hash": "bad"},
+        )
+    assert response.status_code == 422
+    provider.send_verification_otp.assert_not_awaited()

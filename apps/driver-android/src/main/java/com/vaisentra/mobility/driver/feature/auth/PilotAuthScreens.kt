@@ -44,6 +44,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import com.vaisentra.mobility.driver.data.DriverDocumentDto
 import com.vaisentra.mobility.driver.data.DriverRepository
+import com.vaisentra.mobility.driver.data.SmsOtpAutofill
 import com.vaisentra.mobility.driver.data.normalizeIndianPhone
 import com.vaisentra.mobility.driver.theme.*
 import kotlinx.coroutines.delay
@@ -53,6 +54,7 @@ import kotlinx.coroutines.launch
 @Composable
 fun PilotLoginScreen(onNavigate: (String) -> Unit) {
     val scope = rememberCoroutineScope()
+    val context = LocalContext.current
     var isRequesting by remember { mutableStateOf(false) }
 
     DriverGoLoginScreen(
@@ -72,27 +74,39 @@ fun PilotLoginScreen(onNavigate: (String) -> Unit) {
             DriverRepository.pendingOtpPhone = fullPhone
             val activeCooldown = DriverRepository.getOtpCooldownRemainingSeconds(fullPhone)
             if (activeCooldown > 0) {
-                DriverDialogController.showToast("Verification code already sent. Wait ${activeCooldown}s to resend.")
-                onNavigate("auth_otp")
+                isRequesting = true
+                scope.launch {
+                    try {
+                        SmsOtpAutofill.start(context)
+                        DriverDialogController.showToast("Verification code already sent. Wait ${activeCooldown}s to resend.")
+                        onNavigate("auth_otp")
+                    } finally {
+                        isRequesting = false
+                    }
+                }
                 return@DriverGoLoginScreen
             }
 
             isRequesting = true
             scope.launch {
-                val otpRes = DriverRepository.requestOtp(fullPhone)
-                isRequesting = false
-                if (otpRes.isSuccess) {
-                    DriverDialogController.showToast("OTP sent. Check your SMS.")
-                    onNavigate("auth_otp")
-                } else {
-                    DriverDialogController.showToast(
-                        otpRes.exceptionOrNull()?.message ?: "Unable to confirm code delivery. You can retry from the verification screen."
-                    )
-                    // Keep OTP visible when delivery is ambiguous; hard 4xx responses
-                    // clear the pending marker in DriverRepository.
-                    if (DriverRepository.pendingOtpPhone == fullPhone) {
+                try {
+                    val appHash = SmsOtpAutofill.start(context)
+                    val otpRes = DriverRepository.requestOtp(fullPhone, appHash)
+                    if (otpRes.isSuccess) {
+                        DriverDialogController.showToast("OTP sent. Check your SMS.")
                         onNavigate("auth_otp")
+                    } else {
+                        DriverDialogController.showToast(
+                            otpRes.exceptionOrNull()?.message ?: "Unable to confirm code delivery. You can retry from the verification screen."
+                        )
+                        // Keep OTP visible when delivery is ambiguous; hard 4xx responses
+                        // clear the pending marker in DriverRepository.
+                        if (DriverRepository.pendingOtpPhone == fullPhone) {
+                            onNavigate("auth_otp")
+                        }
                     }
+                } finally {
+                    isRequesting = false
                 }
             }
         },
@@ -139,6 +153,7 @@ fun PilotLoginScreen(onNavigate: (String) -> Unit) {
 @Composable
 fun PilotSignupScreen(onNavigate: (String) -> Unit) {
     val scope = rememberCoroutineScope()
+    val context = LocalContext.current
     var fullName by remember { mutableStateOf("") }
     var phone by remember { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
@@ -410,20 +425,27 @@ fun PilotSignupScreen(onNavigate: (String) -> Unit) {
 
                 isSubmitting = true
                 scope.launch {
-                    val res = DriverRepository.registerDriver(
-                        phone = fullPhone,
-                        fullName = fullName.trim(),
-                        password = password,
-                        licenseNumber = licenseNumber.trim(),
-                        vehicleType = catId
-                    )
-                    isSubmitting = false
-                    if (res.isSuccess) {
-                        DriverDialogController.showToast("Registration submitted. Verify your mobile number to continue.")
-                        onNavigate("auth_otp")
-                    } else {
-                        val errMsg = res.exceptionOrNull()?.message ?: "Registration failed. Please try again."
-                        DriverDialogController.showToast(errMsg)
+                    try {
+                        // Start Retriever before registration submits the OTP request internally.
+                        val appHash = SmsOtpAutofill.start(context)
+                        val res = DriverRepository.registerDriver(
+                            phone = fullPhone,
+                            fullName = fullName.trim(),
+                            password = password,
+                            licenseNumber = licenseNumber.trim(),
+                            vehicleType = catId,
+                            appHash = appHash
+                        )
+                        if (res.isSuccess) {
+                            DriverDialogController.showToast("Registration submitted. Verify your mobile number to continue.")
+                            onNavigate("auth_otp")
+                        } else {
+                            SmsOtpAutofill.stop()
+                            val errMsg = res.exceptionOrNull()?.message ?: "Registration failed. Please try again."
+                            DriverDialogController.showToast(errMsg)
+                        }
+                    } finally {
+                        isSubmitting = false
                     }
                 }
             },
@@ -597,7 +619,10 @@ fun PilotPasswordRecoveryScreen(onNavigate: (String) -> Unit) {
 @Composable
 fun PilotOtpScreen(onNavigate: (String) -> Unit) {
     val scope = rememberCoroutineScope()
-    val targetPhone = DriverRepository.pendingAuthPhone
+    val context = LocalContext.current
+    val targetPhone = DriverRepository.pendingOtpPhone.ifBlank { DriverRepository.pendingAuthPhone }
+    val capturedOtp by SmsOtpAutofill.capturedCode.collectAsState()
+    var otpCode by remember(targetPhone) { mutableStateOf("") }
     var secondsRemaining by rememberSaveable(targetPhone) {
         mutableIntStateOf(DriverRepository.getOtpCooldownRemainingSeconds(targetPhone))
     }
@@ -605,9 +630,7 @@ fun PilotOtpScreen(onNavigate: (String) -> Unit) {
 
     LaunchedEffect(targetPhone) {
         val repoRemaining = DriverRepository.getOtpCooldownRemainingSeconds(targetPhone)
-        if (repoRemaining > 0) {
-            secondsRemaining = repoRemaining
-        }
+        if (repoRemaining > 0) secondsRemaining = repoRemaining
     }
 
     LaunchedEffect(secondsRemaining, targetPhone) {
@@ -618,60 +641,73 @@ fun PilotOtpScreen(onNavigate: (String) -> Unit) {
         }
     }
 
+    val submitOtp: (String) -> Unit = { code ->
+        if (targetPhone.isBlank()) {
+            DriverDialogController.showToast("Please enter your mobile number first.")
+            onNavigate("auth_login")
+        } else if (code.length == 6 && code.all(Char::isDigit) && !isVerifying) {
+            isVerifying = true
+            scope.launch {
+                try {
+                    val res = DriverRepository.verifyOtp(targetPhone, code)
+                    if (res.isSuccess) {
+                        SmsOtpAutofill.stop()
+                        val tokenResp = res.getOrNull()
+                        if (tokenResp?.requiresDriverOnboarding == true || tokenResp?.isNewUser == true) {
+                            DriverDialogController.showToast("Mobile verified. Upload your documents for Admin review.")
+                            onNavigate("documents")
+                        } else {
+                            DriverDialogController.showToast("OTP verified! Welcome back.")
+                            onNavigate("duty_dashboard")
+                        }
+                    } else {
+                        val errorMsg = res.exceptionOrNull()?.message ?: "Invalid OTP! Please check and retry."
+                        DriverDialogController.showToast(errorMsg)
+                        otpCode = ""
+                    }
+                } finally {
+                    isVerifying = false
+                }
+            }
+        }
+    }
+
+    LaunchedEffect(capturedOtp, isVerifying) {
+        val code = capturedOtp?.takeIf { it.length == 6 && it.all(Char::isDigit) }
+        if (code != null && !isVerifying) {
+            otpCode = code
+            SmsOtpAutofill.consumeCode()
+            submitOtp(code)
+        }
+    }
+
     val timerText = String.format("00:%02d", secondsRemaining)
 
     DriverGoVerificationScreen(
         initialCode = "",
+        externalCode = otpCode,
+        onCodeChange = { code ->
+            otpCode = code
+            if (code.length == 6) submitOtp(code)
+        },
         codeLength = 6,
         resendTimerText = timerText,
         isVerifying = isVerifying,
         canResend = secondsRemaining == 0,
-        onVerifyClick = { code ->
-            if (targetPhone.isBlank()) {
-                DriverDialogController.showToast("Please enter your mobile number first.")
-                onNavigate("auth_login")
-                return@DriverGoVerificationScreen
-            }
-            if (code.length < 6) {
-                DriverDialogController.showToast("Please enter the complete 6-digit OTP code")
-                return@DriverGoVerificationScreen
-            }
-            if (isVerifying) return@DriverGoVerificationScreen
-
-            isVerifying = true
-            scope.launch {
-                val res = DriverRepository.verifyOtp(targetPhone, code)
-                isVerifying = false
-                if (res.isSuccess) {
-                    val tokenResp = res.getOrNull()
-                    if (tokenResp?.requiresDriverOnboarding == true || tokenResp?.isNewUser == true) {
-                        DriverDialogController.showToast("Mobile verified. Upload your documents for Admin review.")
-                        onNavigate("documents")
-                    } else {
-                        DriverDialogController.showToast("OTP verified! Welcome back.")
-                        onNavigate("duty_dashboard")
-                    }
-                } else {
-                    val errorMsg = res.exceptionOrNull()?.message ?: "Invalid OTP! Please check and retry."
-                    DriverDialogController.showToast(errorMsg)
-                }
-            }
-        },
         onResendClick = {
             if (secondsRemaining == 0 && targetPhone.isNotBlank()) {
                 scope.launch {
                     if (isVerifying) return@launch
                     isVerifying = true
                     try {
-                        val resendRes = DriverRepository.requestOtp(targetPhone)
+                        val appHash = SmsOtpAutofill.start(context)
+                        val resendRes = DriverRepository.requestOtp(targetPhone, appHash)
                         val updatedCooldown = DriverRepository.getOtpCooldownRemainingSeconds(targetPhone)
                         if (resendRes.isSuccess) {
                             secondsRemaining = updatedCooldown.takeIf { it > 0 } ?: 60
                             DriverDialogController.showToast("New verification code sent.")
                         } else {
-                            if (updatedCooldown > 0) {
-                                secondsRemaining = updatedCooldown
-                            }
+                            if (updatedCooldown > 0) secondsRemaining = updatedCooldown
                             DriverDialogController.showToast(
                                 resendRes.exceptionOrNull()?.message ?: "Unable to resend verification code."
                             )
@@ -683,13 +719,13 @@ fun PilotOtpScreen(onNavigate: (String) -> Unit) {
             }
         },
         onChangeNumberClick = {
+            SmsOtpAutofill.stop()
             DriverRepository.pendingOtpPhone = ""
             DriverRepository.pendingAuthPhone = ""
             onNavigate("auth_login")
         }
     )
 }
-
 // Screen 4: Pilot Profile, Photo & Account Settings (GET & PUT /api/v1/drivers/profile)
 @Composable
 fun PilotProfileScreen(onNavigate: (String) -> Unit) {

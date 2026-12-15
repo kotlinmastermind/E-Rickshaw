@@ -29,6 +29,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.vaisentra.mobility.rider.components.*
 import com.vaisentra.mobility.rider.data.RiderRepository
+import com.vaisentra.mobility.rider.data.SmsOtpAutofill
 import com.vaisentra.mobility.rider.data.OtpResponse
 import com.vaisentra.mobility.rider.data.normalizeIndianPhone
 import com.vaisentra.mobility.rider.navigation.CustomerStartupState
@@ -160,10 +161,11 @@ fun BrandSplashScreen(
 fun PhoneAuthScreen(
     onNavigate: (String) -> Unit,
     onOtpSent: (String) -> Unit,
-    requestOtp: suspend (String) -> Result<OtpResponse> = { phone ->
-        RiderRepository.requestOtp(phone)
+    requestOtp: suspend (String, String?) -> Result<OtpResponse> = { phone, appHash ->
+        RiderRepository.requestOtp(phone, appHash)
     }
 ) {
+    val context = LocalContext.current
     // The field accepts the Indian national number only; keep any restored E.164 value editable.
     var phone by rememberSaveable {
         mutableStateOf(RiderRepository.pendingOtpPhone.filter { it.isDigit() }.takeLast(10))
@@ -212,8 +214,10 @@ fun PhoneAuthScreen(
                     coroutineScope.launch {
                         isRequestingOtp = true
                         try {
+                            // Arm SMS Retriever before asking Twilio to send the code.
+                            val appHash = SmsOtpAutofill.start(context)
                             val result = withContext(Dispatchers.IO) {
-                                requestOtp(normalizedPhone)
+                                requestOtp(normalizedPhone, appHash)
                             }
                             result.onSuccess { otpResp ->
                                 if (otpResp.cooldownActive) {
@@ -271,6 +275,8 @@ fun OtpVerifyScreen(
         phone.ifBlank { RiderRepository.pendingOtpPhone }
     }
     // OTP digits stay in memory only and are not restored from saved instance state.
+    val context = LocalContext.current
+    val capturedOtp by SmsOtpAutofill.capturedCode.collectAsState()
     var otpCode by remember { mutableStateOf("") }
     var isLoading by remember { mutableStateOf(false) }
     var isResending by remember { mutableStateOf(false) }
@@ -283,6 +289,60 @@ fun OtpVerifyScreen(
         if (secondsRemaining > 0) {
             kotlinx.coroutines.delay(1000L)
             secondsRemaining = RiderRepository.getOtpCooldownRemainingSeconds(effectivePhone)
+        }
+    }
+
+    val submitOtp: (String) -> Unit = { code ->
+        if (code.length == 6 && code.all(Char::isDigit) && !isLoading) {
+            isLoading = true
+            coroutineScope.launch {
+                try {
+                    val result = withContext(Dispatchers.IO) {
+                        RiderRepository.verifyOtp(effectivePhone, code)
+                    }
+
+                    if (result.isSuccess) {
+                        SmsOtpAutofill.stop()
+                        val tokenResponse = result.getOrNull()
+                        val isBackendNewUser = tokenResponse?.isNewUser == true
+                        val userMe = tokenResponse?.user
+                            ?: withContext(Dispatchers.IO) { RiderRepository.fetchCurrentUserMe() }
+                        val hasCustomName = userMe != null &&
+                            !userMe.fullName.isNullOrBlank() &&
+                            userMe.fullName != "Valued Customer" &&
+                            userMe.fullName != "Distinguished Guest" &&
+                            userMe.fullName != "Driver Partner"
+                        val isExistingUser = !isBackendNewUser && hasCustomName
+
+                        if (isExistingUser) {
+                            DialogController.showToast("Welcome back!")
+                            onNavigate("map_home")
+                        } else {
+                            DialogController.showToast("Welcome! Please complete your profile KYC.")
+                            onNavigate("auth_kyc")
+                        }
+                    } else {
+                        DialogController.showToast(
+                            result.exceptionOrNull()?.message ?: "Invalid OTP! Please try again."
+                        )
+                        otpCode = ""
+                    }
+                } catch (e: Exception) {
+                    DialogController.showToast("Error: ${e.message ?: "Verification failed"}")
+                    otpCode = ""
+                } finally {
+                    isLoading = false
+                }
+            }
+        }
+    }
+
+    LaunchedEffect(capturedOtp, isLoading) {
+        val code = capturedOtp?.takeIf { it.length == 6 && it.all(Char::isDigit) }
+        if (code != null && !isLoading) {
+            otpCode = code
+            SmsOtpAutofill.consumeCode()
+            submitOtp(code)
         }
     }
 
@@ -309,70 +369,21 @@ fun OtpVerifyScreen(
             )
             Spacer(modifier = Modifier.height(20.dp))
 
-            // 6-digit OTP ke liye otpLength = 6 set kiya hai
+            Text(
+                text = if (isLoading) "Verifying OTP automatically..." else
+                    "SMS आते ही OTP अपने-आप भरकर verify होगा। ज़रूरत पड़ने पर नीचे code लिखें।",
+                color = TextMuted,
+                fontSize = 13.sp
+            )
+            Spacer(modifier = Modifier.height(12.dp))
             OtpInputBox(
                 otp = otpCode,
-                onOtpChange = { otpCode = it },
-                otpLength = 6
-            )
-
-            Spacer(modifier = Modifier.height(24.dp))
-
-            NeoButton(
-                text = if (isLoading) "Verifying..." else "Verify & Access Fleet",
-                onClick = {
-                    // 1. Pehle check karein ki 6 digits poore type hue hain ya nahi
-                    if (otpCode.length < 6) {
-                        DialogController.showToast("Please enter 6-digit OTP")
-                        return@NeoButton
-                    }
-
-                    if (isLoading) return@NeoButton // Double click rokne ke liye
-
-                    coroutineScope.launch {
-                        isLoading = true
-                        try {
-                            // 2. IO thread par OTP verify karein aur result ka wait karein
-                            val result = withContext(Dispatchers.IO) {
-                                RiderRepository.verifyOtp(effectivePhone, otpCode)
-                            }
-
-                            // 3. Agar OTP sahi hai tabhi navigate karein
-                            if (result.isSuccess) {
-                                val tokenResponse = result.getOrNull()
-                                val isBackendNewUser = tokenResponse?.isNewUser == true
-
-                                val userMe = tokenResponse?.user
-                                    ?: withContext(Dispatchers.IO) { RiderRepository.fetchCurrentUserMe() }
-                                val hasCustomName = userMe != null &&
-                                    !userMe.fullName.isNullOrBlank() &&
-                                    userMe.fullName != "Valued Customer" &&
-                                    userMe.fullName != "Distinguished Guest" &&
-                                    userMe.fullName != "Driver Partner"
-
-                                val isExistingUser = !isBackendNewUser && hasCustomName
-
-                                if (isExistingUser) {
-                                    DialogController.showToast("Welcome back!")
-                                    onNavigate("map_home")
-                                } else {
-                                    DialogController.showToast("Welcome! Please complete your profile KYC.")
-                                    onNavigate("auth_kyc")
-                                }
-                            } else {
-                                val errorMsg = result.exceptionOrNull()?.message ?: "Invalid OTP! Please try again."
-                                DialogController.showToast(errorMsg)
-                                otpCode = "" // Galat hone par boxes khali kar dein
-                            }
-                        } catch (e: Exception) {
-                            DialogController.showToast("Error: ${e.message ?: "Verification failed"}")
-                        } finally {
-                            isLoading = false
-                        }
-                    }
+                onOtpChange = { value ->
+                    val clean = value.filter(Char::isDigit).take(6)
+                    otpCode = clean
+                    if (clean.length == 6) submitOtp(clean)
                 },
-                backgroundColor = EmeraldGreen,
-                icon = "✓"
+                otpLength = 6
             )
 
             Spacer(modifier = Modifier.height(14.dp))
@@ -390,8 +401,9 @@ fun OtpVerifyScreen(
                         coroutineScope.launch {
                             isResending = true
                             try {
+                                val appHash = SmsOtpAutofill.start(context)
                                 val result = withContext(Dispatchers.IO) {
-                                    RiderRepository.requestOtp(effectivePhone)
+                                    RiderRepository.requestOtp(effectivePhone, appHash)
                                 }
                                 result.onSuccess { otpResp ->
                                     val synced = RiderRepository.getOtpCooldownRemainingSeconds(effectivePhone)
@@ -423,6 +435,7 @@ fun OtpVerifyScreen(
                 modifier = Modifier
                     .align(Alignment.CenterHorizontally)
                     .clickable(enabled = !isLoading && !isResending) {
+                        SmsOtpAutofill.stop()
                         RiderRepository.pendingOtpPhone = ""
                         onNavigate("auth_phone")
                     }

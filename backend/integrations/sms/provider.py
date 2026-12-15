@@ -36,7 +36,7 @@ def normalize_e164_phone(phone: str) -> str:
 
 class SMSProvider(ABC):
     @abstractmethod
-    async def send_verification_otp(self, phone_number: str) -> Dict[str, Any]:
+    async def send_verification_otp(self, phone_number: str, app_hash: Optional[str] = None) -> Dict[str, Any]:
         """Dispatches an OTP verification code via SMS."""
         pass
 
@@ -70,7 +70,7 @@ class TwilioVerifyProvider(SMSProvider):
                 detail="Twilio Verify Service credentials are not fully configured."
             )
 
-    async def send_verification_otp(self, phone_number: str) -> Dict[str, Any]:
+    async def send_verification_otp(self, phone_number: str, app_hash: Optional[str] = None) -> Dict[str, Any]:
         """
         Calls Twilio Verify v2 Verifications endpoint to dispatch SMS OTP.
         """
@@ -87,6 +87,13 @@ class TwilioVerifyProvider(SMSProvider):
             "To": e164_phone,
             "Channel": "sms"
         }
+        if app_hash is not None:
+            if not re.fullmatch(r"[A-Za-z0-9+/]{11}", app_hash):
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="Invalid Android SMS Retriever app hash.",
+                )
+            data["AppHash"] = app_hash
 
         auth = (self.account_sid, self.auth_token)
         client = get_http_client()
