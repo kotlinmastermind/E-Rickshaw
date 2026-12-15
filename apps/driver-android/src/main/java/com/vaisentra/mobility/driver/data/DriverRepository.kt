@@ -2631,8 +2631,10 @@ object DriverRepository {
                 )
             )
             val body = response.body()
-            val ticketId = body?.get("ticket_id")?.toString().orEmpty()
-            if (response.isSuccessful && ticketId.isNotBlank() && body?.get("status")?.toString() != "DUPLICATE_WARNING") {
+            val duplicate = body?.get("status")?.toString() == "DUPLICATE_WARNING"
+            val ticketId = if (duplicate) body?.get("existing_ticket_id")?.toString().orEmpty()
+                else body?.get("ticket_id")?.toString().orEmpty()
+            if (response.isSuccessful && ticketId.isNotBlank()) {
                 fetchSupportTickets()
                 Result.success(ticketId)
             } else {
