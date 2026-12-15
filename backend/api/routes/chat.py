@@ -1,5 +1,5 @@
 from typing import Optional, List
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, status
 from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -8,8 +8,24 @@ from backend.api.deps import get_current_user
 from backend.domain.models import User
 from backend.application.services.support_chat_service import SupportChatService
 from backend.application.services.tracking_advanced_service import TrackingAdvancedService
+from backend.infrastructure.database.session import async_session_maker
 
 router = APIRouter(prefix="/rides", tags=["Ride In-App Chat"])
+
+async def _deliver_ride_chat_notification(notification_id: str) -> None:
+    """Deliver one persisted chat alert without blocking the chat-message HTTP response."""
+    from backend.application.services.notification_service import NotificationService
+
+    async with async_session_maker() as session:
+        try:
+            await NotificationService(session).deliver_now(notification_id)
+        except Exception:
+            await session.rollback()
+            import logging
+            logging.getLogger(__name__).exception(
+                "Ride chat push delivery failed for notification %s", notification_id
+            )
+
 
 class ChatMessagePayload(BaseModel):
     message_text: str = Field(..., json_schema_extra={"example": "I am waiting at the east foyer gate."})
@@ -27,6 +43,7 @@ class MeetingPointPayload(BaseModel):
 async def send_ride_message(
     ride_id: str,
     payload: ChatMessagePayload,
+    background_tasks: BackgroundTasks,
     user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db)
 ):
@@ -88,9 +105,9 @@ async def send_ride_message(
                 action_url=f"/rides/{ride_id}/chat",
             )
             await db.commit()
-            # Attempt FCM delivery immediately; the durable notification remains
-            # queued/retryable if FCM is temporarily unavailable or no token exists.
-            await NotificationService(db).deliver_now(notification.id)
+            # Dispatch FCM after the response; the notification is already durable
+            # and remains retryable if the provider is unavailable.
+            background_tasks.add_task(_deliver_ride_chat_notification, notification.id)
         except Exception:
             await db.rollback()
             # Message delivery over WebSocket and persisted chat history remain valid;
