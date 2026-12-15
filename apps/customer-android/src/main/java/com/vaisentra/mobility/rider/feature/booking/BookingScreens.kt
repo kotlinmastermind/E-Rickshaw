@@ -2366,7 +2366,7 @@ fun VehicleFareMatrixScreen(onNavigate: (String) -> Unit) {
         .filterNot { it.routeIndex == selectedRoadRoute?.routeIndex }
         .map { it.points }
     val sheetMaxHeight = remember(screenHeightDp, isSheetExpanded) {
-        val ratio = if (isSheetExpanded) 0.82f else 0.58f
+        val ratio = if (isSheetExpanded) 0.74f else 0.58f
         (screenHeightDp * ratio).coerceAtLeast(280.dp)
     }
     val sheetDragThresholdPx = with(LocalDensity.current) { 24.dp.toPx() }
