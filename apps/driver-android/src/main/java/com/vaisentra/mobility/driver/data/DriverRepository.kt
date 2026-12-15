@@ -2579,8 +2579,8 @@ object DriverRepository {
             val res = DriverNetworkClient.apiService.getDriverTickets()
             val body = res.body()
             if (res.isSuccessful && body != null) {
-                _driverTickets.value = body
-                Result.success(body)
+                _driverTickets.value = body.filter { it.legacy }
+                Result.success(_driverTickets.value)
             } else {
                 Result.failure(IllegalStateException("getDriverTickets failed: HTTP ${res.code()}"))
             }
