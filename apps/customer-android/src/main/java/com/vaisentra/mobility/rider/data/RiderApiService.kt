@@ -177,6 +177,9 @@ interface RiderApiService {
     @GET("api/v1/support/tickets")
     suspend fun getSupportTickets(): Response<List<SupportTicketDto>>
 
+    @POST("api/v1/support/tickets")
+    suspend fun createSupportTicket(@Body body: Map<String, @JvmSuppressWildcards Any>): Response<Map<String, Any>>
+
     // --- Loyalty & Notifications ---
     @GET("api/v1/loyalty-feedback/loyalty/summary")
     suspend fun getLoyaltySummary(): Response<LoyaltySummaryDto>
