@@ -2574,7 +2574,8 @@ fun VehicleFareMatrixScreen(onNavigate: (String) -> Unit) {
                                             isSheetExpanded = true
                                         }
                                         totalDrag >= sheetDragThresholdPx -> {
-                                            if (isSheetExpanded) isSheetExpanded = false else sheetVisible = false
+                                            sheetVisible = false
+                                            isSheetExpanded = false
                                         }
                                     }
                                 },
