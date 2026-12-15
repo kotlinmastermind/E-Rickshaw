@@ -1443,7 +1443,7 @@ fun DriverRideChatScreen(
     var message by remember { mutableStateOf("") }
     var isSending by remember { mutableStateOf(false) }
 
-    LaunchedEffect(rideId) {
+    LaunchedEffect(rideId, chatAvailable) {
         DriverRepository.fetchActiveRide()
         if (!rideId.isNullOrBlank() && chatAvailable) {
             DriverWebSocketClient.connectRideTracking(rideId)
