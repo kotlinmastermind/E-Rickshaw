@@ -12,7 +12,6 @@ from backend.domain.models import (
     DriverProfile,
     FareRule,
     Ride,
-    SupportMessage,
     User,
     VehicleCategory,
 )
