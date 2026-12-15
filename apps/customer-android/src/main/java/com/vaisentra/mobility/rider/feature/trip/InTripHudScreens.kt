@@ -1278,20 +1278,24 @@ fun InTripChatScreen(onNavigate: (String) -> Unit) {
     }
 
     val rideId = activeRide?.id
+    val chatAvailable = activeRide?.status?.uppercase() in setOf("ASSIGNED", "ARRIVED", "IN_PROGRESS", "PAUSED")
     LaunchedEffect(rideId) {
         if (!rideId.isNullOrBlank()) {
-            val res = withContext(Dispatchers.IO) {
-                RiderRepository.getInTripChatMessages(rideId)
-            }
-            res.getOrNull()?.let { rows ->
-                chatHistory.clear()
-                rows.forEach { msg ->
-                    val sender = msg["sender_role"]?.toString()?.let {
-                        if (it.equals("DRIVER", ignoreCase = true)) (activeRide?.driverName ?: "Pilot") else "You"
-                    } ?: "Message"
-                    val body = msg["message_text"]?.toString() ?: msg["message"]?.toString() ?: ""
-                    if (body.isNotBlank()) chatHistory.add(sender to body)
+            while (true) {
+                val res = withContext(Dispatchers.IO) {
+                    RiderRepository.getInTripChatMessages(rideId)
                 }
+                res.getOrNull()?.let { rows ->
+                    chatHistory.clear()
+                    rows.forEach { msg ->
+                        val sender = msg["sender_role"]?.toString()?.let {
+                            if (it.equals("DRIVER", ignoreCase = true)) (activeRide?.driverName ?: "Pilot") else "You"
+                        } ?: "Message"
+                        val body = msg["message_text"]?.toString() ?: msg["message"]?.toString() ?: ""
+                        if (body.isNotBlank()) chatHistory.add(sender to body)
+                    }
+                }
+                kotlinx.coroutines.delay(2500L)
             }
         }
     }
@@ -1365,15 +1369,35 @@ fun InTripChatScreen(onNavigate: (String) -> Unit) {
                     .background(SapphirePrimary)
                     .clickable {
                         if (chatInput.isNotBlank()) {
-                            val currentRideId = RiderRepository.activeRide.value?.id
-                            if (currentRideId.isNullOrBlank()) {
-                                DialogController.showToast("No active trip available for chat.")
+                            val currentRide = RiderRepository.activeRide.value
+                            val currentRideId = currentRide?.id
+                            val canChat = currentRide?.status?.uppercase() in setOf("ASSIGNED", "ARRIVED", "IN_PROGRESS", "PAUSED")
+                            if (currentRideId.isNullOrBlank() || !canChat) {
+                                DialogController.showToast("Chat opens after the driver accepts the ride.")
                             } else {
-                                val msgToSend = chatInput
-                                chatHistory.add(Pair("You", msgToSend))
+                                val msgToSend = chatInput.trim()
                                 chatInput = ""
-                                scope.launch(Dispatchers.IO) {
-                                    RiderRepository.sendInTripChatMessage(currentRideId, msgToSend)
+                                scope.launch {
+                                    val result = withContext(Dispatchers.IO) {
+                                        RiderRepository.sendInTripChatMessage(currentRideId, msgToSend)
+                                    }
+                                    if (result.getOrNull() != true) {
+                                        chatInput = msgToSend
+                                        DialogController.showToast(result.exceptionOrNull()?.message ?: "Message was not sent.")
+                                    } else {
+                                        val refreshed = withContext(Dispatchers.IO) {
+                                            RiderRepository.getInTripChatMessages(currentRideId)
+                                        }
+                                        refreshed.getOrNull()?.let { rows ->
+                                            chatHistory.clear()
+                                            rows.forEach { row ->
+                                                val role = row["sender_role"]?.toString()?.uppercase().orEmpty()
+                                                val sender = if (role == "DRIVER") (currentRide.driverName ?: "Pilot") else "You"
+                                                val body = row["message_text"]?.toString() ?: row["message"]?.toString() ?: ""
+                                                if (body.isNotBlank()) chatHistory.add(sender to body)
+                                            }
+                                        }
+                                    }
                                 }
                             }
                         }
