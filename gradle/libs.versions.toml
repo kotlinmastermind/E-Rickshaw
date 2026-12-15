@@ -17,7 +17,7 @@ googleServices = "4.4.2"
 mapbox = "11.10.0"
 biometric = "1.1.0"
 fragment = "1.8.5"
-playServicesAuthApiPhone = "18.3.0"
+playServicesAuthApiPhone = "18.1.0"
 navigationCompose = "2.7.7"
 razorpay = "1.6.40"
 
