@@ -692,6 +692,17 @@ data class DriverTicketDto(
     @SerializedName("created_at") val createdAt: String = ""
 )
 
+data class DriverSupportTicketDto(
+    @SerializedName("id") val id: String = "",
+    @SerializedName("ticket_number") val ticketNumber: String = "",
+    @SerializedName("subject") val subject: String = "",
+    @SerializedName("category") val category: String = "DRIVER_SUPPORT",
+    @SerializedName("status") val status: String = "OPEN",
+    @SerializedName("priority") val priority: String = "MEDIUM",
+    @SerializedName("created_at") val createdAt: String = "",
+    @SerializedName("updated_at") val updatedAt: String? = null
+)
+
 data class CreateDriverTicketRequest(
     @SerializedName("subject") val subject: String,
     @SerializedName("message") val message: String
