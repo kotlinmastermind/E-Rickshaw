@@ -73,11 +73,11 @@ async def send_ride_message(
 
     if recipient_user_id:
         try:
-            await NotificationService(db).create_notification(
+            notification = await NotificationService(db).create_notification(
                 user_id=recipient_user_id,
                 event_type="RIDE_CHAT_MESSAGE",
                 title="New message from your " + ("driver" if msg.sender_role.upper() == "CUSTOMER" else "customer"),
-                body=msg.message[:180],
+                body="You have a new message in your active ride chat.",
                 data={
                     "event_type": "RIDE_CHAT_MESSAGE",
                     "ride_id": ride_id,
@@ -88,6 +88,9 @@ async def send_ride_message(
                 action_url=f"/rides/{ride_id}/chat",
             )
             await db.commit()
+            # Attempt FCM delivery immediately; the durable notification remains
+            # queued/retryable if FCM is temporarily unavailable or no token exists.
+            await NotificationService(db).deliver_now(notification.id)
         except Exception:
             await db.rollback()
             # Message delivery over WebSocket and persisted chat history remain valid;
