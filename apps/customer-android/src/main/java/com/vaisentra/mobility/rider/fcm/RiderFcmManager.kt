@@ -34,6 +34,10 @@ object RiderFcmDeepLinkResolver {
         val actionUrl = (data["action_url"] ?: "").lowercase()
         val eventType = (data["event_type"] ?: "").uppercase()
 
+        if (eventType == "RIDE_CHAT_MESSAGE" || eventType == "RIDE_CHAT_READ") {
+            return "in_trip_chat"
+        }
+
         return when {
             eventType.contains("EMERGENCY") || actionUrl.startsWith("/safety/") -> "emergency_sos"
             actionUrl.startsWith("/rides/") || actionUrl.startsWith("/shared-rides/") -> "pilot_assigned"
