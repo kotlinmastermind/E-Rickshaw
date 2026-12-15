@@ -8,6 +8,9 @@ import okhttp3.WebSocket
 import okhttp3.WebSocketListener
 import org.json.JSONObject
 import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 
 /**
  * Real-time WebSocket Client for RiderGo
@@ -27,6 +30,8 @@ object RiderWebSocketClient {
     @Volatile
     private var isSocketOpen: Boolean = false
     private val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
+    private val _rideChatEventVersion = MutableStateFlow(0L)
+    val rideChatEventVersion: StateFlow<Long> = _rideChatEventVersion.asStateFlow()
 
     fun isRideTrackingConnected(rideId: String): Boolean {
         return isSocketOpen && activeRideId == rideId && webSocket != null
@@ -97,6 +102,13 @@ object RiderWebSocketClient {
                     val payload = json.optJSONObject("payload") ?: json
 
                     when (eventType) {
+                        "RIDE_CHAT_MESSAGE" -> {
+                            val eventRideId = payload.optString("ride_id")
+                                .ifBlank { json.optString("ride_id") }
+                            if (eventRideId == rideId) {
+                                _rideChatEventVersion.value = _rideChatEventVersion.value + 1L
+                            }
+                        }
                         "STATUS_UPDATE", "RIDE_UPDATE", "RIDE_STATE_SNAPSHOT",
                         "RIDE_ACCEPTED", "DRIVER_ARRIVED", "TRIP_STARTED",
                         "TRIP_PAUSED", "TRIP_RESUMED", "TRIP_COMPLETED",
