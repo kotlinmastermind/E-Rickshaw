@@ -1278,7 +1278,7 @@ fun InTripChatScreen(onNavigate: (String) -> Unit) {
     }
 
     val rideId = activeRide?.id
-    val chatAvailable = activeRide?.status?.uppercase() in setOf("ASSIGNED", "ARRIVED", "IN_PROGRESS", "PAUSED")
+    val chatAvailable = activeRide?.status?.uppercase()?.let { it in setOf("ASSIGNED", "ARRIVED", "IN_PROGRESS", "PAUSED") } == true
     LaunchedEffect(rideId) {
         if (!rideId.isNullOrBlank()) {
             while (true) {
@@ -1371,7 +1371,7 @@ fun InTripChatScreen(onNavigate: (String) -> Unit) {
                         if (chatInput.isNotBlank()) {
                             val currentRide = RiderRepository.activeRide.value
                             val currentRideId = currentRide?.id
-                            val canChat = currentRide?.status?.uppercase() in setOf("ASSIGNED", "ARRIVED", "IN_PROGRESS", "PAUSED")
+                            val canChat = currentRide?.status?.uppercase()?.let { it in setOf("ASSIGNED", "ARRIVED", "IN_PROGRESS", "PAUSED") } == true
                             if (currentRideId.isNullOrBlank() || !canChat) {
                                 DialogController.showToast("Chat opens after the driver accepts the ride.")
                             } else {
