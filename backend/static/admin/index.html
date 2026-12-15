@@ -165,6 +165,11 @@
                 class="tab-btn px-3 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 text-slate-400 hover:text-white transition-all whitespace-nowrap">
                 <i data-lucide="users" class="w-3.5 h-3.5"></i> Customers
             </button>
+            <button onclick="switchTab('support')" id="tab-btn-support"
+                class="tab-btn px-3 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 text-slate-400 hover:text-white transition-all whitespace-nowrap">
+                <i data-lucide="messages-square" class="w-3.5 h-3.5 text-cyan-glow"></i> Support Inbox
+                <span id="badge-support-unread" class="px-1.5 py-0.2 rounded-full bg-crimson-dim text-crimson-glow text-[10px] font-mono hidden">0</span>
+            </button>
             <button onclick="switchTab('giftcards')" id="tab-btn-giftcards"
                 class="tab-btn px-3 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 text-slate-400 hover:text-white transition-all whitespace-nowrap">
                 <i data-lucide="gift" class="w-3.5 h-3.5 text-amber-glow"></i> Gift Cards
@@ -734,6 +739,82 @@
             </div>
 
             
+        </section>
+
+        <!-- ============================================================== -->
+        <!-- UNIFIED CUSTOMER + DRIVER SUPPORT INBOX                       -->
+        <!-- ============================================================== -->
+        <section id="section-support" class="tab-section hidden flex-1 p-6 overflow-y-auto space-y-5">
+            <div class="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+                <div>
+                    <h2 class="text-xl font-bold text-white flex items-center gap-2">
+                        <i data-lucide="messages-square" class="w-5 h-5 text-cyan-glow"></i> Unified Support Desk
+                    </h2>
+                    <p class="text-xs text-slate-400">Customer Support and Driver Help Desk conversations. Replies are delivered to the originating app.</p>
+                </div>
+                <div class="flex items-center gap-2">
+                    <select id="support-audience-filter" onchange="loadAdminSupportInbox()"
+                        class="bg-card border border-border rounded-xl px-3 py-2 text-xs text-white">
+                        <option value="">All conversations</option>
+                        <option value="CUSTOMER">Customer support</option>
+                        <option value="DRIVER">Driver help desk</option>
+                    </select>
+                    <select id="support-status-filter" onchange="loadAdminSupportInbox()"
+                        class="bg-card border border-border rounded-xl px-3 py-2 text-xs text-white">
+                        <option value="">All statuses</option>
+                        <option value="OPEN">Open</option>
+                        <option value="IN_REVIEW">In review</option>
+                        <option value="RESOLVED">Resolved</option>
+                        <option value="CLOSED">Closed</option>
+                    </select>
+                    <button onclick="loadAdminSupportInbox()" class="px-3 py-2 rounded-xl bg-card border border-border text-xs text-cyan-glow">Refresh</button>
+                </div>
+            </div>
+            <div class="grid grid-cols-1 xl:grid-cols-12 gap-4 min-h-[620px]">
+                <div class="xl:col-span-4 glass-card rounded-2xl border border-border overflow-hidden flex flex-col">
+                    <div class="p-4 border-b border-border flex items-center justify-between">
+                        <div>
+                            <h3 class="text-sm font-bold text-white">Incoming conversations</h3>
+                            <p id="support-inbox-count" class="text-[10px] text-slate-500 mt-1">Loading support tickets...</p>
+                        </div>
+                        <span class="text-[10px] text-cyan-glow font-mono">CUSTOMER / DRIVER</span>
+                    </div>
+                    <div id="support-ticket-list" class="flex-1 overflow-y-auto divide-y divide-border">
+                        <div class="p-5 text-xs text-slate-500">Loading conversations...</div>
+                    </div>
+                </div>
+                <div class="xl:col-span-8 glass-card rounded-2xl border border-border flex flex-col min-h-[620px]">
+                    <div id="support-thread-header" class="p-4 border-b border-border">
+                        <h3 class="text-sm font-bold text-white">Select a conversation</h3>
+                        <p class="text-xs text-slate-500 mt-1">Customer and driver messages will appear here.</p>
+                    </div>
+                    <div id="support-thread-messages" class="flex-1 overflow-y-auto p-4 space-y-3">
+                        <div class="h-full flex items-center justify-center text-xs text-slate-500">Choose a customer or driver ticket from the inbox.</div>
+                    </div>
+                    <div class="border-t border-border p-4 space-y-3">
+                        <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                            <label class="flex items-center gap-2 text-xs text-slate-400">
+                                <input id="support-internal-note" type="checkbox" class="rounded bg-surface border-border">
+                                Internal note (not visible in Customer/Driver app)
+                            </label>
+                            <div class="flex items-center gap-2">
+                                <select id="support-status-select" class="bg-surface border border-border rounded-lg px-2 py-1.5 text-xs text-white">
+                                    <option value="OPEN">Open</option>
+                                    <option value="IN_REVIEW">In review</option>
+                                    <option value="RESOLVED">Resolved</option>
+                                    <option value="CLOSED">Closed</option>
+                                </select>
+                                <button id="support-status-save" onclick="updateAdminSupportStatus()" class="px-3 py-1.5 rounded-lg border border-border text-xs text-slate-300">Update status</button>
+                            </div>
+                        </div>
+                        <div class="flex flex-col sm:flex-row gap-2">
+                            <textarea id="support-reply-input" rows="3" maxlength="4000" placeholder="Reply as Admin / Super Admin..." class="flex-1 bg-surface border border-border rounded-xl p-3 text-xs text-white placeholder-slate-500 focus:outline-none focus:border-cyan-glow/50" disabled></textarea>
+                            <button id="support-reply-send" onclick="sendAdminSupportReply()" class="px-5 py-3 rounded-xl bg-cyan-glow text-slate-950 text-xs font-bold disabled:opacity-40" disabled>Send Reply</button>
+                        </div>
+                        <p class="text-[10px] text-slate-500">Admin and Super Admin access is controlled by admin.support.manage RBAC. Internal notes never appear in the app-side conversations.</p>
+                    </div>
+                </div>
+            </div>
         </section>
 
         <!-- ============================================================== -->
@@ -3743,6 +3824,8 @@
                 refreshAdminInvitationAccess();
             } else if (tabId === 'giftcards') {
                 loadGiftCards();
+            } else if (tabId === 'support') {
+                loadAdminSupportInbox();
             } else if (tabId === 'audio') {
                 loadAudioSessions();
             } else if (tabId === 'safety') {
@@ -10787,6 +10870,222 @@
                 showToast(err.message || 'Network error while triggering database backup', 'error');
             }
         }
+        let adminSupportTickets = [];
+        let activeAdminSupportTicketId = '';
+        let activeAdminSupportTicket = null;
+
+        function adminSupportHeaders(json = false) {
+            const headers = {};
+            if (STATE.adminToken) headers['Authorization'] = 'Bearer ' + STATE.adminToken;
+            if (json) headers['Content-Type'] = 'application/json';
+            return headers;
+        }
+
+        async function loadAdminSupportInbox() {
+            const root = document.getElementById('support-ticket-list');
+            const count = document.getElementById('support-inbox-count');
+            if (root) root.innerHTML = '<div class="p-5 text-xs text-slate-500">Loading conversations...</div>';
+            const audience = document.getElementById('support-audience-filter')?.value || '';
+            const status = document.getElementById('support-status-filter')?.value || '';
+            let url = '/api/v1/admin/support/tickets?limit=200';
+            if (audience) url += '&audience=' + encodeURIComponent(audience);
+            if (status) url += '&status=' + encodeURIComponent(status);
+            try {
+                const response = await fetch(url, { headers: adminSupportHeaders() });
+                if (!response.ok) {
+                    const detail = await response.json().catch(() => ({}));
+                    throw new Error(detail.detail || 'Support inbox request failed (' + response.status + ').');
+                }
+                adminSupportTickets = await response.json();
+                if (count) count.textContent = adminSupportTickets.length + ' conversations';
+                renderAdminSupportTicketList();
+                const unread = adminSupportTickets.reduce((sum, item) => sum + (Number(item.unread_count) || 0), 0);
+                const badge = document.getElementById('badge-support-unread');
+                if (badge) {
+                    badge.textContent = unread > 99 ? '99+' : String(unread);
+                    badge.classList.toggle('hidden', unread < 1);
+                }
+                if (activeAdminSupportTicketId && adminSupportTickets.some(item => item.id === activeAdminSupportTicketId)) {
+                    // Keep the open thread visible while refreshing the ticket list.
+                } else if (activeAdminSupportTicketId) {
+                    activeAdminSupportTicketId = '';
+                    activeAdminSupportTicket = null;
+                    resetAdminSupportThread();
+                }
+            } catch (error) {
+                if (root) root.innerHTML = '<div class="p-5 text-xs text-rose-300">' + escHtml(error.message || 'Could not load support inbox.') + '</div>';
+                if (count) count.textContent = 'Inbox unavailable';
+            }
+        }
+
+        function renderAdminSupportTicketList() {
+            const root = document.getElementById('support-ticket-list');
+            if (!root) return;
+            root.innerHTML = '';
+            if (!adminSupportTickets.length) {
+                root.innerHTML = '<div class="p-6 text-xs text-slate-500 text-center">No support conversations match this filter.</div>';
+                return;
+            }
+            adminSupportTickets.forEach(ticket => {
+                const item = document.createElement('button');
+                item.type = 'button';
+                item.className = 'w-full text-left p-4 hover:bg-surface/70 transition-colors ' +
+                    (ticket.id === activeAdminSupportTicketId ? 'bg-cyan-glow/10 border-l-2 border-cyan-glow' : '');
+                const role = ticket.user_role === 'DRIVER' ? 'DRIVER' : 'CUSTOMER';
+                const statusClass = ['RESOLVED', 'CLOSED'].includes(String(ticket.status).toUpperCase())
+                    ? 'text-emerald-glow' : 'text-amber-glow';
+                item.innerHTML =
+                    '<div class="flex items-center justify-between gap-2">' +
+                        '<span class="text-[10px] font-mono text-cyan-glow">' + role + (ticket.legacy ? ' • LEGACY' : '') + '</span>' +
+                        '<span class="text-[10px] font-mono ' + statusClass + '">' + escHtml(ticket.status || 'OPEN') + '</span>' +
+                    '</div>' +
+                    '<div class="mt-2 text-xs font-bold text-white">' + escHtml(ticket.subject || 'Support request') + '</div>' +
+                    '<div class="mt-1 text-[10px] text-slate-400">' + escHtml(ticket.user_name || 'App user') + ' · ' + escHtml(ticket.phone_masked || '') + '</div>' +
+                    '<div class="mt-2 text-[11px] text-slate-400 line-clamp-2">' + escHtml(ticket.last_message || 'No message preview') + '</div>' +
+                    '<div class="mt-2 flex items-center justify-between"><span class="text-[10px] text-slate-500">' + escHtml(ticket.ticket_number || '') + '</span>' +
+                    (Number(ticket.unread_count) > 0 ? '<span class="rounded-full bg-crimson-dim text-crimson-glow text-[10px] px-2 py-0.5">' + Number(ticket.unread_count) + ' new</span>' : '') +
+                    '</div>';
+                item.addEventListener('click', () => openAdminSupportTicket(ticket.id));
+                root.appendChild(item);
+            });
+        }
+
+        function resetAdminSupportThread() {
+            const header = document.getElementById('support-thread-header');
+            const messages = document.getElementById('support-thread-messages');
+            if (header) header.innerHTML = '<h3 class="text-sm font-bold text-white">Select a conversation</h3><p class="text-xs text-slate-500 mt-1">Customer and driver messages will appear here.</p>';
+            if (messages) messages.innerHTML = '<div class="h-full flex items-center justify-center text-xs text-slate-500">Choose a customer or driver ticket from the inbox.</div>';
+            const input = document.getElementById('support-reply-input');
+            const send = document.getElementById('support-reply-send');
+            const status = document.getElementById('support-status-save');
+            if (input) input.disabled = true;
+            if (send) send.disabled = true;
+            if (status) status.disabled = true;
+        }
+
+        async function openAdminSupportTicket(ticketId) {
+            activeAdminSupportTicketId = ticketId;
+            renderAdminSupportTicketList();
+            const header = document.getElementById('support-thread-header');
+            const messagesRoot = document.getElementById('support-thread-messages');
+            if (messagesRoot) messagesRoot.innerHTML = '<div class="text-xs text-slate-500">Loading conversation...</div>';
+            try {
+                const response = await fetch('/api/v1/admin/support/tickets/' + encodeURIComponent(ticketId), {
+                    headers: adminSupportHeaders()
+                });
+                const detail = await response.json();
+                if (!response.ok) throw new Error(detail.detail || 'Could not open support ticket.');
+                activeAdminSupportTicket = detail;
+                const listItem = adminSupportTickets.find(item => item.id === ticketId) || detail;
+                if (header) {
+                    header.innerHTML =
+                        '<div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2">' +
+                        '<div><h3 class="text-sm font-bold text-white">' + escHtml(detail.subject || listItem.subject || 'Support conversation') + '</h3>' +
+                        '<p class="text-[10px] text-slate-400 mt-1">' + escHtml(detail.user_name || listItem.user_name || '') + ' · ' + escHtml(detail.user_role || listItem.user_role || '') +
+                        ' · ' + escHtml(detail.ticket_number || listItem.ticket_number || '') + '</p></div>' +
+                        '<span class="text-[10px] text-cyan-glow font-mono">' + escHtml(detail.category || listItem.category || '') + '</span></div>';
+                }
+                renderAdminSupportMessages(detail.messages || []);
+                const input = document.getElementById('support-reply-input');
+                const send = document.getElementById('support-reply-send');
+                const status = document.getElementById('support-status-save');
+                const statusSelect = document.getElementById('support-status-select');
+                if (input) input.disabled = ['RESOLVED', 'CLOSED'].includes(String(detail.status || '').toUpperCase());
+                if (send) send.disabled = ['RESOLVED', 'CLOSED'].includes(String(detail.status || '').toUpperCase());
+                if (status) status.disabled = Boolean(detail.legacy);
+                if (statusSelect) statusSelect.value = detail.status || 'OPEN';
+                if (!detail.legacy) {
+                    await fetch('/api/v1/admin/support/tickets/' + encodeURIComponent(ticketId) + '/read', {
+                        method: 'POST', headers: adminSupportHeaders()
+                    });
+                    await loadAdminSupportInbox();
+                    renderAdminSupportTicketList();
+                }
+            } catch (error) {
+                if (messagesRoot) messagesRoot.innerHTML = '<div class="text-xs text-rose-300">' + escHtml(error.message || 'Unable to open conversation.') + '</div>';
+            }
+        }
+
+        function renderAdminSupportMessages(messages) {
+            const root = document.getElementById('support-thread-messages');
+            if (!root) return;
+            root.innerHTML = '';
+            if (!messages.length) {
+                root.innerHTML = '<div class="text-xs text-slate-500">No messages recorded for this ticket.</div>';
+                return;
+            }
+            messages.forEach(message => {
+                const role = String(message.sender_role || 'USER').toUpperCase();
+                const internal = Boolean(message.is_internal_only);
+                const outgoing = role === 'ADMIN';
+                const row = document.createElement('div');
+                row.className = 'flex ' + (outgoing ? 'justify-end' : 'justify-start');
+                row.innerHTML =
+                    '<div class="max-w-[88%] rounded-2xl p-3 border ' +
+                    (internal ? 'bg-amber-dim/20 border-amber-glow/30' : outgoing ? 'bg-cyan-glow/10 border-cyan-glow/20' : 'bg-surface border-border') + '">' +
+                    '<div class="text-[10px] font-mono ' + (internal ? 'text-amber-glow' : outgoing ? 'text-cyan-glow' : 'text-slate-400') + '">' +
+                    escHtml(internal ? 'INTERNAL NOTE' : role) + ' · ' + escHtml(String(message.created_at || '').replace('T', ' ').slice(0, 19)) + '</div>' +
+                    '<div class="text-xs text-white mt-2 whitespace-pre-wrap break-words">' + escHtml(message.message_text || message.message || '') + '</div></div>';
+                root.appendChild(row);
+            });
+            root.scrollTop = root.scrollHeight;
+        }
+
+        async function sendAdminSupportReply() {
+            if (!activeAdminSupportTicketId || !activeAdminSupportTicket) return;
+            const input = document.getElementById('support-reply-input');
+            const internalToggle = document.getElementById('support-internal-note');
+            const message = String(input?.value || '').trim();
+            if (!message) return;
+            const isInternal = Boolean(internalToggle?.checked);
+            if (activeAdminSupportTicket.legacy && isInternal) {
+                showToast('Internal notes are not supported for historical driver tickets.', 'error');
+                return;
+            }
+            const send = document.getElementById('support-reply-send');
+            if (send) send.disabled = true;
+            try {
+                const endpoint = activeAdminSupportTicket.legacy
+                    ? '/api/v1/admin/support/legacy-driver-tickets/' + encodeURIComponent(activeAdminSupportTicket.legacy_driver_ticket_id) + '/reply'
+                    : '/api/v1/admin/support/tickets/' + encodeURIComponent(activeAdminSupportTicketId) + '/messages';
+                const payload = activeAdminSupportTicket.legacy
+                    ? { message_text: message, status: 'IN_REVIEW' }
+                    : { message_text: message, is_internal_only: isInternal };
+                const response = await fetch(endpoint, {
+                    method: 'POST', headers: adminSupportHeaders(true), body: JSON.stringify(payload)
+                });
+                const data = await response.json().catch(() => ({}));
+                if (!response.ok) throw new Error(data.detail || 'Reply was not sent.');
+                input.value = '';
+                if (internalToggle) internalToggle.checked = false;
+                await openAdminSupportTicket(activeAdminSupportTicketId);
+                await loadAdminSupportInbox();
+                showToast(isInternal ? 'Internal note added.' : 'Support reply sent.', 'success');
+            } catch (error) {
+                showToast(error.message || 'Could not send support reply.', 'error');
+            } finally {
+                if (send) send.disabled = false;
+            }
+        }
+
+        async function updateAdminSupportStatus() {
+            if (!activeAdminSupportTicketId || !activeAdminSupportTicket || activeAdminSupportTicket.legacy) return;
+            const status = document.getElementById('support-status-select')?.value || 'OPEN';
+            try {
+                const response = await fetch(
+                    '/api/v1/admin/support/tickets/' + encodeURIComponent(activeAdminSupportTicketId) + '/status?status_val=' + encodeURIComponent(status),
+                    { method: 'PUT', headers: adminSupportHeaders() }
+                );
+                const data = await response.json().catch(() => ({}));
+                if (!response.ok) throw new Error(data.detail || 'Ticket status update failed.');
+                await openAdminSupportTicket(activeAdminSupportTicketId);
+                await loadAdminSupportInbox();
+                showToast('Support ticket status updated.', 'success');
+            } catch (error) {
+                showToast(error.message || 'Could not update ticket status.', 'error');
+            }
+        }
+
         async function loadGiftCards() {
             try {
                 const statusFilter = document.getElementById('gc-filter-status')?.value || '';
