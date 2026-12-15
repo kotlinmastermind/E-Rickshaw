@@ -171,11 +171,12 @@ class DriverUiAndOtpFlowTest {
         composeRule.onNodeWithText("98765 43210").performTextInput("9876543210")
         composeRule.onNodeWithText(nextLabel).performClick()
         composeRule.waitUntil(45000) {
-            otpSendCalls.get() == 1 && (
-                composeRule.onAllNodesWithText("Verify").fetchSemanticsNodes().isNotEmpty() ||
-                    composeRule.onAllNodesWithText("Verification Code").fetchSemanticsNodes().isNotEmpty()
-                )
+            otpSendCalls.get() == 1
         }
+        composeRule.waitUntil(45000) {
+            composeRule.onAllNodesWithText("Verification code").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithText("Verification code").assertIsDisplayed()
         assertEquals(1, otpSendCalls.get())
         DriverRepository.pendingAuthPhone = ""
         DriverNetworkClient.reloadPendingOtpStateForTesting()
