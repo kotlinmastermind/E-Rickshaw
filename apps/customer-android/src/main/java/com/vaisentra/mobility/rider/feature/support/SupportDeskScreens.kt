@@ -243,7 +243,7 @@ fun LiveSupportChatScreen(onNavigate: (String) -> Unit) {
     }
 
     val selectedTicket = tickets.firstOrNull { it.id == selectedTicketId }
-    val ticketClosed = selectedTicket?.status?.uppercase() in setOf("RESOLVED", "CLOSED")
+    val ticketClosed = selectedTicket?.status?.uppercase()?.let { it == "RESOLVED" || it == "CLOSED" } == true
 
     Column(
         modifier = Modifier
