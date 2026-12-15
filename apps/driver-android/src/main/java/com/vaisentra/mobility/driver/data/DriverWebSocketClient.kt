@@ -123,6 +123,8 @@ object DriverWebSocketClient {
     val isDispatchConnected: StateFlow<Boolean> = _isDispatchConnected.asStateFlow()
 
     private val _isRideTrackingConnected = MutableStateFlow(false)
+    private val _rideChatEventVersion = MutableStateFlow(0L)
+    val rideChatEventVersion: StateFlow<Long> = _rideChatEventVersion.asStateFlow()
     val isRideTrackingConnected: StateFlow<Boolean> = _isRideTrackingConnected.asStateFlow()
 
     @Volatile
@@ -324,6 +326,11 @@ object DriverWebSocketClient {
                     val eventRideId = eventPayload.optString("ride_id")
                         .ifBlank { json.optString("ride_id") }
                     if (eventRideId != rideId) return
+
+                    if (event == "RIDE_CHAT_MESSAGE") {
+                        _rideChatEventVersion.value = _rideChatEventVersion.value + 1L
+                        return
+                    }
 
                     val status = eventPayload.optString("status")
                         .ifBlank { json.optString("status") }
