@@ -861,7 +861,8 @@ fun DriverNavigation() {
                 InTripNavScreen(
                     onNavigateBack = { router.returnToDutyDashboard() },
                     onEndTrip = { router.navigateTo(DriverScreen.TRIP_COMPLETED_FARE) },
-                    onShowToast = { showToast(it) }
+                    onShowToast = { showToast(it) },
+                    onOpenChat = { router.navigateTo(DriverScreen.RIDE_CHAT) }
                 )
             }
 
