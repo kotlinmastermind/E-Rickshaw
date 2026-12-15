@@ -647,7 +647,7 @@ private fun DriverSupportConversationScreen(
                     val isMe = role == "DRIVER"
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = if (isMe) Arrangement.End else Arrangement.Start) {
                         Surface(
-                            color = if (isMe) PilotSurfaceHighlight else CockpitCardBackground,
+                            color = if (isMe) CockpitSurfaceHighlight else CockpitCardBackground,
                             shape = RoundedCornerShape(14.dp),
                             modifier = Modifier.widthIn(max = 300.dp)
                         ) {
