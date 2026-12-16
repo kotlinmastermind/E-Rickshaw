@@ -236,7 +236,9 @@ async def test_inflight_ride_websocket_rejects_driver_after_approval_removed(mon
 
         async def execute(self, statement):
             self.calls += 1
-            return ScalarResult(True if self.calls == 1 else "PENDING")
+            if self.calls in (1, 2):
+                return ScalarResult(True)
+            return ScalarResult("PENDING")
 
     db = DriverApprovalDatabase()
     authorized = await ws.verify_inflight_driver_authorization(
@@ -249,7 +251,7 @@ async def test_inflight_ride_websocket_rejects_driver_after_approval_removed(mon
     )
 
     assert authorized is False
-    assert db.calls == 2
+    assert db.calls == 3
 
 
 

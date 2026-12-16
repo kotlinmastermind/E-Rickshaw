@@ -445,7 +445,7 @@ object DriverNetworkClient {
                     return@Interceptor chain.proceed(newRequest)
                 }
                 TokenRefreshResult.INVALID_SESSION -> {
-                    Log.w(TAG, "Refresh token is invalid or the 24-hour session has ended; clearing credentials.")
+                    Log.w(TAG, "Refresh token is invalid or the 60-day session has ended; clearing credentials.")
                     clearAuthToken()
                     android.os.Handler(android.os.Looper.getMainLooper()).post { onAuthExpired?.invoke() }
                 }

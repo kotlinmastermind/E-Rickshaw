@@ -437,6 +437,51 @@ async def test_websocket_inflight_session_revocation(setup_dispatch_environment)
     await redis_client.delete(f"revoked_session:{session.id}")
 
 
+@pytest.mark.asyncio
+async def test_websocket_inflight_access_token_expiry_does_not_revoke_active_session(
+    setup_dispatch_environment,
+    db_session,
+):
+    """An established socket remains authorized until its durable session expires."""
+    env = setup_dispatch_environment
+    driver_user = env["driver1_user"]
+    session = env["session1"]
+    driver_profile = env["driver1_profile"]
+
+    # This is the token originally used at a successful handshake, now expired.
+    # In-flight authorization must be based on the persisted session, not its exp.
+    expired_access_token = create_jwt_token(
+        user_id=driver_user.id,
+        role="driver",
+        session_id=session.id,
+        expires_delta=timedelta(seconds=-60),
+    )
+
+    from backend.api.routes.ws import verify_inflight_driver_authorization
+
+    assert await verify_inflight_driver_authorization(
+        driver_user.id,
+        session.id,
+        "driver",
+        driver_profile.id,
+        expired_access_token,
+        db_session=db_session,
+    ) is True
+
+    session.expires_at = datetime.now(timezone.utc) - timedelta(seconds=1)
+    await db_session.commit()
+
+    # The persisted session deadline still terminates a socket as expected.
+    assert await verify_inflight_driver_authorization(
+        driver_user.id,
+        session.id,
+        "driver",
+        driver_profile.id,
+        expired_access_token,
+        db_session=db_session,
+    ) is False
+
+
 # ===========================================================================
 # 3. DURABLE OFFER RECONCILIATION TESTS
 # ===========================================================================
