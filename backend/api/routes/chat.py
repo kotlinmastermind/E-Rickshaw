@@ -1,5 +1,5 @@
 from typing import Optional, List
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, status
 from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -8,8 +8,24 @@ from backend.api.deps import get_current_user
 from backend.domain.models import User
 from backend.application.services.support_chat_service import SupportChatService
 from backend.application.services.tracking_advanced_service import TrackingAdvancedService
+from backend.infrastructure.database.session import async_session_maker
 
 router = APIRouter(prefix="/rides", tags=["Ride In-App Chat"])
+
+async def _deliver_ride_chat_notification(notification_id: str) -> None:
+    """Deliver one persisted chat alert without blocking the chat-message HTTP response."""
+    from backend.application.services.notification_service import NotificationService
+
+    async with async_session_maker() as session:
+        try:
+            await NotificationService(session).deliver_now(notification_id)
+        except Exception:
+            await session.rollback()
+            import logging
+            logging.getLogger(__name__).exception(
+                "Ride chat push delivery failed for notification %s", notification_id
+            )
+
 
 class ChatMessagePayload(BaseModel):
     message_text: str = Field(..., json_schema_extra={"example": "I am waiting at the east foyer gate."})
@@ -27,6 +43,7 @@ class MeetingPointPayload(BaseModel):
 async def send_ride_message(
     ride_id: str,
     payload: ChatMessagePayload,
+    background_tasks: BackgroundTasks,
     user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db)
 ):
@@ -38,6 +55,65 @@ async def send_ride_message(
         message_text=payload.message_text
     )
     await db.commit()
+
+    # Resolve the other participant only after the message is durably committed.
+    # Push is persisted through the notification outbox; WebSocket delivery is
+    # immediate and Redis Pub/Sub fans the event out across API workers.
+    from backend.domain.models import Ride, CustomerProfile, DriverProfile
+    from backend.application.services.notification_service import NotificationService
+    from backend.api.routes.ws import ws_manager
+
+    ride = await db.get(Ride, ride_id)
+    recipient_user_id = None
+    if ride:
+        customer = await db.get(CustomerProfile, ride.customer_id) if ride.customer_id else None
+        driver = await db.get(DriverProfile, ride.assigned_driver_id) if ride.assigned_driver_id else None
+        customer_user_id = customer.user_id if customer and customer.user_id else ride.customer_id
+        driver_user_id = driver.user_id if driver and driver.user_id else ride.assigned_driver_id
+        if user.id == customer_user_id:
+            recipient_user_id = driver_user_id
+        elif user.id == driver_user_id:
+            recipient_user_id = customer_user_id
+
+    event = {
+        "event_type": "RIDE_CHAT_MESSAGE",
+        "ride_id": ride_id,
+        "message_id": msg.id,
+        "sender_user_id": msg.sender_user_id,
+        "sender_role": msg.sender_role,
+        "message": msg.message,
+        "message_text": msg.message,
+        "sent_at": msg.sent_at.isoformat(),
+    }
+    await ws_manager.broadcast_ride_update(ride_id, event, include_admin=False)
+
+    if recipient_user_id:
+        try:
+            notification = await NotificationService(db).create_notification(
+                user_id=recipient_user_id,
+                event_type="RIDE_CHAT_MESSAGE",
+                title="New message from your " + ("driver" if msg.sender_role.upper() == "CUSTOMER" else "customer"),
+                body="You have a new message in your active ride chat.",
+                data={
+                    "event_type": "RIDE_CHAT_MESSAGE",
+                    "ride_id": ride_id,
+                    "message_id": msg.id,
+                    "route": "in_trip_chat",
+                },
+                dedupe_key=f"ride-chat:{msg.id}:{recipient_user_id}",
+                action_url=f"/rides/{ride_id}/chat",
+            )
+            await db.commit()
+            # Dispatch FCM after the response; the notification is already durable
+            # and remains retryable if the provider is unavailable.
+            background_tasks.add_task(_deliver_ride_chat_notification, notification.id)
+        except Exception:
+            await db.rollback()
+            # Message delivery over WebSocket and persisted chat history remain valid;
+            # notification failures are logged and must not roll back the sent message.
+            import logging
+            logging.getLogger(__name__).exception("Failed to queue ride chat notification for ride %s", ride_id)
+
     return {
         "status": "SENT",
         "message_id": msg.id,
