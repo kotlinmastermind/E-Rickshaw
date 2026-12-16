@@ -499,27 +499,36 @@ async def verify_inflight_driver_authorization(
     db_session: Optional[Any] = None
 ) -> bool:
     """
-    Validates driver session eligibility, token expiry, revocation blacklist,
-    and database account approval during active WebSocket connections.
+    Validates the persisted session expiry/revocation, user status, and
+    driver approval during an established WebSocket connection. The access
+    JWT expiry is enforced at handshake, not repeatedly during the socket.
     """
-    # 1. Token expiration check (for JWT tokens)
-    if not token_str.startswith("TICKET:"):
-        try:
-            payload = decode_jwt_token(token_str)
-            exp = payload.get("exp")
-            if exp and datetime.now(timezone.utc).timestamp() > exp:
-                logger.info(f"In-flight re-authorization failed: Token expired for user {user_id}")
-                return False
-        except Exception:
-            return False
-
-    # 2. Redis Session Revocation Blacklist Check
+    # The access JWT is checked at the WebSocket handshake. Its short lifetime
+    # must not terminate an already-authenticated long-lived socket. Re-authorize
+    # the durable session, user state and driver approval below instead.
+    # Redis Session Revocation Blacklist Check
     if await redis_client.exists(f"revoked_session:{session_id}") or await redis_client.exists(f"revoked_user:{user_id}"):
         logger.info(f"In-flight re-authorization failed: Revocation key found for user {user_id}")
         return False
 
-    # 3. Database Driver Approval & Active State Check
+    # Database Session, User Status and Driver Approval Checks
     async def _check_db(db):
+        now_utc = datetime.now(timezone.utc)
+        session_stmt = select(Session.id).where(
+            Session.id == session_id,
+            Session.user_id == user_id,
+            Session.is_revoked.is_(False),
+            Session.expires_at > now_utc,
+        )
+        session_res = await db.execute(session_stmt)
+        active_session_id = session_res.scalar_one_or_none()
+        if not active_session_id:
+            logger.info(
+                "In-flight re-authorization failed: Session %s is expired or revoked.",
+                session_id,
+            )
+            return False
+
         user_stmt = select(User.is_active).where(User.id == user_id)
         user_res = await db.execute(user_stmt)
         is_active = user_res.scalar_one_or_none()
@@ -1023,15 +1032,9 @@ async def location_telemetry_websocket(
         if not force and cached_meta is not None and (now_mono - cached_meta_at) < METADATA_CACHE_TTL_SECONDS:
             return cached_meta
 
-        if not raw_token.startswith("TICKET:"):
-            try:
-                token_payload = decode_jwt_token(raw_token)
-                exp = token_payload.get("exp")
-                if exp and datetime.now(timezone.utc).timestamp() >= float(exp):
-                    return None
-            except Exception:
-                return None
-
+        # The handshake validates the access JWT. During a live socket,
+        # authorization is bound to the persisted session row below, not the
+        # exp claim of the short-lived access token used for the handshake.
         if (
             await redis_client.exists(f"revoked_session:{session_id}")
             or await redis_client.exists(f"revoked_user:{user_id}")

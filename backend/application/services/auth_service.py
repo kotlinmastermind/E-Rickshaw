@@ -360,9 +360,10 @@ class AuthService:
         if not user:
             raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="User account is deactivated.")
 
-        # Enforce a fixed 24-hour absolute lifetime for mobile sessions created
-        # before this policy was introduced as well as newly issued sessions.
-        # Administrator console sessions retain their separately managed policy.
+        # Enforce one fixed 60-day absolute lifetime for mobile sessions.
+        # A still-valid session issued under the previous 24-hour policy is
+        # upgraded on its next successful refresh. Administrator console
+        # sessions retain their separately managed policy.
         user_role = (user.role or "").strip().lower()
         if user_role not in {"admin", "superadmin", "super administrator"}:
             session_created_at = session.created_at
@@ -370,12 +371,13 @@ class AuthService:
                 session_created_at = session_created_at.replace(tzinfo=timezone.utc)
             if session_created_at:
                 mobile_session_deadline = session_created_at + MOBILE_SESSION_LIFETIME
-                if sess_exp is None or mobile_session_deadline < sess_exp:
-                    sess_exp = mobile_session_deadline
+                # Apply the absolute 60-day boundary even if a persisted row
+                # carries an older shorter expiry or an accidentally longer one.
+                sess_exp = mobile_session_deadline
                 if sess_exp <= now_utc:
                     raise HTTPException(
                         status_code=status.HTTP_401_UNAUTHORIZED,
-                        detail="The 24-hour mobile session has expired. Please sign in again.",
+                        detail="The 60-day mobile session has expired. Please sign in again.",
                     )
 
         incoming_token_hash = hash_secret(refresh_token_str)
@@ -437,7 +439,7 @@ class AuthService:
 
         # Incoming token is the current active token. Proceed with atomic conditional rotation.
         # Keep the original absolute mobile-session deadline. Rotating a refresh
-        # token must not silently extend a 24-hour login into an indefinite session.
+        # token must not silently extend a 60-day login into an indefinite session.
         remaining_session_lifetime = sess_exp - now_utc if sess_exp else timedelta(0)
         if remaining_session_lifetime <= timedelta(0):
             raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Session has expired.")

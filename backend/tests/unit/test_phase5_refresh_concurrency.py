@@ -69,14 +69,14 @@ async def create_test_user_and_session(db, prefix="rot"):
 
 
 @pytest.mark.asyncio
-async def test_otp_mobile_session_uses_fixed_24_hour_refresh_lifetime():
+async def test_otp_mobile_session_uses_fixed_60_day_refresh_lifetime():
     async with async_session_maker() as db:
         uid = str(uuid.uuid4())
         user = User(
             id=uid,
-            email=f"mobile_24h_{uid[:8]}@vaisentra.com",
+            email=f"mobile_60d_{uid[:8]}@vaisentra.com",
             phone_number=f"+9198{uid[:8]}",
-            full_name="24 Hour Mobile Session User",
+            full_name="60 Day Mobile Session User",
             role="customer",
             is_active=True,
         )
@@ -89,17 +89,123 @@ async def test_otp_mobile_session_uses_fixed_24_hour_refresh_lifetime():
         session = (await db.execute(select(Session).where(Session.user_id == uid))).scalar_one()
         claims = decode_jwt_token(refresh_token)
 
-        expected_deadline = started_at + timedelta(hours=24)
+        expected_deadline = started_at + timedelta(days=60)
         session_expiry = session.expires_at
         if session_expiry.tzinfo is None:
             session_expiry = session_expiry.replace(tzinfo=timezone.utc)
         assert abs((session_expiry - expected_deadline).total_seconds()) < 5
         assert abs(int(claims["exp"]) - int(session_expiry.timestamp())) <= 1
         assert claims["token_type"] == "refresh"
-        assert 0 < session_expiry.timestamp() - datetime.now(timezone.utc).timestamp() <= 24 * 60 * 60
+        assert 0 < session_expiry.timestamp() - datetime.now(timezone.utc).timestamp() <= 60 * 24 * 60 * 60
+
+
+@pytest.mark.asyncio
+async def test_legacy_24_hour_mobile_session_is_upgraded_to_60_days_on_valid_refresh():
+    """A still-valid token from the old policy upgrades at its next rotation."""
+    uid = str(uuid.uuid4())
+    sid = str(uuid.uuid4())
+    started_at = datetime.now(timezone.utc)
+    legacy_expiry = started_at + timedelta(hours=24)
+    user = User(
+        id=uid,
+        email=f"legacy_mobile_{uid[:8]}@vaisentra.com",
+        phone_number=f"+9197{uid[:8]}",
+        full_name="Legacy Session Migration",
+        role="customer",
+        is_active=True,
+    )
+    legacy_refresh = create_jwt_token(
+        user_id=uid,
+        role="customer",
+        session_id=sid,
+        token_type="refresh",
+        expires_delta=timedelta(hours=24),
+    )
+    async with async_session_maker() as db:
+        db.add(user)
+        db.add(Session(
+            id=sid,
+            user_id=uid,
+            token_hash=hash_secret(legacy_refresh),
+            is_revoked=False,
+            expires_at=legacy_expiry,
+            created_at=started_at,
+        ))
+        await db.commit()
+
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as client:
+        response = await client.post(
+            "/api/v1/auth/token/refresh",
+            json={"refresh_token": legacy_refresh},
+        )
+    assert response.status_code == 200, response.text
+
+    async with async_session_maker() as db:
+        migrated = await db.get(Session, sid)
+        assert migrated is not None
+        migrated_expiry = migrated.expires_at
+        if migrated_expiry.tzinfo is None:
+            migrated_expiry = migrated_expiry.replace(tzinfo=timezone.utc)
+        assert abs((migrated_expiry - (started_at + timedelta(days=60))).total_seconds()) < 2
+        claims = decode_jwt_token(response.json()["refresh_token"])
+        assert abs(claims["exp"] - int(migrated_expiry.timestamp())) <= 1
 
 
 # 1. First refresh succeeds and returns valid T1
+@pytest.mark.asyncio
+async def test_mobile_refresh_caps_persisted_expiry_at_60_days_from_sign_in():
+    """A malformed/older longer DB expiry cannot extend mobile login past day 60."""
+    uid = str(uuid.uuid4())
+    sid = str(uuid.uuid4())
+    started_at = datetime.now(timezone.utc) - timedelta(days=1)
+    user = User(
+        id=uid,
+        email=f"capped_mobile_{uid[:8]}@vaisentra.com",
+        phone_number=f"+9195{uid[:8]}",
+        full_name="Capped Mobile Session",
+        role="customer",
+        is_active=True,
+    )
+    long_refresh = create_jwt_token(
+        user_id=uid,
+        role="customer",
+        session_id=sid,
+        token_type="refresh",
+        expires_delta=timedelta(days=80),
+    )
+    async with async_session_maker() as db:
+        db.add(user)
+        db.add(Session(
+            id=sid,
+            user_id=uid,
+            token_hash=hash_secret(long_refresh),
+            is_revoked=False,
+            expires_at=started_at + timedelta(days=90),
+            created_at=started_at,
+        ))
+        await db.commit()
+
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as client:
+        response = await client.post(
+            "/api/v1/auth/token/refresh",
+            json={"refresh_token": long_refresh},
+        )
+    assert response.status_code == 200, response.text
+
+    async with async_session_maker() as db:
+        session = await db.get(Session, sid)
+        assert session is not None
+        expiry = session.expires_at
+        if expiry.tzinfo is None:
+            expiry = expiry.replace(tzinfo=timezone.utc)
+        expected_deadline = started_at + timedelta(days=60)
+        assert abs((expiry - expected_deadline).total_seconds()) < 2
+        claims = decode_jwt_token(response.json()["refresh_token"])
+        assert abs(claims["exp"] - int(expiry.timestamp())) <= 1
+
+
 @pytest.mark.asyncio
 async def test_first_refresh_succeeds_and_returns_valid_t1():
     transport = ASGITransport(app=app)
@@ -107,7 +213,6 @@ async def test_first_refresh_succeeds_and_returns_valid_t1():
         async with async_session_maker() as db:
             _, session, t0 = await create_test_user_and_session(db, "first_rot")
             session_id = session.id
-            original_session_expiry = session.expires_at
             original_session_created_at = session.created_at
 
         resp = await client.post("/api/v1/auth/token/refresh", json={"refresh_token": t0})
@@ -128,14 +233,14 @@ async def test_first_refresh_succeeds_and_returns_valid_t1():
             assert updated_session.is_revoked is False
             if original_session_created_at.tzinfo is None:
                 original_session_created_at = original_session_created_at.replace(tzinfo=timezone.utc)
-            expected_mobile_deadline = original_session_created_at + timedelta(hours=24)
-            expected_expiry = min(original_session_expiry, expected_mobile_deadline)
+            expected_mobile_deadline = original_session_created_at + timedelta(days=60)
+            expected_expiry = expected_mobile_deadline
             updated_expiry = updated_session.expires_at
             if updated_expiry.tzinfo is None:
                 updated_expiry = updated_expiry.replace(tzinfo=timezone.utc)
             if expected_expiry.tzinfo is None:
                 expected_expiry = expected_expiry.replace(tzinfo=timezone.utc)
-            assert abs((updated_expiry - expected_expiry).total_seconds()) < 1, "Refresh must preserve the fixed 24-hour mobile session deadline."
+            assert abs((updated_expiry - expected_expiry).total_seconds()) < 1, "Refresh must preserve the fixed 60-day mobile session deadline."
 
 
 # 2 & 3. Two simultaneous requests using T0: Winner gets 200, loser gets 409, winning T1 NOT invalidated

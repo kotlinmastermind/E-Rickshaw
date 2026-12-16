@@ -51,7 +51,7 @@ async def test_customer_signup_and_login_with_email_and_mobile(db_session):
         assert bad_pw_res.status_code == 401
 
 @pytest.mark.asyncio
-async def test_password_governance_session_is_24_hours_and_refresh_token_is_bound(db_session):
+async def test_password_governance_session_is_60_days_and_refresh_token_is_bound(db_session):
     uid = uuid.uuid4().hex
     user = User(
         id=uid,
@@ -75,7 +75,7 @@ async def test_password_governance_session_is_24_hours_and_refresh_token_is_boun
     session_expiry = session.expires_at
     if session_expiry.tzinfo is None:
         session_expiry = session_expiry.replace(tzinfo=timezone.utc)
-    assert abs((session_expiry - (started_at + timedelta(hours=24))).total_seconds()) < 5
+    assert abs((session_expiry - (started_at + timedelta(days=60))).total_seconds()) < 5
     assert abs(int(claims["exp"]) - int(session_expiry.timestamp())) <= 1
 
 

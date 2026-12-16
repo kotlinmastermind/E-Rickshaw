@@ -33,7 +33,7 @@ class UserGovernanceService:
         *,
         mfa_verified: bool = False,
     ) -> tuple[str, str]:
-        """Issue a refresh-bound mobile session with a fixed 24-hour deadline."""
+        """Issue a refresh-bound mobile session with a fixed 60-day deadline."""
         session_id = str(uuid.uuid4())
         now = datetime.now(timezone.utc)
         expires_at = now + MOBILE_SESSION_LIFETIME
@@ -124,7 +124,7 @@ class UserGovernanceService:
         # Create preferences record
         await self._ensure_user_preferences(user.id)
 
-        # Password registration creates the same refresh-bound 24-hour session as OTP sign-in.
+        # Password registration creates the same refresh-bound 60-day session as OTP sign-in.
         access_token, refresh_token = await self._issue_mobile_session(user, ip_address, user_agent)
         await self.db.refresh(user)
 
@@ -218,7 +218,7 @@ class UserGovernanceService:
             }
 
         # Non-admin mobile sign-in: keep the access JWT short-lived and bind the
-        # rotating refresh token to the database session for the full 24 hours.
+        # rotating refresh token to the database session for the full 60 days.
         access_token, refresh_token = await self._issue_mobile_session(user, ip_address, user_agent)
 
         return {
