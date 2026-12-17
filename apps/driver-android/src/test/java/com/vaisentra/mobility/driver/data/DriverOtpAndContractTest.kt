@@ -257,7 +257,10 @@ class DriverOtpAndContractTest {
         assertEquals("ride-42", parsed.rideId)
         assertEquals("Alternative via JP Setu", parsed.routeLabel)
         assertEquals(18.4, parsed.distanceKm, 0.01)
-        assertEquals(3, parsed.points.size)
-        assertEquals(25.6420, parsed.points[1].latitude, 1e-6)
+        val routePoints = requireNotNull(parsed.points)
+        assertEquals(3, routePoints.size)
+        val middlePoint = requireNotNull(routePoints[1])
+        assertEquals(25.6420, requireNotNull(middlePoint.latitude), 1e-6)
+        assertEquals(85.1710, requireNotNull(middlePoint.longitude), 1e-6)
     }
 }
