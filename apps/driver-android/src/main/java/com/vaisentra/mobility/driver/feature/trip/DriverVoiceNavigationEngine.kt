@@ -99,8 +99,8 @@ internal fun normalizedManeuver(maneuver: String, modifier: String): String {
         normalizedType.contains("ARRIV") -> "ARRIVE"
         normalizedType.contains("UTURN") || normalizedType.contains("U_TURN") || normalizedModifier.contains("UTURN") -> "UTURN"
         normalizedType.contains("ROUNDABOUT") || normalizedType.contains("ROTARY") -> "ROUNDABOUT"
-        normalizedModifier.contains("LEFT") -> "LEFT"
-        normalizedModifier.contains("RIGHT") -> "RIGHT"
+        normalizedModifier.contains("LEFT") || normalizedType.contains("LEFT") -> "LEFT"
+        normalizedModifier.contains("RIGHT") || normalizedType.contains("RIGHT") -> "RIGHT"
         normalizedType.contains("DEPART") -> "STRAIGHT"
         else -> "STRAIGHT"
     }
@@ -331,9 +331,15 @@ object DriverVoiceNavigationEngine : TextToSpeech.OnInitListener {
                     body.points.map { Point.fromLngLat(it.longitude, it.latitude) }
                 } else emptyList()
                 val steps = body?.steps.orEmpty()
-                if (points.size >= 2 && steps.isNotEmpty()) {
+                if (points.size >= 2) {
                     applyGuidance(points, steps, isReroute)
-                    if (isReroute) {
+                    if (steps.isEmpty()) {
+                        _currentInstruction.value = "Follow the verified road route shown on the map"
+                        _currentManeuver.value = "STRAIGHT"
+                        if (!isReroute) {
+                            speak("सड़क का रास्ता मिल गया है। मैप पर दिखाए गए रास्ते पर चलते रहें।")
+                        }
+                    } else if (isReroute) {
                         speak("रास्ता बदला जा रहा है। ${_currentInstruction.value}")
                     } else {
                         announceRouteStart(destinationTitle, steps)
