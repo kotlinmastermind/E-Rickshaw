@@ -1537,6 +1537,7 @@ fun DriverRideChatScreen(
             CockpitButton(
                 text = if (isSending) "..." else "Send",
                 enabled = chatAvailable && !isSending && message.isNotBlank() && !rideId.isNullOrBlank(),
+                fillWidth = false,
                 onClick = {
                     val body = message.trim()
                     val targetRideId = rideId.orEmpty()
