@@ -179,7 +179,8 @@ class NativeLocationAndFcmTest {
             )
         )
 
-        // Forced sync on explicit login -> always registers
+        // Forced sync on app startup/login repairs a backend-deactivated token even
+        // when local preferences still contain the same token and user key.
         assertTrue(
             FcmTokenSyncPolicy.shouldRegisterWithBackend(
                 fcmToken = "fcm_token_driver_abc12345",
