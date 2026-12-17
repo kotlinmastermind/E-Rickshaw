@@ -41,7 +41,7 @@ from backend.domain.models import (
 )
 from backend.infrastructure.security.crypto import create_jwt_token, hash_secret
 from backend.integrations.maps.mapbox_service import MapboxService
-from backend.integrations.maps.provider import MapboxProvider
+from backend.integrations.maps.provider import MapboxProvider, RouteDetails, WorldwideLiveMapsProvider
 from backend.main import app
 from backend.infrastructure.cache.redis_client import redis_client
 
@@ -871,3 +871,53 @@ async def test_location_config_never_exposes_sk_secret_and_reports_valid_pk(monk
         assert body_ph["token_configured"] is False
         assert body_ph["token_valid_prefix"] is False
         assert body_ph["has_secret_token_misconfiguration"] is False
+
+
+@pytest.mark.asyncio
+async def test_navigation_guidance_returns_full_road_geometry(monkeypatch):
+    provider = WorldwideLiveMapsProvider()
+    road_points = [
+        {"latitude": 25.60, "longitude": 85.10},
+        {"latitude": 25.605, "longitude": 85.105},
+        {"latitude": 25.61, "longitude": 85.11},
+    ]
+    route = RouteDetails(
+        distance_km=1.8,
+        duration_minutes=7.0,
+        polyline="road-polyline",
+        provider="OSRM_WORLDWIDE_DRIVING",
+        points=road_points,
+        steps=[{"instruction": "Turn right", "maneuver": "RIGHT", "distance_meters": 300.0}],
+    )
+    monkeypatch.setattr(provider, "get_route", AsyncMock(return_value=route))
+
+    guidance = await provider.get_navigation_guidance(25.60, 85.10, 25.61, 85.11)
+
+    assert guidance["success"] is True
+    assert guidance["provider_mode"] == "OSRM_WORLDWIDE_DRIVING"
+    assert guidance["points"] == road_points
+    assert guidance["steps"][0]["instruction"] == "Turn right"
+
+
+@pytest.mark.asyncio
+async def test_navigation_guidance_rejects_geodesic_direct_estimate(monkeypatch):
+    provider = WorldwideLiveMapsProvider()
+    direct_estimate = RouteDetails(
+        distance_km=1.8,
+        duration_minutes=7.0,
+        polyline="direct-line",
+        provider="GEODESIC_DIRECT_ESTIMATE",
+        points=[
+            {"latitude": 25.60, "longitude": 85.10},
+            {"latitude": 25.61, "longitude": 85.11},
+        ],
+        steps=[{"instruction": "Estimated direct distance only", "maneuver": "STRAIGHT"}],
+    )
+    monkeypatch.setattr(provider, "get_route", AsyncMock(return_value=direct_estimate))
+
+    guidance = await provider.get_navigation_guidance(25.60, 85.10, 25.61, 85.11)
+
+    assert guidance["success"] is False
+    assert guidance["provider_mode"] == "NO_ROAD_ROUTE"
+    assert guidance["points"] == []
+    assert guidance["steps"] == []
