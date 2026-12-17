@@ -475,9 +475,19 @@ data class NotificationItemDto(
     @SerializedName("id") val id: String,
     @SerializedName("title") val title: String,
     @SerializedName("body") val body: String,
-    @SerializedName("category") val category: String,
+    @SerializedName("category") val category: String = "",
+    @SerializedName("event_type") val eventType: String = "",
+    @SerializedName("action_url") val actionUrl: String? = null,
     @SerializedName("created_at") val createdAt: String,
     @SerializedName("is_read") val isRead: Boolean = false
+)
+
+data class NotificationInboxResponseDto(
+    @SerializedName("items") val items: List<NotificationItemDto> = emptyList(),
+    @SerializedName("page") val page: Int = 1,
+    @SerializedName("limit") val limit: Int = 30,
+    @SerializedName("total") val total: Int = 0,
+    @SerializedName("unread_count") val unreadCount: Int = 0
 )
 
 // 1. Updated SavedPlaceDto supporting both 'name' and backend's 'label' column

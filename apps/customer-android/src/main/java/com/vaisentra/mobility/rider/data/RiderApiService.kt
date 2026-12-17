@@ -184,8 +184,13 @@ interface RiderApiService {
     @GET("api/v1/loyalty-feedback/loyalty/summary")
     suspend fun getLoyaltySummary(): Response<LoyaltySummaryDto>
 
-    @GET("api/v1/notifications")
-    suspend fun getNotifications(): Response<List<NotificationItemDto>>
+    @GET("api/v1/notifications/inbox")
+    suspend fun getNotifications(): Response<NotificationInboxResponseDto>
+
+    @PATCH("api/v1/notifications/inbox/{notification_id}/read")
+    suspend fun markNotificationRead(
+        @Path("notification_id") notificationId: String
+    ): Response<Map<String, Any>>
 
     @POST("api/v1/customers/device-token")
     suspend fun registerDeviceToken(@Body request: DeviceTokenRegisterRequest): Response<Map<String, Any>>

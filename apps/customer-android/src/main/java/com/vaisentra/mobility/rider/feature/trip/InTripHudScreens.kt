@@ -1282,6 +1282,15 @@ fun InTripChatScreen(onNavigate: (String) -> Unit) {
 
     val rideId = activeRide?.id
     val chatAvailable = activeRide?.status?.uppercase()?.let { it in setOf("ASSIGNED", "ARRIVED", "IN_PROGRESS", "PAUSED") } == true
+
+    // A notification can cold-start the app with no in-memory ride state.
+    // Load the authoritative active ride before opening its chat history/socket.
+    LaunchedEffect(Unit) {
+        withContext(Dispatchers.IO) {
+            RiderRepository.fetchActiveRide()
+        }
+    }
+
     LaunchedEffect(rideId, chatAvailable) {
         if (!rideId.isNullOrBlank() && chatAvailable) {
             RiderWebSocketClient.connectRideTracking(rideId)

@@ -30,6 +30,7 @@ import androidx.compose.ui.unit.sp
 import com.vaisentra.mobility.rider.components.*
 import com.vaisentra.mobility.rider.data.NetworkClient
 import com.vaisentra.mobility.rider.data.RiderRepository
+import com.vaisentra.mobility.rider.fcm.RiderFcmDeepLinkResolver
 import com.vaisentra.mobility.rider.theme.*
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -239,7 +240,23 @@ fun NotificationInboxScreen(onNavigate: (String) -> Unit) {
         ) {
             if (liveAlerts.isNotEmpty()) {
                 items(liveAlerts, key = { it.id }) { alert ->
-                    NeoCard(cornerRadius = 14.dp) {
+                    NeoCard(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable {
+                                val targetRoute = RiderFcmDeepLinkResolver.resolveRoute(
+                                    mapOf(
+                                        "event_type" to alert.eventType,
+                                        "action_url" to alert.actionUrl.orEmpty()
+                                    )
+                                )
+                                RiderRepository.markNotificationReadAsync(alert.id)
+                                if (targetRoute != "notifications") {
+                                    onNavigate(targetRoute)
+                                }
+                            },
+                        cornerRadius = 14.dp
+                    ) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -261,6 +278,7 @@ fun NotificationInboxScreen(onNavigate: (String) -> Unit) {
                                 maxLines = 1,
                                 softWrap = false
                             )
+                            Text("›", color = ElectricCyan, fontSize = 20.sp, fontWeight = FontWeight.Bold)
                         }
                         Spacer(modifier = Modifier.height(4.dp))
                         Text(text = alert.body, color = TextMuted, fontSize = 12.sp)
