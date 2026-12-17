@@ -1004,12 +1004,43 @@ object RiderRepository {
     suspend fun fetchNotifications(): Result<List<NotificationItemDto>> {
         return try {
             val res = NetworkClient.apiService.getNotifications()
-            if (res.isSuccessful && res.body() != null) {
-                _notifications.value = res.body()!!
-                Result.success(res.body()!!)
-            } else Result.success(_notifications.value)
+            val inbox = res.body()
+            if (res.isSuccessful && inbox != null) {
+                _notifications.value = inbox.items
+                Result.success(inbox.items)
+            } else {
+                Result.failure(
+                    IllegalStateException("Notifications unavailable: HTTP ${res.code()}")
+                )
+            }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
-            Result.success(_notifications.value)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun markNotificationRead(notificationId: String): Result<Boolean> {
+        val cleanId = notificationId.trim()
+        if (cleanId.isBlank()) {
+            return Result.failure(IllegalArgumentException("Notification id is required."))
+        }
+        return try {
+            val response = NetworkClient.apiService.markNotificationRead(cleanId)
+            if (response.isSuccessful) {
+                _notifications.value = _notifications.value.map { item ->
+                    if (item.id == cleanId) item.copy(isRead = true) else item
+                }
+                Result.success(true)
+            } else {
+                Result.failure(
+                    IllegalStateException("Could not mark notification as read: HTTP ${response.code()}")
+                )
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
         }
     }
 
