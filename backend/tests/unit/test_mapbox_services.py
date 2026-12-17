@@ -921,3 +921,58 @@ async def test_navigation_guidance_rejects_geodesic_direct_estimate(monkeypatch)
     assert guidance["provider_mode"] == "NO_ROAD_ROUTE"
     assert guidance["points"] == []
     assert guidance["steps"] == []
+
+@pytest.mark.asyncio
+async def test_mapbox_provider_preserves_successful_osrm_fallback_without_second_request(monkeypatch):
+    provider = MapboxProvider("pk.test_navigation_token")
+    road_points = [
+        {"latitude": 25.6000, "longitude": 85.1000},
+        {"latitude": 25.6040, "longitude": 85.1050},
+        {"latitude": 25.6100, "longitude": 85.1100},
+    ]
+    provider._service.has_valid_token = MagicMock(return_value=True)
+    provider._service.get_directions = AsyncMock(return_value={
+        "success": True,
+        "provider": "OSRM_ROAD_FALLBACK",
+        "distance_km": 1.8,
+        "duration_minutes": 7.0,
+        "polyline": "road-network-polyline",
+        "points": road_points,
+        "steps": [
+            {
+                "instruction": "Turn left onto Station Road",
+                "maneuver": "turn",
+                "modifier": "left",
+                "distance_meters": 350.0,
+                "duration_seconds": 45.0,
+            }
+        ],
+    })
+    retry_route = AsyncMock()
+    monkeypatch.setattr(provider.fallback, "get_route", retry_route)
+
+    route = await provider.get_route(25.6000, 85.1000, 25.6100, 85.1100)
+
+    assert route.provider == "OSRM_WORLDWIDE_DRIVING"
+    assert route.traffic_aware is False
+    assert [
+        (point["latitude"], point["longitude"]) for point in route.points
+    ] == [
+        (point["latitude"], point["longitude"]) for point in road_points
+    ]
+    assert route.steps[0]["maneuver"] == "LEFT"
+    provider._service.get_directions.assert_awaited_once()
+    retry_route.assert_not_awaited()
+
+    guidance = await provider.get_navigation_guidance(25.6000, 85.1000, 25.6100, 85.1100)
+
+    assert guidance["success"] is True
+    assert guidance["provider_mode"] == "OSRM_WORLDWIDE_DRIVING"
+    assert [
+        (point["latitude"], point["longitude"]) for point in guidance["points"]
+    ] == [
+        (point["latitude"], point["longitude"]) for point in road_points
+    ]
+    assert guidance["steps"][0]["maneuver"] == "LEFT"
+    retry_route.assert_not_awaited()
+

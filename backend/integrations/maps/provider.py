@@ -521,36 +521,51 @@ class MapboxProvider(MapsProvider):
             profile="mapbox/driving",
             allow_estimated_fallback=False,
         )
-        if res.get("success") and res.get("provider") == "MAPBOX_DIRECTIONS_API":
+        # MapboxService already attempts a real OSRM road route when Directions
+        # is unavailable. Preserve that successful geometry instead of discarding
+        # it and making a second request to the same public router. The second call
+        # used to turn successful OSRM fallbacks into intermittent NO_ROAD_ROUTE
+        # responses (timeouts/rate limits), even though a valid route was in hand.
+        result_provider = str(res.get("provider") or "").upper()
+        if res.get("success") and result_provider in {"MAPBOX_DIRECTIONS_API", "OSRM_ROAD_FALLBACK"}:
             points = [
                 {
-                    "latitude": pt["latitude"],
-                    "longitude": pt["longitude"],
-                    "lat": pt["latitude"],
-                    "lng": pt["longitude"],
+                    "latitude": float(pt["latitude"]),
+                    "longitude": float(pt["longitude"]),
+                    "lat": float(pt["latitude"]),
+                    "lng": float(pt["longitude"]),
                 }
                 for pt in res.get("points", [])
+                if isinstance(pt, dict)
+                    and pt.get("latitude") is not None
+                    and pt.get("longitude") is not None
             ]
-            steps_data = [
-                {
-                    "instruction": s.get("instruction", "Proceed along route"),
-                    "maneuver": (s.get("modifier") or s.get("maneuver") or "STRAIGHT").upper(),
-                    "distance_meters": s.get("distance_meters", 0.0),
-                    "duration_seconds": s.get("duration_seconds", 0.0),
-                }
-                for s in res.get("steps", [])
-            ]
-            return RouteDetails(
-                distance_km=float(res["distance_km"]),
-                duration_minutes=float(res["duration_minutes"]),
-                polyline=res.get("polyline", ""),
-                provider="MAPBOX_DIRECTIONS_V5",
-                traffic_aware=True,
-                route_label="Fastest Route (Mapbox)",
-                points=points,
-                steps=steps_data,
-            )
+            if len(points) >= 2:
+                is_mapbox_route = result_provider == "MAPBOX_DIRECTIONS_API"
+                steps_data = [
+                    {
+                        "instruction": s.get("instruction", "Proceed along route"),
+                        "maneuver": (s.get("modifier") or s.get("maneuver") or "STRAIGHT").upper(),
+                        "distance_meters": s.get("distance_meters", 0.0),
+                        "duration_seconds": s.get("duration_seconds", 0.0),
+                    }
+                    for s in res.get("steps", [])
+                    if isinstance(s, dict)
+                ]
+                return RouteDetails(
+                    distance_km=float(res.get("distance_km") or 0.0),
+                    duration_minutes=float(res.get("duration_minutes") or 0.0),
+                    polyline=res.get("polyline", ""),
+                    provider="MAPBOX_DIRECTIONS_V5" if is_mapbox_route else "OSRM_WORLDWIDE_DRIVING",
+                    traffic_aware=is_mapbox_route,
+                    route_label="Fastest Route (Mapbox)" if is_mapbox_route else "Road Route (OpenStreetMap)",
+                    points=points,
+                    steps=steps_data,
+                )
 
+        # If the first routing attempt did not produce a usable road geometry,
+        # retry the independent worldwide provider once. It may recover from a
+        # transient Mapbox/OSRM error, but it never promotes an estimate to a road.
         return await self.fallback.get_route(origin_lat, origin_lng, dest_lat, dest_lng)
 
     async def get_route_alternatives(
