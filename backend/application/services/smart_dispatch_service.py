@@ -914,6 +914,13 @@ class SmartDispatchService:
                         await pipe.execute()
 
                     await session.commit()
+                    await redis_client.publish(f"driver:dispatch:{driver_id}", {
+                        "event": "DISPATCH_OFFER_EXPIRED",
+                        "ride_id": ride_id,
+                        "assignment_id": assignment.id,
+                        "reason": "DISPATCH_TIMEOUT",
+                        "timestamp": now.isoformat(),
+                    })
                     logger.info(f"Offer for ride {ride_id} to driver {driver_id} timed out. Cascading...")
 
                     # Run next cascade
