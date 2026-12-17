@@ -56,6 +56,35 @@ class DriverOfferSyncTest {
     }
 
     @Test
+    fun `resolveOfferExpiryState_clears_only_the_matching_expired_assignment`() {
+        val current = sampleOffer("ride-current")
+
+        assertNull(
+            DriverRepository.resolveOfferExpiryState(
+                currentOffer = current,
+                expiredRideId = "ride-current",
+                expiredAssignmentId = "assign-ride-current"
+            )
+        )
+        assertEquals(
+            current,
+            DriverRepository.resolveOfferExpiryState(
+                currentOffer = current,
+                expiredRideId = "ride-current",
+                expiredAssignmentId = "different-assignment"
+            )
+        )
+        assertEquals(
+            current,
+            DriverRepository.resolveOfferExpiryState(
+                currentOffer = current,
+                expiredRideId = "another-ride",
+                expiredAssignmentId = "assign-another-ride"
+            )
+        )
+    }
+
+    @Test
     fun `shouldClearOfferOnAcceptFailure_only_clears_terminal_offer_errors`() {
         assertTrue(DriverRepository.shouldClearOfferOnAcceptFailure(404))
         assertTrue(DriverRepository.shouldClearOfferOnAcceptFailure(409))
