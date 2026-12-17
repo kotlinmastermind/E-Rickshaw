@@ -31,10 +31,17 @@ object RiderFcmDeepLinkResolver {
         val explicit = data[EXTRA_FCM_ROUTE] ?: data["route"]
         if (!explicit.isNullOrBlank()) return explicit
 
-        val actionUrl = (data["action_url"] ?: "").lowercase()
-        val eventType = (data["event_type"] ?: "").uppercase()
+        val actionUrl = (data["action_url"] ?: "").trim().lowercase()
+            .substringBefore("?")
+            .substringBefore("#")
+        val eventType = (data["event_type"] ?: "").trim().uppercase()
 
-        if (eventType == "RIDE_CHAT_MESSAGE" || eventType == "RIDE_CHAT_READ") {
+        // Resolve the most specific destination before the broader ride route.
+        if (
+            eventType == "RIDE_CHAT_MESSAGE" ||
+            eventType == "RIDE_CHAT_READ" ||
+            actionUrl.contains("/chat")
+        ) {
             return "in_trip_chat"
         }
 
@@ -366,9 +373,11 @@ object RiderFcmManager {
         val extras = intent.extras ?: return
         val data = HashMap<String, String>()
         for (key in extras.keySet()) {
-            val v = extras.getString(key)
-            if (!v.isNullOrBlank()) {
-                data[key] = v
+            // FCM system-notification intents can also contain numeric extras
+            // (for example sent_time/ttl). Never cast every Bundle value to String.
+            val value = runCatching { extras.get(key)?.toString() }.getOrNull()
+            if (!value.isNullOrBlank()) {
+                data[key] = value
             }
         }
         val hasPushExtras = data.containsKey(RiderFcmDeepLinkResolver.EXTRA_FCM_ROUTE) ||
