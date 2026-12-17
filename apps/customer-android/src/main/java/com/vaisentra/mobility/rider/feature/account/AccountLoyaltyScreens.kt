@@ -219,7 +219,6 @@ fun GreenClubLoyaltyScreen(onNavigate: (String) -> Unit) {
 @Composable
 fun NotificationInboxScreen(onNavigate: (String) -> Unit) {
     val liveAlerts by RiderRepository.notifications.collectAsState()
-    val scope = rememberCoroutineScope()
 
     LaunchedEffect(Unit) {
         RiderRepository.fetchNotifications()
@@ -251,9 +250,7 @@ fun NotificationInboxScreen(onNavigate: (String) -> Unit) {
                                         "action_url" to alert.actionUrl.orEmpty()
                                     )
                                 )
-                                scope.launch(Dispatchers.IO) {
-                                    RiderRepository.markNotificationRead(alert.id)
-                                }
+                                RiderRepository.markNotificationReadAsync(alert.id)
                                 if (targetRoute != "notifications") {
                                     onNavigate(targetRoute)
                                 }
