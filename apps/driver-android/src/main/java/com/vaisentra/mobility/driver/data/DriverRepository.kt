@@ -20,6 +20,7 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.withContext
 import java.net.HttpURLConnection
@@ -2883,17 +2884,18 @@ object DriverRepository {
         }
     }
 
-    suspend fun updateAutoAccept(enabled: Boolean, maxDistanceKm: Double = 5.0): Result<Boolean> {
-        return try {
-            val res = DriverNetworkClient.apiService.setAutoAccept(
-                AutoAcceptRequest(enabled = enabled, maxDistanceKm = maxDistanceKm)
-            )
-            if (res.isSuccessful) Result.success(true)
-            else Result.failure(IllegalStateException("setAutoAccept failed: HTTP ${res.code()}"))
-        } catch (e: Exception) {
-            Result.failure(e)
+    suspend fun updateAutoAccept(enabled: Boolean, maxDistanceKm: Double = 5.0): Result<Boolean> =
+        withContext(NonCancellable) {
+            try {
+                val res = DriverNetworkClient.apiService.setAutoAccept(
+                    AutoAcceptRequest(enabled = enabled, maxDistanceKm = maxDistanceKm)
+                )
+                if (res.isSuccessful) Result.success(true)
+                else Result.failure(IllegalStateException("setAutoAccept failed: HTTP ${res.code()}"))
+            } catch (e: Exception) {
+                Result.failure(e)
+            }
         }
-    }
 
     suspend fun updateDriverProfile(fullName: String, email: String? = null, phoneNumber: String? = null): Result<Boolean> {
         return try {
