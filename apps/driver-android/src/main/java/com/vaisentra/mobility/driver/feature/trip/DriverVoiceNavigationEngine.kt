@@ -123,7 +123,7 @@ internal fun hindiManeuverAnnouncement(maneuver: String, modifier: String, dista
     }
 }
 
-internal data class NavigationInstructionStep(
+data class NavigationInstructionStep(
     val instruction: String,
     val maneuver: String,
     val modifier: String,
