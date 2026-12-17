@@ -1525,17 +1525,24 @@ fun DriverRideChatScreen(
             }
         }
         Spacer(Modifier.height(8.dp))
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        // Keep the composer at the bottom with a full-width input and a separate
+        // full-width Send action underneath it. A horizontal Row let the button's
+        // fillMaxWidth modifier squeeze the message field on narrow screens.
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
             OutlinedTextField(
                 value = message,
                 onValueChange = { message = it.take(2000) },
-                modifier = Modifier.weight(1f),
+                modifier = Modifier.fillMaxWidth(),
                 enabled = chatAvailable && !isSending && !rideId.isNullOrBlank(),
                 placeholder = { Text("Message your customer") },
                 maxLines = 4
             )
             CockpitButton(
-                text = if (isSending) "..." else "Send",
+                text = if (isSending) "Sending..." else "Send",
+                modifier = Modifier.fillMaxWidth(),
                 enabled = chatAvailable && !isSending && message.isNotBlank() && !rideId.isNullOrBlank(),
                 onClick = {
                     val body = message.trim()
