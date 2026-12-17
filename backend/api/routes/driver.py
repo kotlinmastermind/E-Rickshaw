@@ -390,6 +390,14 @@ async def reserve_scheduled_ride(
         "scheduled_pickup_time": ride.scheduled_pickup_time.isoformat()
     }
 
+@router.get("/auto-accept")
+async def get_auto_accept_status(
+    user: User = Depends(get_current_driver),
+    db: AsyncSession = Depends(get_db)
+):
+    return await DispatchAdvancedService.get_auto_accept(db, user.id)
+
+
 @router.post("/auto-accept")
 async def toggle_auto_accept(
     payload: AutoAcceptPayload,

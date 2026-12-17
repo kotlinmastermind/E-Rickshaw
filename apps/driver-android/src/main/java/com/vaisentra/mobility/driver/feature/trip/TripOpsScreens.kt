@@ -187,9 +187,26 @@ fun OfferQueueScreen(
     onNavigateBack: () -> Unit = {},
     onShowToast: (String) -> Unit = {}
 ) {
-    var autoAcceptPool by remember { mutableStateOf(true) }
+    // Null means the server has not supplied an authoritative value yet.
+    var autoAcceptPool by remember { mutableStateOf<Boolean?>(null) }
+    var isLoading by remember { mutableStateOf(true) }
     var isUpdating by remember { mutableStateOf(false) }
+    var loadError by remember { mutableStateOf<String?>(null) }
+    var loadAttempt by remember { mutableIntStateOf(0) }
     val scope = rememberCoroutineScope()
+
+    LaunchedEffect(loadAttempt) {
+        isLoading = true
+        loadError = null
+        val result = DriverRepository.fetchAutoAcceptStatus()
+        if (result.isSuccess) {
+            autoAcceptPool = result.getOrNull()
+        } else {
+            autoAcceptPool = null
+            loadError = result.exceptionOrNull()?.message ?: "Could not load saved dispatch preference."
+        }
+        isLoading = false
+    }
 
     Column(
         modifier = Modifier
@@ -208,7 +225,7 @@ fun OfferQueueScreen(
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
             item {
-                CockpitCard(glow = autoAcceptPool) {
+                CockpitCard(glow = autoAcceptPool == true) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -217,19 +234,33 @@ fun OfferQueueScreen(
                         Column(modifier = Modifier.weight(1f)) {
                             Text("Continuous Chained Dispatch", color = CockpitTextPrimary, fontWeight = FontWeight.Bold, fontSize = 16.sp)
                             Text("Match next ride before current trip drops off", color = CockpitTextSecondary, fontSize = 12.sp)
+                            Spacer(modifier = Modifier.height(4.dp))
+                            Text(
+                                text = when {
+                                    isLoading -> "Loading saved preference…"
+                                    autoAcceptPool == true -> "ON — next eligible ride can be auto-accepted"
+                                    autoAcceptPool == false -> "OFF — rides require manual acceptance"
+                                    else -> "Saved preference could not be loaded"
+                                },
+                                color = CockpitTextSecondary,
+                                fontSize = 11.sp
+                            )
                         }
                         Switch(
-                            checked = autoAcceptPool,
-                            enabled = !isUpdating,
+                            checked = autoAcceptPool == true,
+                            enabled = autoAcceptPool != null && !isLoading && !isUpdating,
                             onCheckedChange = { next ->
+                                val previous = autoAcceptPool ?: return@Switch
                                 isUpdating = true
                                 scope.launch {
                                     val res = DriverRepository.updateAutoAccept(next)
                                     isUpdating = false
                                     if (res.isSuccess) {
                                         autoAcceptPool = next
+                                        loadError = null
                                         onShowToast(if (next) "Chained dispatch active" else "Chained dispatch paused")
                                     } else {
+                                        autoAcceptPool = previous
                                         onShowToast("Failed to update auto-accept: ${res.exceptionOrNull()?.message}")
                                     }
                                 }
@@ -239,6 +270,13 @@ fun OfferQueueScreen(
                                 checkedTrackColor = EmeraldPrimary.copy(alpha = 0.3f)
                             )
                         )
+                    }
+                    if (loadError != null && autoAcceptPool == null) {
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Text(loadError.orEmpty(), color = CockpitTextSecondary, fontSize = 11.sp)
+                        TextButton(onClick = { loadAttempt++ }, enabled = !isLoading) {
+                            Text("Retry loading saved preference")
+                        }
                     }
                 }
             }

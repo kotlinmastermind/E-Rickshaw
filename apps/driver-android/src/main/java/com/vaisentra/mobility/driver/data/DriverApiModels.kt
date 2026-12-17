@@ -218,6 +218,12 @@ data class AutoAcceptRequest(
     @SerializedName("max_distance_km") val maxDistanceKm: Double = 5.0
 )
 
+data class AutoAcceptStatusDto(
+    @SerializedName("driver_id") val driverId: String? = null,
+    @SerializedName("auto_accept_enabled") val autoAcceptEnabled: Boolean? = null,
+    @SerializedName("auto_accept_max_distance_km") val maxDistanceKm: Double? = null
+)
+
 data class ActiveRideResponseDto(
     @SerializedName("active_ride") val activeRide: ActiveRideDto? = null
 )

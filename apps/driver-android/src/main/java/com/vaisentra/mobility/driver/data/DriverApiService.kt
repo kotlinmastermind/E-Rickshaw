@@ -377,6 +377,9 @@ interface DriverApiService {
     @GET("api/v1/drivers/financials/rides/{ride_id}/breakdown")
     suspend fun getRideBreakdown(@Path("ride_id") rideId: String): Response<RideBreakdownDto>
 
+    @GET("api/v1/drivers/auto-accept")
+    suspend fun getAutoAcceptStatus(): Response<AutoAcceptStatusDto>
+
     @POST("api/v1/drivers/auto-accept")
     suspend fun setAutoAccept(@Body body: AutoAcceptRequest): Response<Map<String, Any>>
 

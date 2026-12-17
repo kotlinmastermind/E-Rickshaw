@@ -263,4 +263,25 @@ class DriverOtpAndContractTest {
         assertEquals(25.6420, requireNotNull(middlePoint.latitude), 1e-6)
         assertEquals(85.1710, requireNotNull(middlePoint.longitude), 1e-6)
     }
+
+    @Test
+    fun autoAcceptStatusDto_preservesExplicitOffAndOnValues() {
+        val off = gson.fromJson(
+            """{"driver_id":"driver-1","auto_accept_enabled":false,"auto_accept_max_distance_km":5.0}""",
+            AutoAcceptStatusDto::class.java
+        )
+        assertEquals(false, off.autoAcceptEnabled)
+
+        val on = gson.fromJson(
+            """{"driver_id":"driver-1","auto_accept_enabled":true,"auto_accept_max_distance_km":5.0}""",
+            AutoAcceptStatusDto::class.java
+        )
+        assertEquals(true, on.autoAcceptEnabled)
+
+        val missing = gson.fromJson(
+            """{"driver_id":"driver-1"}""",
+            AutoAcceptStatusDto::class.java
+        )
+        assertNull(missing.autoAcceptEnabled)
+    }
 }

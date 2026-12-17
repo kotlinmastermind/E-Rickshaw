@@ -385,3 +385,73 @@ async def test_driver_shift_status_contract_is_authoritative(db_session):
         assert final_data["has_active_shift"] is False
         assert final_data["status"] == "OFF_DUTY"
         assert final_data["last_closing_odometer_km"] == 123.45
+
+
+@pytest.mark.asyncio
+async def test_auto_accept_toggle_restores_saved_state_without_changing_duty(db_session):
+    """Auto-accept GET reflects persisted state and does not create/enable driver duty."""
+    suffix = uuid.uuid4().hex[:8]
+    driver_user = User(
+        phone_number=f"+9198765{suffix[:5]}",
+        email=f"auto_accept_{suffix}@vaisentra.com",
+        full_name=f"Auto Accept Driver {suffix}",
+        role="driver",
+        is_active=True,
+        is_verified=True,
+    )
+    db_session.add(driver_user)
+    await db_session.flush()
+
+    driver_profile = DriverProfile(
+        user_id=driver_user.id,
+        license_number=f"DL-AUTO-{suffix.upper()}",
+        approval_status="APPROVED",
+    )
+    db_session.add(driver_profile)
+
+    session_id = str(uuid.uuid4())
+    db_session.add(Session(
+        id=session_id,
+        user_id=driver_user.id,
+        token_hash=hash_secret(str(uuid.uuid4())),
+        is_revoked=False,
+        expires_at=datetime.now(timezone.utc) + timedelta(hours=1),
+    ))
+    await db_session.commit()
+
+    token = create_jwt_token(user_id=driver_user.id, role="driver", session_id=session_id)
+    headers = {"Authorization": f"Bearer {token}"}
+    transport = ASGITransport(app=app)
+
+    async with AsyncClient(transport=transport, base_url="http://test") as client:
+        initial = await client.get("/api/v1/drivers/auto-accept", headers=headers)
+        assert initial.status_code == 200, initial.text
+        assert initial.json()["auto_accept_enabled"] is False
+
+        # Reading the preference is a pure read and must not create/alter duty.
+        availability = (await db_session.execute(
+            select(DriverAvailability).where(DriverAvailability.driver_id == driver_profile.id)
+        )).scalar_one_or_none()
+        assert availability is None
+
+        for enabled in (False, True, False):
+            updated = await client.post(
+                "/api/v1/drivers/auto-accept",
+                headers=headers,
+                json={"enabled": enabled},
+            )
+            assert updated.status_code == 200, updated.text
+            assert updated.json()["auto_accept_enabled"] is enabled
+
+            restored = await client.get("/api/v1/drivers/auto-accept", headers=headers)
+            assert restored.status_code == 200, restored.text
+            assert restored.json()["auto_accept_enabled"] is enabled
+
+            availability = (await db_session.execute(
+                select(DriverAvailability).where(DriverAvailability.driver_id == driver_profile.id)
+            )).scalar_one()
+            # The API request is handled by another SQLAlchemy session. Refresh the
+            # identity-mapped instance so these assertions inspect committed DB state.
+            await db_session.refresh(availability)
+            assert availability.auto_accept_enabled is enabled
+            assert availability.is_online is False
