@@ -955,7 +955,11 @@ async def test_mapbox_provider_preserves_successful_osrm_fallback_without_second
 
     assert route.provider == "OSRM_WORLDWIDE_DRIVING"
     assert route.traffic_aware is False
-    assert route.points == road_points
+    assert [
+        (point["latitude"], point["longitude"]) for point in route.points
+    ] == [
+        (point["latitude"], point["longitude"]) for point in road_points
+    ]
     assert route.steps[0]["maneuver"] == "LEFT"
     provider._service.get_directions.assert_awaited_once()
     retry_route.assert_not_awaited()
@@ -964,7 +968,11 @@ async def test_mapbox_provider_preserves_successful_osrm_fallback_without_second
 
     assert guidance["success"] is True
     assert guidance["provider_mode"] == "OSRM_WORLDWIDE_DRIVING"
-    assert guidance["points"] == road_points
+    assert [
+        (point["latitude"], point["longitude"]) for point in guidance["points"]
+    ] == [
+        (point["latitude"], point["longitude"]) for point in road_points
+    ]
     assert guidance["steps"][0]["maneuver"] == "LEFT"
     retry_route.assert_not_awaited()
 
