@@ -270,7 +270,7 @@ object DriverFcmManager {
                 return
             }
             attemptKey = "${userKey.orEmpty()}|$token"
-            if (!force && inFlightSyncKey == attemptKey) {
+            if (inFlightSyncKey == attemptKey) {
                 return
             }
             inFlightSyncKey = attemptKey
