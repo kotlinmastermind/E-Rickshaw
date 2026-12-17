@@ -152,6 +152,7 @@ fun resolveRoute(route: String): DriverScreen? {
         "waiting" -> DriverScreen.WAITING_TIMER
         "boarding_otp" -> DriverScreen.BOARDING_OTP
         "in_trip_nav" -> DriverScreen.IN_TRIP_NAV
+        "in_trip_chat", "ride_chat", "chat" -> DriverScreen.RIDE_CHAT
         "multi_stop" -> DriverScreen.MULTI_STOP
 
         // Shared Pool
