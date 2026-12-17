@@ -268,6 +268,28 @@ class DispatchAdvancedService:
 
     # ---------------- AUTO-ACCEPT ----------------
     @staticmethod
+    async def get_auto_accept(
+        session: AsyncSession,
+        driver_id_or_user_id: str
+    ) -> Dict[str, Any]:
+        """Return the persisted auto-accept setting without creating availability state."""
+        driver_prof = await DispatchAdvancedService._resolve_driver_profile(session, driver_id_or_user_id)
+        drv_id = driver_prof.id if driver_prof else driver_id_or_user_id
+
+        stmt = select(DriverAvailability).where(DriverAvailability.driver_id == drv_id)
+        res = await session.execute(stmt)
+        avail = res.scalars().first()
+        return {
+            "driver_id": drv_id,
+            "auto_accept_enabled": bool(avail.auto_accept_enabled) if avail else False,
+            "auto_accept_max_distance_km": (
+                avail.auto_accept_max_distance_km
+                if avail and avail.auto_accept_max_distance_km is not None
+                else 10.0
+            ),
+        }
+
+    @staticmethod
     async def update_auto_accept(
         session: AsyncSession,
         driver_id_or_user_id: str,
@@ -283,7 +305,7 @@ class DispatchAdvancedService:
         if not avail:
             avail = DriverAvailability(
                 driver_id=drv_id,
-                is_online=True,
+                is_online=False,
                 auto_accept_enabled=enabled,
                 auto_accept_max_distance_km=max_distance_km
             )
