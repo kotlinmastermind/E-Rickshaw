@@ -212,11 +212,10 @@ object DriverFcmManager {
             ensureNotificationChannels(appCtx)
             if (!DriverNetworkClient.isAuthenticated()) return@launch
 
-            val stored = getSavedToken(appCtx)
-            if (!stored.isNullOrBlank()) {
-                registerTokenWithBackend(appCtx, stored, force = force)
-            }
-
+            // Always ask Firebase for the canonical current token before syncing.
+            // The backend can deactivate a previously synced token after FCM returns UNREGISTERED,
+            // while local preferences still remember it as synced. Re-registering the current
+            // Firebase token on app startup repairs that stale server-side state.
             if (!isFirebaseConfigured(appCtx)) {
                 Log.d(TAG, "Firebase config unavailable in this build; skipping FCM token fetch.")
                 return@launch
@@ -226,7 +225,7 @@ object DriverFcmManager {
                 FirebaseMessaging.getInstance().token
                     .addOnSuccessListener { token ->
                         if (!token.isNullOrBlank()) {
-                            onNewToken(appCtx, token)
+                            onNewToken(appCtx, token, forceRegistration = force)
                         }
                     }
                     .addOnFailureListener { exc ->
@@ -238,7 +237,7 @@ object DriverFcmManager {
         }
     }
 
-    fun onNewToken(context: Context, token: String) {
+    fun onNewToken(context: Context, token: String, forceRegistration: Boolean = false) {
         val clean = token.trim()
         if (clean.length < 8) return
         val appCtx = context.applicationContext
@@ -249,7 +248,7 @@ object DriverFcmManager {
             .apply()
 
         if (DriverNetworkClient.isAuthenticated()) {
-            registerTokenWithBackend(appCtx, clean, force = false)
+            registerTokenWithBackend(appCtx, clean, force = forceRegistration)
         }
     }
 
