@@ -123,6 +123,15 @@ internal fun hindiManeuverAnnouncement(maneuver: String, modifier: String, dista
     }
 }
 
+internal data class NavigationInstructionStep(
+    val instruction: String,
+    val maneuver: String,
+    val modifier: String,
+    val roadName: String?,
+    val distanceMeters: Double,
+    val durationSeconds: Double
+)
+
 /** Drops null, non-finite and out-of-range coordinates without inventing replacement geometry. */
 internal fun normalizeNavigationPoints(points: List<RoutePointDto?>?): List<Point> {
     return points.orEmpty().mapNotNull { point ->
@@ -139,7 +148,7 @@ internal fun normalizeNavigationPoints(points: List<RoutePointDto?>?): List<Poin
 }
 
 /** Converts provider DTOs into safe domain values before they reach StateFlow or TTS. */
-internal fun normalizeNavigationSteps(steps: List<NavigationStepDto?>?): List<NavigationStepDto> {
+internal fun normalizeNavigationSteps(steps: List<NavigationStepDto?>?): List<NavigationInstructionStep> {
     return steps.orEmpty().mapNotNull { step ->
         step ?: return@mapNotNull null
         val maneuver = step.maneuver?.trim()?.takeIf { it.isNotEmpty() } ?: "STRAIGHT"
@@ -155,7 +164,7 @@ internal fun normalizeNavigationSteps(steps: List<NavigationStepDto?>?): List<Na
         }
         val distanceMeters = step.distanceMeters?.takeIf { it.isFinite() && it >= 0.0 } ?: 0.0
         val durationSeconds = step.durationSeconds?.takeIf { it.isFinite() && it >= 0.0 } ?: 0.0
-        NavigationStepDto(
+        NavigationInstructionStep(
             instruction = instruction,
             maneuver = maneuver,
             modifier = modifier,
@@ -189,7 +198,7 @@ object DriverVoiceNavigationEngine : TextToSpeech.OnInitListener {
     val isVoiceMuted: StateFlow<Boolean> = _isVoiceMuted.asStateFlow()
     private val _routePoints = MutableStateFlow<List<Point>>(emptyList())
     val routePoints: StateFlow<List<Point>> = _routePoints.asStateFlow()
-    private val _navSteps = MutableStateFlow<List<NavigationStepDto>>(emptyList())
+    private val _navSteps = MutableStateFlow<List<NavigationInstructionStep>>(emptyList())
     val navSteps: StateFlow<List<NavigationStepDto>> = _navSteps.asStateFlow()
     private val _currentStepIndex = MutableStateFlow(0)
     val currentStepIndex: StateFlow<Int> = _currentStepIndex.asStateFlow()
@@ -422,7 +431,7 @@ object DriverVoiceNavigationEngine : TextToSpeech.OnInitListener {
         }
     }
 
-    private fun announceRouteStart(destinationTitle: String, steps: List<NavigationStepDto>) {
+    private fun announceRouteStart(destinationTitle: String, steps: List<NavigationInstructionStep>) {
         val nextTurn = steps.getOrNull(1) ?: steps.firstOrNull()
         val distanceToTurn = steps.firstOrNull()?.distanceMeters?.toInt()?.coerceAtLeast(0)
         val cue = nextTurn?.let {
@@ -436,7 +445,7 @@ object DriverVoiceNavigationEngine : TextToSpeech.OnInitListener {
         speak(startMessage)
     }
 
-    private fun applyGuidance(points: List<Point>, steps: List<NavigationStepDto>, isReroute: Boolean) {
+    private fun applyGuidance(points: List<Point>, steps: List<NavigationInstructionStep>, isReroute: Boolean) {
         if (isReroute) completedRouteMeters += currentRouteProgressMeters
         else completedRouteMeters = 0.0
         currentRouteProgressMeters = 0.0
