@@ -37,7 +37,9 @@ class DriverApplication : Application() {
             DriverLocationManager.init(this@DriverApplication)
             DriverFcmManager.init(this@DriverApplication)
             DriverRepository.initProfilePhoto()
-            DriverFcmManager.syncTokenIfAuthenticated(this@DriverApplication)
+            // Re-register the canonical FCM token after every process start. The server may
+            // have deactivated a token after an earlier FCM UNREGISTERED response.
+            DriverFcmManager.syncTokenIfAuthenticated(this@DriverApplication, force = true)
             delay(2_000L)
             if (DriverNetworkClient.isAuthenticated()) {
                 DriverRepository.ensureMapboxTokenReady(context = this@DriverApplication)
