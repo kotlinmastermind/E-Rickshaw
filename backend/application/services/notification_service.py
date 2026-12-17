@@ -28,7 +28,7 @@ LANGUAGES = {"en", "hi", "mr", "gu"}
 CHANNELS = {"PUSH", "EMAIL", "SMS", "IN_APP"}
 DEVICE_PLATFORMS = {"ANDROID", "IOS", "WEB"}
 DEVICE_TOKEN_REGEX = re.compile(r"^[A-Za-z0-9:_\-=.]{8,512}$")
-CRITICAL_EVENTS = {"SAFETY_CASE_OUTCOME", "EMERGENCY_ALERT", "DRIVER_EMERGENCY", "RIDE_SECURITY_ALERT", "EMERGENCY_ANNOUNCEMENT"}
+CRITICAL_EVENTS = {"SAFETY_CASE_OUTCOME", "EMERGENCY_ALERT", "DRIVER_EMERGENCY", "RIDE_SECURITY_ALERT", "EMERGENCY_ANNOUNCEMENT", "DISPATCH_OFFER"}
 ACTION_PREFIXES = ("/rides/", "/shared-rides/", "/support/", "/safety/", "/payments/")
 VARIABLE_PATTERN = re.compile(r"{{\s*([a-zA-Z][a-zA-Z0-9_]*)\s*}}")
 
@@ -539,8 +539,10 @@ class NotificationService:
             if not tokens:
                 self.db.add(NotificationDeliveryAttempt(notification_id=row.id, channel="PUSH", attempt_number=row.attempt_count,
                     status="UNAVAILABLE", error_code="NO_ACTIVE_TOKEN", error_message="No active push token is registered.", attempted_at=now, completed_at=now))
-                errors.append("No active push token is registered.")
-                row.delivery_status, row.sent_at, row.last_error, row.next_attempt_at = "IN_APP_ONLY", now, None, None
+                errors.append("No active push token is registered; dispatch offer will retry after device-token registration.")
+                row.delivery_status = "RETRY"
+                row.last_error = errors[-1]
+                row.next_attempt_at = now + timedelta(seconds=15)
                 return
             else:
                 provider = get_notification_provider()
