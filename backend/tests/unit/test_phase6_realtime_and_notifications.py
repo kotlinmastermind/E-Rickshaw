@@ -59,6 +59,36 @@ def test_fcm_v1_payload_conforms_to_specifications():
     assert msg["android"]["notification"]["channel_id"] == "ride_notifications"
 
 
+def test_fcm_dispatch_offer_uses_dispatch_channel_and_expiry_ttl():
+    expires_at = (datetime.now(timezone.utc) + timedelta(seconds=24)).isoformat()
+    payload = build_fcm_v1_payload(
+        "fcm_test_token_1234567890_abcdef",
+        "New ride request",
+        "A nearby ride request is waiting.",
+        {
+            "event_type": "DISPATCH_OFFER",
+            "ride_id": "ride-123",
+            "expires_at": expires_at,
+        },
+    )
+
+    android = payload["message"]["android"]
+    assert android["priority"] == "HIGH"
+    assert android["notification"]["channel_id"] == "dispatch_alerts"
+    assert android["notification"]["click_action"] == "OPEN_ACTIVITY"
+    assert 0 <= int(android["ttl"].removesuffix("s")) <= 24
+
+
+def test_fcm_emergency_uses_safety_channel():
+    payload = build_fcm_v1_payload(
+        "fcm_test_token_1234567890_abcdef",
+        "Emergency",
+        "Emergency alert",
+        {"event_type": "DRIVER_EMERGENCY"},
+    )
+    assert payload["message"]["android"]["notification"]["channel_id"] == "safety_alerts"
+
+
 @pytest.mark.asyncio
 async def test_fcm_provider_rejects_empty_token():
     provider = get_notification_provider()
