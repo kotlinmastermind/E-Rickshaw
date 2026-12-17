@@ -450,5 +450,8 @@ async def test_auto_accept_toggle_restores_saved_state_without_changing_duty(db_
             availability = (await db_session.execute(
                 select(DriverAvailability).where(DriverAvailability.driver_id == driver_profile.id)
             )).scalar_one()
+            # The API request is handled by another SQLAlchemy session. Refresh the
+            # identity-mapped instance so these assertions inspect committed DB state.
+            await db_session.refresh(availability)
             assert availability.auto_accept_enabled is enabled
             assert availability.is_online is False
