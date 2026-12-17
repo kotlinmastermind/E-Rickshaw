@@ -87,12 +87,13 @@ async def send_ride_message(
     }
     await ws_manager.broadcast_ride_update(ride_id, event, include_admin=False)
 
-    if recipient_user_id:
+    if recipient_user_id and recipient_user_id != user.id:
         try:
+            sender_label = "customer" if msg.sender_role.strip().upper() == "CUSTOMER" else "driver"
             notification = await NotificationService(db).create_notification(
                 user_id=recipient_user_id,
                 event_type="RIDE_CHAT_MESSAGE",
-                title="New message from your " + ("driver" if msg.sender_role.upper() == "CUSTOMER" else "customer"),
+                title=f"New message from your {sender_label}",
                 body="You have a new message in your active ride chat.",
                 data={
                     "event_type": "RIDE_CHAT_MESSAGE",
