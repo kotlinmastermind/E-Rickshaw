@@ -59,6 +59,14 @@ class RiderLocationAndFcmTest {
             RiderFcmDeepLinkResolver.resolveRoute(mapOf("action_url" to "/rides/ride-101"))
         )
         assertEquals(
+            "in_trip_chat",
+            RiderFcmDeepLinkResolver.resolveRoute(mapOf("action_url" to "/rides/ride-101/chat"))
+        )
+        assertEquals(
+            "in_trip_chat",
+            RiderFcmDeepLinkResolver.resolveRoute(mapOf("event_type" to "RIDE_CHAT_MESSAGE"))
+        )
+        assertEquals(
             "emergency_sos",
             RiderFcmDeepLinkResolver.resolveRoute(mapOf("event_type" to "EMERGENCY_ANNOUNCEMENT"))
         )
