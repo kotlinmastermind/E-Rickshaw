@@ -3,6 +3,8 @@ package com.vaisentra.mobility.driver.data
 import com.google.gson.Gson
 import com.vaisentra.mobility.driver.fcm.DriverFcmDeepLinkResolver
 import com.vaisentra.mobility.driver.fcm.FcmTokenSyncPolicy
+import com.vaisentra.mobility.driver.navigation.DriverScreen
+import com.vaisentra.mobility.driver.navigation.resolveRoute
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -98,6 +100,18 @@ class NativeLocationAndFcmTest {
         assertEquals(
             "notifications",
             DriverFcmDeepLinkResolver.resolveRoute(mapOf("event_type" to "ADMIN_BROADCAST"))
+        )
+        assertEquals(
+            "RIDE_CHAT",
+            DriverFcmDeepLinkResolver.resolveRoute(mapOf("route" to "in_trip_chat"))
+        )
+        assertEquals(
+            "RIDE_CHAT",
+            DriverFcmDeepLinkResolver.resolveRoute(mapOf("action_url" to "/rides/r-42/chat"))
+        )
+        assertEquals(
+            DriverScreen.RIDE_CHAT,
+            resolveRoute("in_trip_chat")
         )
     }
 
