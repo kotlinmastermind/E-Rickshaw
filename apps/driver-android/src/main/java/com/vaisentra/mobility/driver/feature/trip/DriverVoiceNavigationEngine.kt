@@ -7,6 +7,7 @@ import com.mapbox.geojson.Point
 import com.vaisentra.mobility.driver.components.haversineMeters
 import com.vaisentra.mobility.driver.data.DriverNetworkClient
 import com.vaisentra.mobility.driver.data.NavigationStepDto
+import com.vaisentra.mobility.driver.data.RoutePointDto
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -119,6 +120,49 @@ internal fun hindiManeuverAnnouncement(maneuver: String, modifier: String, dista
         "आगे $distanceMeters मीटर पर $direction"
     } else {
         "अब $direction"
+    }
+}
+
+/** Drops null, non-finite and out-of-range coordinates without inventing replacement geometry. */
+internal fun normalizeNavigationPoints(points: List<RoutePointDto?>?): List<Point> {
+    return points.orEmpty().mapNotNull { point ->
+        val latitude = point?.latitude ?: return@mapNotNull null
+        val longitude = point.longitude ?: return@mapNotNull null
+        if (!latitude.isFinite() || !longitude.isFinite() ||
+            latitude !in -90.0..90.0 || longitude !in -180.0..180.0
+        ) {
+            null
+        } else {
+            Point.fromLngLat(longitude, latitude)
+        }
+    }
+}
+
+/** Converts provider DTOs into safe domain values before they reach StateFlow or TTS. */
+internal fun normalizeNavigationSteps(steps: List<NavigationStepDto?>?): List<NavigationStepDto> {
+    return steps.orEmpty().mapNotNull { step ->
+        step ?: return@mapNotNull null
+        val maneuver = step.maneuver?.trim()?.takeIf { it.isNotEmpty() } ?: "STRAIGHT"
+        val modifier = step.modifier?.trim().orEmpty()
+        val normalized = normalizedManeuver(maneuver, modifier)
+        val instruction = step.instruction?.trim()?.takeIf { it.isNotEmpty() } ?: when (normalized) {
+            "LEFT" -> "Turn left"
+            "RIGHT" -> "Turn right"
+            "UTURN" -> "Make a U-turn"
+            "ROUNDABOUT" -> "Continue through the roundabout"
+            "ARRIVE" -> "You have arrived at your destination"
+            else -> step.roadName?.trim()?.takeIf { it.isNotEmpty() }?.let { "Continue on $it" } ?: "Continue straight"
+        }
+        val distanceMeters = step.distanceMeters?.takeIf { it.isFinite() && it >= 0.0 } ?: 0.0
+        val durationSeconds = step.durationSeconds?.takeIf { it.isFinite() && it >= 0.0 } ?: 0.0
+        NavigationStepDto(
+            instruction = instruction,
+            maneuver = maneuver,
+            modifier = modifier,
+            roadName = step.roadName?.trim()?.takeIf { it.isNotEmpty() },
+            distanceMeters = distanceMeters,
+            durationSeconds = durationSeconds
+        )
     }
 }
 
@@ -296,16 +340,17 @@ object DriverVoiceNavigationEngine : TextToSpeech.OnInitListener {
                     val response = DriverNetworkClient.apiService.getRidePersistedRoute(rideId)
                     val body = response.body()
                     val points = if (response.isSuccessful && body != null) {
-                        body.points.map { Point.fromLngLat(it.longitude, it.latitude) }
+                        normalizeNavigationPoints(body.points)
                     } else emptyList()
+                    val steps = normalizeNavigationSteps(body?.steps)
                     if (points.size >= 2) {
-                        applyGuidance(points, body?.steps.orEmpty(), isReroute = false)
-                        if (body?.steps.isNullOrEmpty()) {
+                        applyGuidance(points, steps, isReroute = false)
+                        if (steps.isEmpty()) {
                             _currentInstruction.value = "Turn-by-turn directions are unavailable for this previously booked route"
                             _currentManeuver.value = "STRAIGHT"
                             speak("इस बुक की गई राइड के लिए मोड़ की जानकारी उपलब्ध नहीं है। मैप पर दिखाए गए रास्ते पर चलें।")
                         } else {
-                            announceRouteStart(destinationTitle, body?.steps.orEmpty())
+                            announceRouteStart(destinationTitle, steps)
                         }
                     } else {
                         _routePoints.value = emptyList()
@@ -328,9 +373,14 @@ object DriverVoiceNavigationEngine : TextToSpeech.OnInitListener {
                 )
                 val body = response.body()
                 val points = if (response.isSuccessful && body != null) {
-                    body.points.map { Point.fromLngLat(it.longitude, it.latitude) }
+                    normalizeNavigationPoints(body.points)
                 } else emptyList()
-                val steps = body?.steps.orEmpty()
+                val steps = normalizeNavigationSteps(body?.steps)
+                Log.i(
+                    TAG,
+                    "Navigation guidance response: http=${response.code()} success=${body?.success} " +
+                        "provider=${body?.providerMode ?: "unknown"} points=${points.size} steps=${steps.size}"
+                )
                 if (points.size >= 2) {
                     applyGuidance(points, steps, isReroute)
                     if (steps.isEmpty()) {
@@ -355,7 +405,7 @@ object DriverVoiceNavigationEngine : TextToSpeech.OnInitListener {
                     speak("सत्यापित सड़क का रास्ता उपलब्ध नहीं है। नेविगेशन रोक दिया गया है।")
                 }
             } catch (error: Exception) {
-                Log.w(TAG, "Navigation guidance request failed: ${error.javaClass.simpleName}")
+                Log.w(TAG, "Navigation guidance response handling failed", error)
                 if (!isReroute) {
                     _routePoints.value = emptyList()
                     _navSteps.value = emptyList()
