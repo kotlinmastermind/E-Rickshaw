@@ -1044,26 +1044,33 @@ data class DriverGiftCardBalanceResponse(
 
 // In DriverApiModels.kt
 
+/**
+ * Navigation responses are supplied by external routing providers. Nullable fields and
+ * nullable collection elements are intentional: Gson does not apply Kotlin constructor
+ * defaults when a JSON key is explicitly null or a list contains null.
+ */
 data class NavigationStepDto(
-    @SerializedName("instruction") val instruction: String,
-    @SerializedName("maneuver") val maneuver: String = "STRAIGHT",
-    @SerializedName("modifier") val modifier: String = "",
+    @SerializedName("instruction") val instruction: String? = null,
+    @SerializedName("maneuver") val maneuver: String? = null,
+    @SerializedName("modifier") val modifier: String? = null,
     @SerializedName("road_name") val roadName: String? = null,
-    @SerializedName("distance_meters") val distanceMeters: Double = 100.0,
-    @SerializedName("duration_seconds") val durationSeconds: Double = 20.0
+    @SerializedName("distance_meters") val distanceMeters: Double? = null,
+    @SerializedName("duration_seconds") val durationSeconds: Double? = null
 )
 
 data class RoutePointDto(
-    @SerializedName("latitude", alternate = ["lat"]) val latitude: Double,
-    @SerializedName("longitude", alternate = ["lng"]) val longitude: Double
+    @SerializedName("latitude", alternate = ["lat"]) val latitude: Double? = null,
+    @SerializedName("longitude", alternate = ["lng"]) val longitude: Double? = null
 )
 
 data class NavigationGuidanceResponseDto(
-    @SerializedName("distance_km") val distanceKm: Double = 0.0,
-    @SerializedName("duration_minutes") val durationMinutes: Double = 0.0,
+    @SerializedName("success") val success: Boolean? = null,
+    @SerializedName("provider_mode") val providerMode: String? = null,
+    @SerializedName("distance_km") val distanceKm: Double? = null,
+    @SerializedName("duration_minutes") val durationMinutes: Double? = null,
     @SerializedName("polyline") val polyline: String? = null,
-    @SerializedName("points") val points: List<RoutePointDto> = emptyList(),
-    @SerializedName("steps") val steps: List<NavigationStepDto> = emptyList()
+    @SerializedName("points") val points: List<RoutePointDto?>? = null,
+    @SerializedName("steps") val steps: List<NavigationStepDto?>? = null
 )
 
 data class RidePersistedRouteDto(
@@ -1074,8 +1081,8 @@ data class RidePersistedRouteDto(
     @SerializedName("estimated_minutes") val estimatedMinutes: Double = 0.0,
     @SerializedName("polyline") val polyline: String? = null,
     @SerializedName("traffic_aware") val trafficAware: Boolean = false,
-    @SerializedName("points") val points: List<RoutePointDto> = emptyList(),
-    @SerializedName("steps") val steps: List<NavigationStepDto> = emptyList()
+    @SerializedName("points") val points: List<RoutePointDto?>? = null,
+    @SerializedName("steps") val steps: List<NavigationStepDto?>? = null
 )
 
 data class CreateDriverServiceAreaRequest(

@@ -1,6 +1,8 @@
 package com.vaisentra.mobility.driver.feature.trip
 
+import com.google.gson.Gson
 import com.mapbox.geojson.Point
+import com.vaisentra.mobility.driver.data.NavigationGuidanceResponseDto
 import com.vaisentra.mobility.driver.components.verifiedRoadRouteDisplayPoints
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
@@ -32,6 +34,43 @@ class DriverVoiceNavigationEngineTest {
 
         assertTrue(verifiedRoadRouteDisplayPoints(emptyList()).isEmpty())
         assertTrue(verifiedRoadRouteDisplayPoints(listOf(driver, pickup)).size == 2)
+    }
+
+    @Test
+    fun `navigation response with null points and steps is normalized without crashing`() {
+        val payload = """
+            {
+              "success": true,
+              "provider_mode": "OSRM_WORLDWIDE_DRIVING",
+              "points": [
+                {"latitude": 25.0, "longitude": 85.0},
+                null,
+                {"latitude": null, "longitude": 85.01},
+                {"latitude": 25.01, "longitude": 85.01}
+              ],
+              "steps": [
+                null,
+                {
+                  "instruction": null,
+                  "maneuver": null,
+                  "modifier": null,
+                  "distance_meters": null,
+                  "duration_seconds": null
+                }
+              ]
+            }
+        """.trimIndent()
+
+        val response = Gson().fromJson(payload, NavigationGuidanceResponseDto::class.java)
+        val points = normalizeNavigationPoints(response.points)
+        val steps = normalizeNavigationSteps(response.steps)
+
+        assertEquals(2, points.size)
+        assertEquals(1, steps.size)
+        assertEquals("Continue straight", steps.single().instruction)
+        assertEquals("STRAIGHT", steps.single().maneuver)
+        assertEquals(0.0, steps.single().distanceMeters, 0.0)
+        assertEquals("OSRM_WORLDWIDE_DRIVING", response.providerMode)
     }
 
     @Test
