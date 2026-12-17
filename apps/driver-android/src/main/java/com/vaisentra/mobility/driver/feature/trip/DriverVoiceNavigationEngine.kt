@@ -199,7 +199,7 @@ object DriverVoiceNavigationEngine : TextToSpeech.OnInitListener {
     private val _routePoints = MutableStateFlow<List<Point>>(emptyList())
     val routePoints: StateFlow<List<Point>> = _routePoints.asStateFlow()
     private val _navSteps = MutableStateFlow<List<NavigationInstructionStep>>(emptyList())
-    val navSteps: StateFlow<List<NavigationStepDto>> = _navSteps.asStateFlow()
+    val navSteps: StateFlow<List<NavigationInstructionStep>> = _navSteps.asStateFlow()
     private val _currentStepIndex = MutableStateFlow(0)
     val currentStepIndex: StateFlow<Int> = _currentStepIndex.asStateFlow()
     private val _currentInstruction = MutableStateFlow("Preparing turn-by-turn navigation…")
