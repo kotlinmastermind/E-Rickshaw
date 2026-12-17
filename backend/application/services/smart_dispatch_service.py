@@ -401,12 +401,15 @@ class SmartDispatchService:
                         "event_type": "DISPATCH_OFFER",
                         "ride_id": ride.id,
                         "assignment_id": assignment.id,
+                        "action_url": f"/rides/{ride.id}",
                         "expires_at": expires_at.isoformat() if expires_at else None,
                         "timeout_seconds": remaining_seconds,
                     }),
                     dedupe_key=f"dispatch-offer:{assignment.id}:{candidate.user_id}",
                     delivery_status="QUEUED",
                     channel="IN_APP",
+                    critical=True,
+                    action_url=f"/rides/{ride.id}",
                 )
                 self.db.add(notification)
                 await self.db.commit()
