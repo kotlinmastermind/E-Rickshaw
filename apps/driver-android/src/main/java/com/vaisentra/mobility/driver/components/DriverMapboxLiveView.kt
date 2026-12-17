@@ -164,6 +164,9 @@ private fun rememberDeviceHeadingDegrees(): Double? {
  * Native Android Mapbox SDK (Kotlin + Jetpack Compose) for DriverGo Pilot Cockpit.
  * Supports Driver live GPS positioning, customer pickup heading, navigation polyline, and surge heatmap corridors.
  */
+internal fun verifiedRoadRouteDisplayPoints(routePoints: List<Point>): List<Point> =
+    routePoints.takeIf { it.size >= 2 }.orEmpty()
+
 @Composable
 fun DriverMapboxLiveView(
     modifier: Modifier = Modifier,
@@ -485,12 +488,10 @@ fun DriverMapboxLiveView(
                 }
 
                 // Glowing Navigation Polyline Corridors
-                val displayPoints = remember(driverPoint, targetPoint, routePoints) {
-                    when {
-                        routePoints.size >= 2 -> routePoints
-                        driverPoint != null -> listOf(driverPoint, targetPoint)
-                        else -> emptyList()
-                    }
+                // Only render verified road-network geometry. Never connect the driver
+                // and pickup markers with a geodesic straight line as a navigation fallback.
+                val displayPoints = remember(routePoints) {
+                    verifiedRoadRouteDisplayPoints(routePoints)
                 }
                 if (displayPoints.size >= 2) {
                     PolylineAnnotation(

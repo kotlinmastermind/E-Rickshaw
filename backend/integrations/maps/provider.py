@@ -149,14 +149,29 @@ class MapsProvider(ABC):
 
     async def get_navigation_guidance(self, origin_lat: float, origin_lng: float, dest_lat: float, dest_lng: float) -> Dict[str, Any]:
         route = await self.get_route(origin_lat, origin_lng, dest_lat, dest_lng)
+        # Navigation must only publish geometry returned by a road-network router.
+        # A geodesic estimate is useful for rough fare estimates, never for turn-by-turn navigation.
+        road_route_providers = {"MAPBOX_DIRECTIONS_V5", "MAPBOX_DIRECTIONS_API", "OSRM_WORLDWIDE_DRIVING"}
+        if route.provider not in road_route_providers or len(route.points) < 2:
+            return {
+                "success": False,
+                "provider_mode": "NO_ROAD_ROUTE",
+                "error": "Road-network routing is temporarily unavailable for these locations.",
+                "distance_km": 0.0,
+                "duration_minutes": 0.0,
+                "polyline": "",
+                "points": [],
+                "steps": [],
+            }
+
         return {
+            "success": True,
+            "provider_mode": route.provider,
             "distance_km": route.distance_km,
             "duration_minutes": route.duration_minutes,
-            "steps": route.steps or [
-                {"instruction": "Head towards main street", "maneuver": "STRAIGHT", "distance": "200 m"},
-                {"instruction": "Continue along the main road", "maneuver": "STRAIGHT", "distance": f"{max(0.5, route.distance_km - 0.4):.1f} km"},
-                {"instruction": "Arrive at destination", "maneuver": "ARRIVE", "distance": "50 m"}
-            ]
+            "polyline": route.polyline,
+            "points": route.points,
+            "steps": route.steps,
         }
 
     def provider_health(self) -> Dict[str, Any]:
@@ -376,31 +391,7 @@ class WorldwideLiveMapsProvider(MapsProvider):
         )
 
     async def get_navigation_guidance(self, origin_lat: float, origin_lng: float, dest_lat: float, dest_lng: float) -> Dict[str, Any]:
-        route = await self.get_route(origin_lat, origin_lng, dest_lat, dest_lng)
-        formatted_steps = []
-        for s in (route.steps or []):
-            dist_m = float(s.get("distance_meters", 100))
-            dist_str = f"{int(dist_m)} m" if dist_m < 1000 else f"{(dist_m/1000.0):.1f} km"
-            formatted_steps.append({
-                "instruction": s.get("instruction", "Continue along the route"),
-                "maneuver": s.get("maneuver", "STRAIGHT"),
-                "distance": dist_str,
-                "duration": "1 min"
-            })
-        if not formatted_steps:
-            formatted_steps = [
-                {"instruction": "Head towards the main road", "maneuver": "DEPART", "distance": "200 m", "duration": "1 min"},
-                {"instruction": f"Follow road towards destination for {route.distance_km:.1f} km", "maneuver": "STRAIGHT", "distance": f"{route.distance_km:.1f} km", "duration": f"{int(route.duration_minutes)} min"},
-                {"instruction": "Arrive at destination pickup point", "maneuver": "ARRIVE", "distance": "50 m", "duration": "1 min"}
-            ]
-        return {
-            "distance_km": route.distance_km,
-            "duration_minutes": route.duration_minutes,
-            "polyline": route.polyline,
-            "points": route.points,
-            "steps": formatted_steps,
-            "provider_mode": "WORLDWIDE_NAVIGATION_GUIDANCE"
-        }
+        return await super().get_navigation_guidance(origin_lat, origin_lng, dest_lat, dest_lng)
 
     async def get_place_details(self, place_id: str) -> Dict[str, Any]:
         for p in self.CURATED_POIS:
@@ -528,6 +519,7 @@ class MapboxProvider(MapsProvider):
         res = await self._service.get_directions(
             [(origin_lat, origin_lng), (dest_lat, dest_lng)],
             profile="mapbox/driving",
+            allow_estimated_fallback=False,
         )
         if res.get("success") and res.get("provider") == "MAPBOX_DIRECTIONS_API":
             points = [
