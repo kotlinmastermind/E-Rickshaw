@@ -85,6 +85,45 @@ class RiderLocationAndFcmTest {
     }
 
     @Test
+    fun notificationInboxPayload_preservesActionDestinationForTapRouting() {
+        val payload = """
+            {
+              "items": [{
+                "id": "notification-1",
+                "title": "New ride message",
+                "body": "The driver sent a message.",
+                "event_type": "RIDE_CHAT_MESSAGE",
+                "action_url": "/rides/ride-101/chat",
+                "created_at": "2026-12-17T00:00:00Z",
+                "is_read": false
+              }],
+              "page": 1,
+              "limit": 30,
+              "total": 1,
+              "unread_count": 1
+            }
+        """.trimIndent()
+
+        val inbox = com.google.gson.Gson().fromJson(
+            payload,
+            NotificationInboxResponseDto::class.java
+        )
+        val notification = inbox.items.single()
+
+        assertEquals("RIDE_CHAT_MESSAGE", notification.eventType)
+        assertEquals("/rides/ride-101/chat", notification.actionUrl)
+        assertEquals(
+            "in_trip_chat",
+            RiderFcmDeepLinkResolver.resolveRoute(
+                mapOf(
+                    "event_type" to notification.eventType,
+                    "action_url" to notification.actionUrl.orEmpty()
+                )
+            )
+        )
+    }
+
+    @Test
     fun bookingDraftAndMapSearch_haveNoFabricatedDelhiCoordinates() {
         val draft = BookingDraftState()
         assertFalse(NativeLocationEvaluator.isValidCoordinate(draft.pickupLat, draft.pickupLng))
