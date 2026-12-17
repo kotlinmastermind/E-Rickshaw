@@ -378,6 +378,7 @@ fun RiderAppNavigation() {
                 RiderFcmManager.consumePendingRoute()
             } else {
                 pendingGraphRoute = target
+                RiderFcmManager.consumePendingRoute()
             }
         }
     }
