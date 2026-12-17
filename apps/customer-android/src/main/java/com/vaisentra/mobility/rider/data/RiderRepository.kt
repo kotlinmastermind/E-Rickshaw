@@ -1044,6 +1044,15 @@ object RiderRepository {
         }
     }
 
+    /** Runs independently of a screen lifecycle so navigation cannot cancel the read request. */
+    fun markNotificationReadAsync(notificationId: String) {
+        scope.launch {
+            markNotificationRead(notificationId).onFailure { error ->
+                Log.w(TAG, "Could not mark notification as read: ${error.message}")
+            }
+        }
+    }
+
 
     suspend fun fetchSavedPlaces(): Result<List<SavedPlaceDto>> {
         return try {
