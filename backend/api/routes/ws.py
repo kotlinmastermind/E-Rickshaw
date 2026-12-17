@@ -323,6 +323,13 @@ class ConnectionManager:
                                     logger.info(
                                         f"Forwarded PubSub DISPATCH_REFRESH to driver {driver_id}"
                                     )
+                                elif event_name == "DISPATCH_OFFER_EXPIRED" and "ride_id" in payload:
+                                    outbound = {k: v for k, v in payload.items() if k != "_origin_worker"}
+                                    await websocket.send_json(outbound)
+                                    logger.info(
+                                        f"Forwarded PubSub DISPATCH_OFFER_EXPIRED for ride {outbound.get('ride_id')} "
+                                        f"to driver {driver_id}"
+                                    )
                         except (json.JSONDecodeError, ValueError) as json_err:
                             logger.warning(f"Malformed dispatch payload on {channels}: {json_err}")
                         except Exception as send_err:
