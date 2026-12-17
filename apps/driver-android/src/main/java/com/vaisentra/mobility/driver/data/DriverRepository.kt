@@ -1425,6 +1425,24 @@ object DriverRepository {
         return if (isSuccess && body != null) body.firstOrNull() else currentOffer
     }
 
+    internal fun resolveOfferExpiryState(
+        currentOffer: DispatchOfferDto?,
+        expiredRideId: String,
+        expiredAssignmentId: String
+    ): DispatchOfferDto? {
+        if (currentOffer == null) return null
+        val matchesRide = currentOffer.rideId == expiredRideId
+        val matchesAssignment = expiredAssignmentId.isBlank() ||
+            currentOffer.assignmentId == expiredAssignmentId
+        return if (matchesRide && matchesAssignment) null else currentOffer
+    }
+
+    fun onDispatchOfferExpired(rideId: String, assignmentId: String) {
+        if (rideId.isBlank()) return
+        _activeOffer.value = resolveOfferExpiryState(_activeOffer.value, rideId, assignmentId)
+        scope.launch { fetchActiveOffers() }
+    }
+
     internal fun shouldClearOfferOnAcceptFailure(httpCode: Int): Boolean {
         return httpCode == 404 || httpCode == 409 || httpCode == 410
     }
