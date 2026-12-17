@@ -56,6 +56,8 @@ fun IncomingOfferScreen(
                 kotlinx.coroutines.delay(1.seconds)
                 secondsLeft--
             }
+            // A timeout is a terminal offer state, not a driver rejection.
+            DriverRepository.dismissOffer()
             DriverRepository.fetchActiveOffers()
             onRejectOffer()
         }

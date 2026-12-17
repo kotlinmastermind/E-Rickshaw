@@ -10,6 +10,7 @@ import os
 import re
 import json
 import logging
+from datetime import datetime, timezone
 from abc import ABC, abstractmethod
 from typing import Dict, Any, Optional, Tuple
 import httpx
@@ -44,6 +45,31 @@ def build_fcm_v1_payload(
             else:
                 string_data[str(k)] = str(v)
 
+    event_type = string_data.get("event_type", string_data.get("type", "")).upper()
+    channel_id = (
+        "safety_alerts" if "EMERGENCY" in event_type or "SOS" in event_type
+        else "dispatch_alerts" if "OFFER" in event_type
+        else "ride_notifications"
+    )
+    android_config: Dict[str, Any] = {
+        "priority": "HIGH",
+        "notification": {
+            "channel_id": channel_id,
+            "sound": "default",
+            "click_action": "OPEN_ACTIVITY"
+        }
+    }
+    expires_at = string_data.get("expires_at")
+    if expires_at:
+        try:
+            deadline = datetime.fromisoformat(expires_at.replace("Z", "+00:00"))
+            if deadline.tzinfo is None:
+                deadline = deadline.replace(tzinfo=timezone.utc)
+            remaining = max(0, int((deadline - datetime.now(timezone.utc)).total_seconds()))
+            android_config["ttl"] = f"{remaining}s"
+        except (TypeError, ValueError, OverflowError):
+            pass
+
     return {
         "message": {
             "token": device_token.strip(),
@@ -52,14 +78,7 @@ def build_fcm_v1_payload(
                 "body": body[:1024]
             },
             "data": string_data,
-            "android": {
-                "priority": "HIGH",
-                "notification": {
-                    "channel_id": "ride_notifications",
-                    "sound": "default",
-                    "click_action": "OPEN_ACTIVITY"
-                }
-            }
+            "android": android_config
         }
     }
 

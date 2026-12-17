@@ -176,7 +176,7 @@ async def test_smart_dispatch_lifecycle(db_session, monkeypatch):
     ).scalar_one()
     assert offer_notice.event_type == "DISPATCH_OFFER"
     assert offer_notice.delivery_status == "QUEUED"
-    assert offer_notice.critical is False
+    assert offer_notice.critical is True
     offer_payload = json.loads(offer_notice.data_json)
     assert offer_payload["event_type"] == "DISPATCH_OFFER"
     assert offer_payload["ride_id"] == ride.id

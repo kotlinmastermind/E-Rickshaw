@@ -28,7 +28,7 @@ LANGUAGES = {"en", "hi", "mr", "gu"}
 CHANNELS = {"PUSH", "EMAIL", "SMS", "IN_APP"}
 DEVICE_PLATFORMS = {"ANDROID", "IOS", "WEB"}
 DEVICE_TOKEN_REGEX = re.compile(r"^[A-Za-z0-9:_\-=.]{8,512}$")
-CRITICAL_EVENTS = {"SAFETY_CASE_OUTCOME", "EMERGENCY_ALERT", "DRIVER_EMERGENCY", "RIDE_SECURITY_ALERT", "EMERGENCY_ANNOUNCEMENT"}
+CRITICAL_EVENTS = {"SAFETY_CASE_OUTCOME", "EMERGENCY_ALERT", "DRIVER_EMERGENCY", "RIDE_SECURITY_ALERT", "EMERGENCY_ANNOUNCEMENT", "DISPATCH_OFFER"}
 ACTION_PREFIXES = ("/rides/", "/shared-rides/", "/support/", "/safety/", "/payments/")
 VARIABLE_PATTERN = re.compile(r"{{\s*([a-zA-Z][a-zA-Z0-9_]*)\s*}}")
 
@@ -539,8 +539,29 @@ class NotificationService:
             if not tokens:
                 self.db.add(NotificationDeliveryAttempt(notification_id=row.id, channel="PUSH", attempt_number=row.attempt_count,
                     status="UNAVAILABLE", error_code="NO_ACTIVE_TOKEN", error_message="No active push token is registered.", attempted_at=now, completed_at=now))
-                errors.append("No active push token is registered.")
-                row.delivery_status, row.sent_at, row.last_error, row.next_attempt_at = "IN_APP_ONLY", now, None, None
+                if row.event_type == "DISPATCH_OFFER":
+                    errors.append("No active push token is registered; dispatch offer will retry after device-token registration.")
+                    try:
+                        offer_data = json.loads(row.data_json or "{}")
+                        expiry_raw = offer_data.get("expires_at")
+                        offer_deadline = datetime.fromisoformat(str(expiry_raw).replace("Z", "+00:00")) if expiry_raw else None
+                        if offer_deadline and offer_deadline.tzinfo is None:
+                            offer_deadline = offer_deadline.replace(tzinfo=timezone.utc)
+                    except (TypeError, ValueError, json.JSONDecodeError):
+                        offer_deadline = None
+
+                    if row.attempt_count >= 5 or (offer_deadline and offer_deadline <= now):
+                        row.delivery_status = "FAILED"
+                        row.last_error = "Ride offer expired before a registered push token became available."
+                        row.next_attempt_at = None
+                    else:
+                        row.delivery_status = "RETRY"
+                        row.last_error = errors[-1]
+                        retry_at = now + timedelta(seconds=15)
+                        row.next_attempt_at = min(retry_at, offer_deadline) if offer_deadline else retry_at
+                else:
+                    errors.append("No active push token is registered.")
+                    row.delivery_status, row.sent_at, row.last_error, row.next_attempt_at = "IN_APP_ONLY", now, None, None
                 return
             else:
                 provider = get_notification_provider()

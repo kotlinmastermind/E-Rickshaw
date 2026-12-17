@@ -125,6 +125,9 @@ private fun IncomingOfferModal() {
             delay(1000)
             timer--
         } else {
+            // The local deadline has elapsed: remove the actionable card immediately.
+            // The server remains authoritative and the refresh reconciles any newer offer.
+            DriverRepository.dismissOffer()
             DriverRepository.fetchActiveOffers()
             DriverDialogController.dismiss()
         }

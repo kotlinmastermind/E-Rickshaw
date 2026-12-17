@@ -249,6 +249,12 @@ object DriverWebSocketClient {
 
                             DriverRepository.onNewDispatchOfferReceived(offer)
                         }
+                        eventType == "DISPATCH_OFFER_EXPIRED" -> {
+                            val expiredRideId = json.optString("ride_id")
+                            val expiredAssignmentId = json.optString("assignment_id")
+                            DriverRepository.onDispatchOfferExpired(expiredRideId, expiredAssignmentId)
+                            Log.i(TAG, "Dispatch offer expired; clearing matching pending offer.")
+                        }
                     }
                 } catch (e: Exception) {
                     Log.e(TAG, "Error parsing dispatch offer message: ${e.message}", e)
