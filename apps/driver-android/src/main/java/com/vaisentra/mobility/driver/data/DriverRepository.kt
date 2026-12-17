@@ -2865,6 +2865,24 @@ object DriverRepository {
         }
     }
 
+    suspend fun fetchAutoAcceptStatus(): Result<Boolean> {
+        return try {
+            val res = DriverNetworkClient.apiService.getAutoAcceptStatus()
+            if (!res.isSuccessful) {
+                Result.failure(IllegalStateException("getAutoAcceptStatus failed: HTTP ${res.code()}"))
+            } else {
+                val enabled = res.body()?.autoAcceptEnabled
+                if (enabled != null) {
+                    Result.success(enabled)
+                } else {
+                    Result.failure(IllegalStateException("Auto-accept status response was missing auto_accept_enabled."))
+                }
+            }
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
     suspend fun updateAutoAccept(enabled: Boolean, maxDistanceKm: Double = 5.0): Result<Boolean> {
         return try {
             val res = DriverNetworkClient.apiService.setAutoAccept(
