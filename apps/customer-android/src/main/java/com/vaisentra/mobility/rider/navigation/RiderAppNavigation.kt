@@ -367,15 +367,18 @@ fun RiderAppNavigation() {
         }
     }
 
-    // Consume deep-link route only after startup session check completes & app_lock is unlocked
+    // Apply a notification destination only after session validation and graph readiness.
+    // Keep the route queued when NavHost has not attached its destination yet.
     LaunchedEffect(pendingNotificationRoute, currentRoute, sessionChecked, backStackEntry) {
         val target = pendingNotificationRoute ?: return@LaunchedEffect
         if (!sessionChecked || backStackEntry == null) return@LaunchedEffect
         if (NetworkClient.isAuthenticated() && currentRoute !in AUTH_AND_LOCK_ROUTES) {
             if (isRouteReadyInGraph(target)) {
                 navigateTo(target)
+                RiderFcmManager.consumePendingRoute()
+            } else {
+                pendingGraphRoute = target
             }
-            RiderFcmManager.consumePendingRoute()
         }
     }
 
