@@ -7551,14 +7551,21 @@
             }
         }
 
-        // Heartbeat Periodic Sync
+        // WebSocket telemetry drives live map/ride changes. REST is a recovery
+        // snapshot: refresh every minute while the socket is healthy, every 15s
+        // when it is disconnected. Avoid overlapping slow snapshots.
         let heartbeatCounter = 0;
+        let heartbeatInFlight = false;
         async function syncHeartbeat() {
-            // Do not generate unauthenticated live-feed requests while the login
-            // modal is active or the administrator session has expired.
-            if (!STATE.adminToken) return;
+            if (!STATE.adminToken || heartbeatInFlight) return;
+
             heartbeatCounter++;
-            if (heartbeatCounter % 3 === 0) {
+            const socketHealthy = STATE.ws?.readyState === WebSocket.OPEN;
+            const refreshEveryTicks = socketHealthy ? 12 : 3;
+            if (heartbeatCounter % refreshEveryTicks !== 0) return;
+
+            heartbeatInFlight = true;
+            try {
                 if (STATE.adminDataScope === 'kyc') {
                     try {
                         const driverResponse = await fetch('/api/v1/admin/drivers', {
@@ -7577,9 +7584,9 @@
                     }
                     return;
                 }
+
                 try {
-                    const headers = {};
-                    if (STATE.adminToken) headers['Authorization'] = `Bearer ${STATE.adminToken}`;
+                    const headers = { Authorization: `Bearer ${STATE.adminToken}` };
                     const res = await fetch('/api/v1/admin/live-feed', { headers });
                     if (res.ok) {
                         const data = await res.json();
@@ -7617,13 +7624,14 @@
                         renderTariffCards();
                     }
                 } catch (e) {
-                    setAdminConnectionStatus('unavailable');
+                    if (STATE.ws?.readyState !== WebSocket.OPEN) {
+                        setAdminConnectionStatus('unavailable');
+                    } else {
+                        console.warn('Admin REST snapshot unavailable; live WebSocket remains connected.', e);
+                    }
                 }
-            }
-
-            // Map positions are updated only by persisted GPS telemetry.
-            if (STATE.adminDataScope !== 'kyc') {
-                renderMapMarkers();
+            } finally {
+                heartbeatInFlight = false;
             }
         }
 
