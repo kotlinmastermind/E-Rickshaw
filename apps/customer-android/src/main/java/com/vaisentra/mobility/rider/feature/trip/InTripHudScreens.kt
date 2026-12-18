@@ -694,7 +694,9 @@ fun TelemetryHudScreen(onNavigate: (String) -> Unit) {
                     originLng = pickupLng,
                     destLat = destLat,
                     destLng = destLng,
-                    stops = bookingDraft.stops
+                    stops = bookingDraft.stops,
+                    vehicleCategoryCode = activeRide?.vehicleCategoryId
+                        ?: bookingDraft.selectedCategoryCode.ifBlank { "E_RICKSHAW_STANDARD" }
                 )?.points.orEmpty()
             }
         }
