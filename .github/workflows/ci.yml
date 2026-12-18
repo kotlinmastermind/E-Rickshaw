@@ -318,6 +318,34 @@ jobs:
             echo '---'
           } >> "$GITHUB_STEP_SUMMARY"
 
+      - name: Verify and checksum production release APKs
+        run: |
+          set -euo pipefail
+          for app in customer-android driver-android; do
+            apk_dir="apps/$app/build/outputs/apk/prod/release"
+            test -n "$(find "$apk_dir" -maxdepth 1 -type f -name '*.apk' -print -quit)" || {
+              echo "::error::No production release APK found for $app"
+              exit 1
+            }
+          done
+          mkdir -p artifacts/android-release
+          find apps/customer-android/build/outputs/apk/prod/release apps/driver-android/build/outputs/apk/prod/release \
+            -maxdepth 1 -type f -name '*.apk' -print0 | sort -z | xargs -0 sha256sum \
+            > artifacts/android-release/SHA256SUMS
+          cat artifacts/android-release/SHA256SUMS
+
+      - name: Upload Customer and Driver production release APKs
+        uses: actions/upload-artifact@v7
+        with:
+          name: android-production-release-apks
+          path: |
+            apps/customer-android/build/outputs/apk/prod/release/*.apk
+            apps/driver-android/build/outputs/apk/prod/release/*.apk
+            artifacts/android-release/SHA256SUMS
+            /tmp/release-apk-sizes.txt
+          if-no-files-found: error
+          retention-days: 14
+
   android-ui-instrumentation-tests:
     # GitHub-hosted Ubuntu runners support KVM; enable it explicitly to avoid slow TCG emulation.
     runs-on: ubuntu-latest
