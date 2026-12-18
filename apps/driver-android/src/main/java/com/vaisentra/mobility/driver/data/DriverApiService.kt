@@ -18,6 +18,7 @@ interface DriverApiService {
 
     @GET("api/v1/location/navigation-guidance")
     suspend fun getNavigationGuidance(
+        @Query("ride_id") rideId: String,
         @Query("origin_lat") originLat: Double,
         @Query("origin_lng") originLng: Double,
         @Query("dest_lat") destLat: Double,
