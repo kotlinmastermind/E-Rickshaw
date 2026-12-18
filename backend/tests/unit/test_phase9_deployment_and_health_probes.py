@@ -106,9 +106,11 @@ def test_render_blueprint_and_dockerfile_production_readiness():
 
     dockerfile = (root / "Dockerfile").read_text(encoding="utf-8")
     copy_backend_req_idx = dockerfile.find("COPY backend/requirements.txt")
-    pip_install_idx = dockerfile.find("pip install -r /app/requirements.txt")
+    pip_install_idx = dockerfile.find("pip install -r /app/backend/requirements.txt")
     assert copy_backend_req_idx != -1, "Dockerfile must copy backend/requirements.txt before pip install"
+    assert pip_install_idx != -1, "Dockerfile must install production backend requirements"
     assert copy_backend_req_idx < pip_install_idx, "backend/requirements.txt must be copied before pip install"
+    assert "pip install -r /app/requirements.txt" not in dockerfile, "Docker image must not install the developer requirements bundle"
 
 
 def test_android_release_manifests_and_gitignore_hygiene():
