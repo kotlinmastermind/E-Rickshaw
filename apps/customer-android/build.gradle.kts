@@ -34,7 +34,7 @@ val escapedMapboxPublicToken: String = mapboxPublicToken
     .replace("\"", "\\\"")
 
 fun resolveDevApiBaseUrl(): String {
-    val defaultUrl = "https://e-rickshaw-z32z.onrender.com/"
+    val defaultUrl = "https://e-rickshaw-qa-api-5gdv.onrender.com/"
     val gradlePropUrl = providers.gradleProperty("DEV_API_BASE_URL").orNull?.trim()?.takeIf { it.isNotEmpty() }
     val envUrl = System.getenv("DEV_API_BASE_URL")?.trim()?.takeIf { it.isNotEmpty() }
     val localPropUrl = localProps.getProperty("DEV_API_BASE_URL")?.trim()?.takeIf { it.isNotEmpty() }
