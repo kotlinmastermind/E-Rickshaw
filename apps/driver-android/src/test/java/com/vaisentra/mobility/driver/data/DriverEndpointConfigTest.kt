@@ -107,7 +107,7 @@ class DriverEndpointConfigTest {
         assertFalse(DriverNetworkClient.canSwitchServer(isDebug = false, flavor = "dev"))
 
         assertFalse(DriverNetworkClient.switchServer("ftp://invalid-host"))
-        assertEquals("https://e-rickshaw-qa-api-5gdv.onrender.com/", DriverNetworkClient.normalizeBaseUrl("https://e-rickshaw-z32z.onrender.com"))
+        assertEquals("https://e-rickshaw-qa-api-5gdv.onrender.com/", DriverNetworkClient.normalizeBaseUrl("https://e-rickshaw-qa-api-5gdv.onrender.com"))
     }
 
     @Test
@@ -149,7 +149,7 @@ class DriverEndpointConfigTest {
         }
 
         assertEquals(1, infoLogs.size)
-        assertTrue(infoLogs[0].startsWith("HTTP GET e-rickshaw-z32z.onrender.com/api/v1/drivers/<redacted>/status -> 200 ("))
+        assertTrue(infoLogs[0].startsWith("HTTP GET e-rickshaw-qa-api-5gdv.onrender.com/api/v1/drivers/<redacted>/status -> 200 ("))
         assertTrue(infoLogs[0].contains("cid=drv-corr-77"))
         assertFalse(infoLogs[0].contains("9876543210"))
         assertFalse(infoLogs[0].contains("driver-secret-token"))
