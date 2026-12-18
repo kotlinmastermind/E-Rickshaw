@@ -186,6 +186,7 @@ data class RidePersistedRouteResponse(
 data class ActiveRideDto(
     @SerializedName("id", alternate = ["ride_id"]) val id: String,
     @SerializedName("status") val status: String,
+    @SerializedName("category_id") val vehicleCategoryId: String? = null,
     @SerializedName("pickup_address") val pickupAddress: String,
     @SerializedName("destination_address") val destinationAddress: String,
     @SerializedName("total_fare_cents", alternate = ["estimated_fare_cents", "final_fare_cents"]) val totalFareCents: Int? = null,
