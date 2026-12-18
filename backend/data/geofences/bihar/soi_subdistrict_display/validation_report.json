@@ -1118,55 +1118,17 @@
   "geojson_gzip_file": "bihar_534_subdistricts_display_epsg4326.geojson.gz",
   "geojson_gzip_bytes": 6032192,
   "geojson_gzip_sha256": "0a03d56da7df4dc8db45bd488a6d7106a0a732cb6418c92aabd21b2f891672e0",
-  "runtime_asset_encoding": "base64 concatenated in numeric part order",
+  "runtime_asset_encoding": "binary gzip chunks joined in numeric part order",
+  "runtime_asset_bytes": 6032192,
+  "runtime_asset_sha256": "0a03d56da7df4dc8db45bd488a6d7106a0a732cb6418c92aabd21b2f891672e0",
+  "uncompressed_geojson_bytes": 15979219,
   "runtime_asset_files": [
-    {
-      "file": "bihar_534_subdistricts_display_epsg4326.geojson.gz.b64.part-01",
-      "bytes": 1000000,
-      "sha256": "ec5aad0612d8edc7c4151a45042fe9d42239c33df5fa642639cb66c76d904f5d"
-    },
-    {
-      "file": "bihar_534_subdistricts_display_epsg4326.geojson.gz.b64.part-02",
-      "bytes": 1000000,
-      "sha256": "7ddf247fb0ab0a187d37b2f426b67a3a5278e87bbaabf6f3e474071f8cbee911"
-    },
-    {
-      "file": "bihar_534_subdistricts_display_epsg4326.geojson.gz.b64.part-03",
-      "bytes": 1000000,
-      "sha256": "1e3df9d6401001c336b76aec2765171b115a8b4e462c661d6382c326db33c78a"
-    },
-    {
-      "file": "bihar_534_subdistricts_display_epsg4326.geojson.gz.b64.part-04",
-      "bytes": 1000000,
-      "sha256": "95c69984cd6cd186f11cf053a10082c5f7be41dd1202f869c4d82fb94a975286"
-    },
-    {
-      "file": "bihar_534_subdistricts_display_epsg4326.geojson.gz.b64.part-05",
-      "bytes": 1000000,
-      "sha256": "3b65f28cc99e4150c2a482d144987fa88ad861071f7a15ce565dc5fdb2e0ccf1"
-    },
-    {
-      "file": "bihar_534_subdistricts_display_epsg4326.geojson.gz.b64.part-06",
-      "bytes": 1000000,
-      "sha256": "902d42fa2d91d9ee956ea3bd979cc236cabe254dd1d2e6f0ba6d41346c22e3fe"
-    },
-    {
-      "file": "bihar_534_subdistricts_display_epsg4326.geojson.gz.b64.part-07",
-      "bytes": 1000000,
-      "sha256": "c2acc65470f904a89f3e7326e7607e1642906c9fbc2c8d8d9a9e09f1ab6b90e9"
-    },
-    {
-      "file": "bihar_534_subdistricts_display_epsg4326.geojson.gz.b64.part-08",
-      "bytes": 1000000,
-      "sha256": "48f961fecee37a09777aeff2d8263f166fe6efe415fd07de0965463486349b81"
-    },
-    {
-      "file": "bihar_534_subdistricts_display_epsg4326.geojson.gz.b64.part-09",
-      "bytes": 42924,
-      "sha256": "4093cf8edd05d9c0c63061d667ef6bbbcd5dd39046507eb75b526078c83e412f"
-    }
-  ],
-  "runtime_asset_bytes": 8042924,
-  "runtime_asset_sha256": "c8301ffb96d4501f14528a42720787ed431b6b61e0402558fa4b9e066f577bcf",
-  "uncompressed_geojson_bytes": 15979219
+    "bihar_534_subdistricts_display_epsg4326.geojson.gz.part-01",
+    "bihar_534_subdistricts_display_epsg4326.geojson.gz.part-02",
+    "bihar_534_subdistricts_display_epsg4326.geojson.gz.part-03",
+    "bihar_534_subdistricts_display_epsg4326.geojson.gz.part-04",
+    "bihar_534_subdistricts_display_epsg4326.geojson.gz.part-05",
+    "bihar_534_subdistricts_display_epsg4326.geojson.gz.part-06",
+    "bihar_534_subdistricts_display_epsg4326.geojson.gz.part-07"
+  ]
 }

@@ -1,12 +1,23 @@
-# Add project specific ProGuard rules here.
--keep class com.vaisentra.mobility.rider.data.** { *; }
--keepclassmembers class * {
+# Gson / Retrofit wire DTOs.
+# JSON keys are explicit in @SerializedName; keep those fields but let R8
+# remove unreachable DTOs and optimize/rename fields without changing wire keys.
+-keepclassmembers,allowobfuscation class * {
     @com.google.gson.annotations.SerializedName <fields>;
 }
 -keep class com.google.gson.reflect.TypeToken { *; }
 -keep class * extends com.google.gson.reflect.TypeToken { *; }
 
-# Razorpay SDK rules
+# These two DTOs contain fields without @SerializedName.
+-keep class com.vaisentra.mobility.rider.data.OtpResponse { *; }
+
+# Persisted local JSON contracts must remain stable across app updates.
+-keep class com.vaisentra.mobility.rider.data.BookingDraftState { *; }
+-keep enum com.vaisentra.mobility.rider.data.PickupSource { *; }
+-keep class com.vaisentra.mobility.rider.data.CheckoutSession { *; }
+-keep enum com.vaisentra.mobility.rider.data.CheckoutFlowType { *; }
+-keep enum com.vaisentra.mobility.rider.data.CheckoutSessionState { *; }
+
+# Razorpay callback and JavaScript bridge integration.
 -keepclassmembers class * {
     @android.webkit.JavascriptInterface <methods>;
 }
@@ -16,9 +27,7 @@
 -keep class com.razorpay.** {*;}
 -keep class * implements com.razorpay.PaymentResultWithDataListener { *; }
 
-# Firebase Messaging / Mapbox / OkHttp / Retrofit
--keep class com.google.firebase.messaging.** { *; }
--keep class com.mapbox.** { *; }
+# Retrofit generic signatures and annotated service methods.
 -dontwarn okhttp3.**
 -dontwarn okio.**
 -keepattributes Signature,InnerClasses,EnclosingMethod

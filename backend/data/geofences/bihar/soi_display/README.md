@@ -51,9 +51,7 @@ simplified ring passes these checks, so the Admin Map fills Samastipur without
 moving or inventing boundary coordinates. The original source validity reason
 is retained in feature metadata.
 
-The reproducible generator writes deterministic gzip GeoJSON plus a base64
-text sidecar. The API reads the sidecar, applies the guarded display promotion,
-and returns normal GeoJSON. The validation report records SHA-256 hashes for
+The reproducible generator writes one deterministic binary gzip GeoJSON asset. The API reads that asset directly, applies the guarded display promotion, and returns normal GeoJSON without Base64 decoding. The validation report records SHA-256 hashes for
 the raw source representations and requires all 38 LGD identities. The Admin
 Map validates the 38-feature contract and fits the full Bihar extent only
 when live fleet markers have not already claimed the map camera.
@@ -61,8 +59,7 @@ when live fleet markers have not already claimed the map camera.
 ## API and use restrictions
 
 The read-only endpoint
-`GET /api/v1/location/bihar/district-boundaries` serves the GeoJSON to the
-Admin Mapbox command map from the `.geojson.gz.b64` runtime asset. It is
+`GET /api/v1/location/bihar/district-boundaries` serves GeoJSON to the Admin Mapbox command map from the binary .geojson.gz runtime asset. It is
 public reference data and is cached for one day. The response includes
 `X-Geo-Reference-Only: true` and `X-Operational-Use-Allowed: false`.
 
@@ -79,8 +76,7 @@ database, and activation workflow are unchanged by this display overlay.
 
 ## Regeneration
 
-Install the optional GIS generation dependency `pyshp>=2.3,<3.0` alongside
-the backend Shapely and pyproj requirements, then run:
+Install the API runtime and optional GIS-generation dependencies with pip install -r backend/requirements.txt -r scripts/requirements-gis.txt, then run:
 
 ```bash
 python scripts/prepare_soi_bihar_admin_display.py \
@@ -92,4 +88,4 @@ python scripts/prepare_soi_bihar_admin_display.py \
 The generator pins the uploaded source archive SHA-256, validates all 38 LGD
 codes and Bihar state code 10, requires source invalidity to remain limited to
 Samastipur (221), reads the source projection, transforms with
-`always_xy=True`, and never seeds or activates operational areas.
+always_xy=True, writes one binary gzip runtime file, and never seeds or activates operational areas.

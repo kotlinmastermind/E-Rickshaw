@@ -1,5 +1,5 @@
 from html.parser import HTMLParser
-from pathlib import Path
+from backend.tests.admin_assets import read_admin_bundle_source, read_admin_page
 
 
 class _IdCollector(HTMLParser):
@@ -12,14 +12,8 @@ class _IdCollector(HTMLParser):
 
 
 def test_admin_invitation_ui_is_superadmin_gated_and_supports_one_time_acceptance():
-    admin_html = (
-        Path(__file__).resolve().parents[3]
-        / "backend"
-        / "static"
-        / "admin"
-        / "index.html"
-    )
-    source = admin_html.read_text(encoding="utf-8")
+    admin_html = read_admin_page()
+    source = read_admin_bundle_source()
 
     required_ids = {
         "tab-btn-admin-access",
@@ -32,7 +26,7 @@ def test_admin_invitation_ui_is_superadmin_gated_and_supports_one_time_acceptanc
         "admin-invitation-accept-success",
     }
     parser = _IdCollector()
-    parser.feed(source)
+    parser.feed(admin_html)
     for element_id in required_ids:
         assert parser.ids.count(element_id) == 1
 

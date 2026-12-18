@@ -7,7 +7,7 @@ import time
 import uuid
 from typing import Optional
 from urllib.parse import unquote
-from fastapi import FastAPI, Request, status, WebSocket, Query
+from fastapi import FastAPI, Request, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import JSONResponse, HTMLResponse, FileResponse
@@ -15,7 +15,7 @@ from fastapi.staticfiles import StaticFiles
 from backend.core.config import settings
 from backend.infrastructure.database.session import init_db, async_session_maker
 from backend.infrastructure.http.client import close_http_client
-from backend.domain.models import VehicleCategory, FareRule, User, AdminRole, AdminUserRole
+from backend.domain.models import VehicleCategory, User, AdminRole, AdminUserRole
 from backend.domain.models.extended_models import AdministrativeAuditLog
 from backend.infrastructure.security.crypto import hash_password, validate_password_strength
 from backend.infrastructure.telemetry.crash_reporter import crash_reporter
@@ -29,7 +29,6 @@ from backend.api.routes import (
 )
 from sqlalchemy import func, select
 
-# 1. Imports add karein in backend/main.py:
 from backend.api.routes import fleet, tracking_public
 from backend.application.services.sla_escalation_service import SlaEscalationService
 from backend.application.services.driver_incentive_service import DriverIncentiveService
@@ -37,7 +36,6 @@ from backend.application.services.payment_reconciliation_service import run_paym
 from backend.application.services.smart_dispatch_service import run_dispatch_expiry_reaper_loop
 from backend.application.services.india_district_import_job_service import run_india_district_import_worker_loop
 
-# 2. Worker loops add karein:
 async def _run_sla_escalation_worker():
     """Background worker evaluating SLA breaches every 60 seconds."""
     while True:

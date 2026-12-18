@@ -1,5 +1,6 @@
-from pathlib import Path
 import inspect
+
+from backend.tests.admin_assets import read_admin_bundle_source
 
 from backend.api.deps import _ADMIN_PERMISSION_PATHS, get_current_admin
 
@@ -42,8 +43,7 @@ def test_incomplete_admin_mfa_is_reported_as_authentication_failure():
 
 
 def test_admin_console_does_not_reopen_login_for_forbidden_responses():
-    html_path = Path(__file__).parents[2] / "static" / "admin" / "index.html"
-    html = html_path.read_text(encoding="utf-8")
+    html = read_admin_bundle_source()
     interceptor_start = html.index("window.fetch = async (input, init = {}) =>")
     interceptor_end = html.index("async function refreshAdminSession()", interceptor_start)
     interceptor = html[interceptor_start:interceptor_end]
@@ -54,8 +54,7 @@ def test_admin_console_does_not_reopen_login_for_forbidden_responses():
     assert "showToast(message, 'error');" in interceptor
 
 def test_admin_geofence_panels_render_independently_with_bounded_api_retries():
-    html_path = Path(__file__).parents[2] / "static" / "admin" / "index.html"
-    html = html_path.read_text(encoding="utf-8")
+    html = read_admin_bundle_source()
 
     helper_start = html.index("async function fetchAdminJsonWithRetry")
     helper_end = html.index("let _corridorCoverageLoadPromise", helper_start)
@@ -84,8 +83,7 @@ def test_admin_geofence_panels_render_independently_with_bounded_api_retries():
     assert "headers['Authorization'] = 'Bearer ' + STATE.adminToken" in restore
 
 def test_admin_system_health_renders_payment_diagnostics_without_exposing_secrets():
-    html_path = Path(__file__).parents[2] / "static" / "admin" / "index.html"
-    html = html_path.read_text(encoding="utf-8")
+    html = read_admin_bundle_source()
 
     assert "sys-payment-status" in html
     assert "sys-payment-meta" in html
@@ -99,8 +97,7 @@ def test_admin_system_health_renders_payment_diagnostics_without_exposing_secret
 
 
 def test_admin_driver_area_requests_only_offer_activated_service_areas():
-    html_path = Path(__file__).parents[2] / "static" / "admin" / "index.html"
-    html = html_path.read_text(encoding="utf-8")
+    html = read_admin_bundle_source()
 
     assert "loadDriverAreaRequests();" in html
     assert "String(zone.workflow_status || '').toUpperCase() === 'ACTIVE'" in html
@@ -110,8 +107,7 @@ def test_admin_driver_area_requests_only_offer_activated_service_areas():
 
 
 def test_admin_map_lazy_loads_selected_geofence_geometry():
-    html_path = Path(__file__).parents[2] / "static" / "admin" / "index.html"
-    html = html_path.read_text(encoding="utf-8")
+    html = read_admin_bundle_source()
 
     focus_start = html.index("async function focusGeofenceOnMap(zone)")
     focus_end = html.index("function initCommandMapSearch()", focus_start)
@@ -125,8 +121,7 @@ def test_admin_map_lazy_loads_selected_geofence_geometry():
 
 
 def test_geofence_corridor_and_supply_panels_have_unique_ids_in_geofences_tab():
-    html_path = Path(__file__).parents[2] / "static" / "admin" / "index.html"
-    html = html_path.read_text(encoding="utf-8")
+    html = read_admin_bundle_source()
     geofence_start = html.index('<section id="section-geofences"')
     geofence_end = html.index("</section>", geofence_start)
     geofence_section = html[geofence_start:geofence_end]

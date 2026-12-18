@@ -277,7 +277,8 @@ async def test_admin_payout_account_verification_rejection_and_payout_enforcemen
 
 
 def test_admin_spa_contains_payout_account_verification_ui():
-    admin_html = pathlib.Path("backend/static/admin/index.html").read_text(encoding="utf-8")
+    from backend.tests.admin_assets import read_admin_bundle_source
+    admin_html = read_admin_bundle_source()
     assert "/api/v1/admin/payout-accounts" in admin_html
     assert "openPayoutAccountVerifyModal" in admin_html
     assert "openPayoutAccountRejectModal" in admin_html

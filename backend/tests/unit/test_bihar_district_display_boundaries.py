@@ -1,15 +1,15 @@
 """Tests for the display-only Survey of India Bihar 38-district references."""
-import base64
 import gzip
 import hashlib
 import json
-from pathlib import Path
 
 import pytest
 from shapely.geometry import shape
 
+from backend.tests.admin_assets import read_admin_bundle_source
+
 from backend.api.routes.location import (
-    _BIHAR_DISTRICT_DISPLAY_GEOJSON_GZ_B64,
+    _BIHAR_DISTRICT_DISPLAY_GEOJSON_GZ,
     _promote_samastipur_simplified_ring_for_display,
     get_bihar_district_display_boundaries,
 )
@@ -131,14 +131,10 @@ async def test_bihar_soi_display_endpoint_returns_all_38_epsg4326_districts():
 
 
 @pytest.mark.asyncio
-async def test_bihar_soi_display_endpoint_serves_the_committed_gzip_asset():
-    assert _BIHAR_DISTRICT_DISPLAY_GEOJSON_GZ_B64.is_file()
-    asset_text = _BIHAR_DISTRICT_DISPLAY_GEOJSON_GZ_B64.read_text(encoding="ascii")
-    assert len(asset_text) == 55112
-    assert hashlib.sha256(asset_text.encode("ascii")).hexdigest() == "bb6fd010890e79c30fa1dd534b2b658f57b51b03db2a715876d8c1b31c2ad116"
-
-    compressed = base64.b64decode(asset_text.strip(), validate=True)
-    assert len(compressed) == 41332
+async def test_bihar_soi_display_endpoint_serves_the_committed_binary_gzip_asset():
+    assert _BIHAR_DISTRICT_DISPLAY_GEOJSON_GZ.is_file()
+    compressed = _BIHAR_DISTRICT_DISPLAY_GEOJSON_GZ.read_bytes()
+    assert len(compressed) == 41_332
     assert hashlib.sha256(compressed).hexdigest() == "92f96a1e56acded128e84d258a21f839c86d84f1b39bc9db3b7fe0493ce000a9"
     expected_body = gzip.decompress(compressed)
     raw_document = json.loads(expected_body)
@@ -190,10 +186,10 @@ def test_non_simple_samastipur_ring_remains_outline_only():
 
 
 def test_admin_map_requires_all_38_bihar_districts_and_keeps_live_camera_priority():
-    html_path = Path(__file__).resolve().parents[2] / "static" / "admin" / "index.html"
-    html = html_path.read_text(encoding="utf-8")
+    html = read_admin_bundle_source()
     assert "Array.from({ length: 38 }" in html
     assert "receivedCodes.size !== expectedCodes.size" in html
     assert "STATE.mapHasFitLiveEntities" in html
     assert "/api/v1/location/bihar/district-boundaries?v=2" in html
+    assert "cache: 'default'" in html
     assert "Samastipur must be a valid display-only polygon" in html

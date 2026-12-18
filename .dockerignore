@@ -24,4 +24,5 @@ uploads
 *.jks
 node_modules
 __pycache__
-
+backend/tests
+backend/requirements-dev.txt

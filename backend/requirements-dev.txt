@@ -1,0 +1,5 @@
+# Test and local-development dependencies only.
+aiosqlite>=0.20.0
+pytest>=8.1.0
+pytest-asyncio>=0.23.5
+pytest-timeout>=2.3.1

@@ -75,3 +75,18 @@ async def test_admin_uses_locally_compiled_tailwind_asset():
     assert css_response.status_code == 200
     assert "text-cyan-glow" in css_response.text
     assert ".bg-obsidian" in css_response.text
+
+
+@pytest.mark.asyncio
+async def test_admin_application_assets_are_served_as_same_origin_static_files():
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        html_response = await client.get("/admin")
+        script_response = await client.get("/static/admin/admin.js")
+        style_response = await client.get("/static/admin/admin.css")
+
+    assert html_response.status_code == 200
+    assert '/static/admin/admin.js' in html_response.text
+    assert '/static/admin/admin.css' in html_response.text
+    assert script_response.status_code == 200
+    assert "window.switchTab = switchTab;" in script_response.text
+    assert style_response.status_code == 200

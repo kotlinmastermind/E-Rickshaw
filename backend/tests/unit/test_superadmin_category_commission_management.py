@@ -235,7 +235,9 @@ async def test_category_commission_versions_are_isolated(db_session):
 
 
 def test_admin_panel_uses_category_specific_rates_and_separate_reviewer_access():
-    html = (Path(__file__).parents[2] / "static" / "admin" / "index.html").read_text(encoding="utf-8")
+    from backend.tests.admin_assets import read_admin_bundle_source
+
+    html = read_admin_bundle_source()
     migration = (Path(__file__).parents[3] / "database" / "migrations" / "versions" / "20261215_01_commission_reviewer_role.py").read_text(encoding="utf-8")
     form_start = html.index("async function submitNewCommissionRule")
     form_end = html.index("// =========================================================================", form_start)
