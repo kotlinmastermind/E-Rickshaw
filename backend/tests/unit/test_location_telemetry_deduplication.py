@@ -101,7 +101,8 @@ async def test_geofence_dwell_events_are_deduplicated_per_driver_zone_and_ride(m
     )
 
     assert len(first) == 1
-    assert repeated == []
+    assert len(repeated) == 1
+    assert repeated[0]["zone_id"] == "zone-live-cleanup"
     assert len(next_ride) == 1
     assert len(session.added) == 2
     assert session.commits == 2
@@ -143,7 +144,8 @@ async def test_route_deviation_alerts_are_deduplicated_and_allow_severity_escala
 
     assert first_warning is not None
     assert first_warning.severity == "WARNING"
-    assert duplicate_warning is None
+    assert duplicate_warning is not None
+    assert duplicate_warning.severity == "WARNING"
     assert critical_escalation is not None
     assert critical_escalation.severity == "CRITICAL"
     assert len(session.added) == 2

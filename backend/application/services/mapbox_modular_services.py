@@ -610,6 +610,7 @@ class GeofenceService:
 
         events: List[Dict[str, Any]] = []
         reserved_keys: List[str] = []
+        records_to_persist = 0
         try:
             for zone in zones:
                 if (
@@ -627,6 +628,15 @@ class GeofenceService:
 
                     if not is_inside:
                         continue
+
+                    # Preserve the response contract: callers still receive every
+                    # matching zone, even when its audit write is rate-limited.
+                    events.append({
+                        "zone_id": zone.id,
+                        "zone_name": zone.name,
+                        "zone_type": zone.zone_type,
+                        "surge_multiplier": zone.surge_multiplier
+                    })
 
                     # GPS arrives every few seconds. Persist a DWELL observation at most
                     # once per driver/zone/ride per minute instead of writing duplicates.
@@ -652,12 +662,7 @@ class GeofenceService:
                         recorded_at=datetime.now(timezone.utc)
                     )
                     db.add(ev)
-                    events.append({
-                        "zone_id": zone.id,
-                        "zone_name": zone.name,
-                        "zone_type": zone.zone_type,
-                        "surge_multiplier": zone.surge_multiplier
-                    })
+                    records_to_persist += 1
                 except (TypeError, ValueError, KeyError, json.JSONDecodeError) as exc:
                     from fastapi import HTTPException
                     raise HTTPException(
@@ -665,7 +670,7 @@ class GeofenceService:
                         detail=f"Active geofence '{zone.name}' has invalid polygon data; telemetry geofence checks are blocked.",
                     ) from exc
 
-            if events:
+            if records_to_persist:
                 await db.commit()
         except Exception:
             # Do not leave a cooldown reservation behind if the DB write failed.
@@ -721,18 +726,6 @@ class RouteDeviationService:
 
             if min_dist_m > threshold_meters:
                 sev = "CRITICAL" if min_dist_m > 500.0 else "WARNING"
-                # Bound repeat alert writes per severity/ride. A severity
-                # escalation still creates its own higher-priority event.
-                cooldown_key = f"route-deviation:event:{ride_id}:{sev}"
-                reserved = await redis_client.set(
-                    cooldown_key,
-                    datetime.now(timezone.utc).isoformat(),
-                    ex=RouteDeviationService.ALERT_EVENT_COOLDOWN_SECONDS,
-                    nx=True,
-                )
-                if not reserved:
-                    return None
-
                 event = RouteDeviationEvent(
                     ride_id=ride_id,
                     driver_id=driver_id,
@@ -743,6 +736,19 @@ class RouteDeviationService:
                     resolved=False,
                     recorded_at=datetime.now(timezone.utc)
                 )
+
+                # Bound repeat alert writes per severity/ride. Return the current
+                # deviation snapshot on suppressed writes so API callers still see it.
+                cooldown_key = f"route-deviation:event:{ride_id}:{sev}"
+                reserved = await redis_client.set(
+                    cooldown_key,
+                    event.recorded_at.isoformat(),
+                    ex=RouteDeviationService.ALERT_EVENT_COOLDOWN_SECONDS,
+                    nx=True,
+                )
+                if not reserved:
+                    return event
+
                 db.add(event)
                 await db.commit()
                 return event
