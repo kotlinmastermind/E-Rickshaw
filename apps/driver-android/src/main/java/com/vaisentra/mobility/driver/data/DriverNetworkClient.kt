@@ -50,7 +50,6 @@ object DriverNetworkClient {
     private const val GCM_IV_LENGTH = 12
     private const val GCM_TAG_BITS = 128
 
-    const val CLOUD_RENDER_URL = "https://e-rickshaw-z32z.onrender.com/"
     val DEFAULT_RENDER_URL: String = BuildConfig.API_BASE_URL
     const val LOCAL_EMULATOR_URL = "http://10.0.2.2:8000/"
 
