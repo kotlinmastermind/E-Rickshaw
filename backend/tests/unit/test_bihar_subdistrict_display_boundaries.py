@@ -1,5 +1,4 @@
 """Tests for all 534 Survey of India Bihar subdistrict display references."""
-import base64
 import gzip
 import hashlib
 import json
@@ -10,10 +9,12 @@ import pytest
 from fastapi import HTTPException
 from shapely.geometry import shape
 
+from backend.tests.admin_assets import read_admin_bundle_source
+
 from backend.api.routes.location import (
     _BIHAR_SUBDISTRICT_CODES_BY_DISTRICT,
     _BIHAR_SUBDISTRICT_COUNTS_BY_DISTRICT,
-    _BIHAR_SUBDISTRICT_DISPLAY_GEOJSON_GZ_B64_PARTS,
+    _BIHAR_SUBDISTRICT_DISPLAY_GEOJSON_GZ_PARTS,
     _BIHAR_SUBDISTRICT_NAMES_BY_DISTRICT,
     get_bihar_subdistrict_display_boundaries,
 )
@@ -97,10 +98,10 @@ async def test_bihar_subdistrict_endpoint_returns_all_534_display_only_features(
 
 @pytest.mark.asyncio
 async def test_bihar_subdistrict_endpoint_fails_closed_when_runtime_asset_is_corrupt(monkeypatch, tmp_path):
-    corrupt_asset = tmp_path / "corrupt.geojson.gz.b64.part-01"
-    corrupt_asset.write_text("not valid base64!", encoding="ascii")
+    corrupt_asset = tmp_path / "corrupt.geojson.gz.part-01"
+    corrupt_asset.write_bytes(b"not a valid gzip stream")
     monkeypatch.setattr(
-        "backend.api.routes.location._BIHAR_SUBDISTRICT_DISPLAY_GEOJSON_GZ_B64_PARTS",
+        "backend.api.routes.location._BIHAR_SUBDISTRICT_DISPLAY_GEOJSON_GZ_PARTS",
         (corrupt_asset,),
     )
 
@@ -111,20 +112,11 @@ async def test_bihar_subdistrict_endpoint_fails_closed_when_runtime_asset_is_cor
 
 
 def test_bihar_subdistrict_runtime_asset_checksum_and_feature_identity_are_pinned():
-    assert len(_BIHAR_SUBDISTRICT_DISPLAY_GEOJSON_GZ_B64_PARTS) == 9
-    assert all(path.is_file() for path in _BIHAR_SUBDISTRICT_DISPLAY_GEOJSON_GZ_B64_PARTS)
-    encoded = "".join(
-        path.read_text(encoding="ascii").strip()
-        for path in _BIHAR_SUBDISTRICT_DISPLAY_GEOJSON_GZ_B64_PARTS
-    )
-    assert len(encoded) == 8042924
-    assert hashlib.sha256(encoded.encode("ascii")).hexdigest() == (
-        "c8301ffb96d4501f14528a42720787ed431b6b61e0402558fa4b9e066f577bcf"
-    )
-    assert all(path.stat().st_size <= 1_000_000 for path in _BIHAR_SUBDISTRICT_DISPLAY_GEOJSON_GZ_B64_PARTS)
-
-    compressed = base64.b64decode(encoded, validate=True)
-    assert len(compressed) == 6032192
+    assert len(_BIHAR_SUBDISTRICT_DISPLAY_GEOJSON_GZ_PARTS) == 7
+    assert all(path.is_file() and path.stat().st_size <= 1_000_000
+               for path in _BIHAR_SUBDISTRICT_DISPLAY_GEOJSON_GZ_PARTS)
+    compressed = b"".join(path.read_bytes() for path in _BIHAR_SUBDISTRICT_DISPLAY_GEOJSON_GZ_PARTS)
+    assert len(compressed) == 6_032_192
     assert hashlib.sha256(compressed).hexdigest() == (
         "0a03d56da7df4dc8db45bd488a6d7106a0a732cb6418c92aabd21b2f891672e0"
     )
@@ -137,8 +129,7 @@ def test_bihar_subdistrict_runtime_asset_checksum_and_feature_identity_are_pinne
 
 
 def test_admin_spa_contains_no_seeded_demo_records_or_delhi_corridor_shortcuts():
-    html_path = Path(__file__).resolve().parents[2] / "static" / "admin" / "index.html"
-    html = html_path.read_text(encoding="utf-8")
+    html = read_admin_bundle_source()
 
     forbidden_demo_values = (
         "Delhi NCR Corridor",
@@ -171,14 +162,13 @@ def test_admin_spa_contains_no_seeded_demo_records_or_delhi_corridor_shortcuts()
     assert "No message entered yet" in html
 
 def test_admin_map_validates_and_draws_all_bihar_subdistricts_only_at_local_zoom():
-    html_path = Path(__file__).resolve().parents[2] / "static" / "admin" / "index.html"
-    html = html_path.read_text(encoding="utf-8")
+    html = read_admin_bundle_source()
 
     assert "renderBiharSubdistrictBoundaries();" in html
     assert "STATE.map.on('zoomend', loadSubdistrictReferenceAtLocalZoom)" in html
     assert "STATE.map.getZoom() < 7" in html
     assert "/api/v1/location/bihar/subdistrict-boundaries?v=2" in html
-    assert "cache: 'no-store'" in html
+    assert "cache: 'default'" in html
     assert "metadata?.district_count !== 38" in html
     assert "metadata?.subdistrict_count !== 534" in html
     assert "document.features.length !== 534" in html
@@ -201,3 +191,9 @@ def test_admin_map_validates_and_draws_all_bihar_subdistricts_only_at_local_zoom
     assert all(item["union_parent_symmetric_difference_area_m2"] == 0.0 for item in report["districts"].values())
     assert all(item["all_subdistricts_within_parent"] for item in report["districts"].values())
     assert all(item["classification_inference_applied"] is False for item in report["districts"].values())
+    assert report["runtime_asset_encoding"] == "binary gzip chunks joined in numeric part order"
+    assert report["runtime_asset_bytes"] == 6_032_192
+    assert len(report["runtime_asset_files"]) == 7
+    asset_root = Path(__file__).resolve().parents[2] / "data" / "geofences" / "bihar" / "soi_subdistrict_display"
+    assert all((asset_root / name).is_file() for name in report["runtime_asset_files"])
+    assert report["runtime_asset_sha256"] == "0a03d56da7df4dc8db45bd488a6d7106a0a732cb6418c92aabd21b2f891672e0"

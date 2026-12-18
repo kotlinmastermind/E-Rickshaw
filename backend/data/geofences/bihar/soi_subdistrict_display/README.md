@@ -81,7 +81,7 @@ Public read-only endpoint:
 
 `GET /api/v1/location/bihar/subdistrict-boundaries`
 
-The endpoint serves `the nine ordered text shards bihar_534_subdistricts_display_epsg4326.geojson.gz.b64.part-01 through .part-09` as GeoJSON and validates the full 38-district / 534-feature LGD identity contract before returning it. Responses include:
+The endpoint joins seven ordered raw-binary chunks of the deterministic gzip stream, decompresses it and validates the full 38-district / 534-feature LGD identity contract before returning GeoJSON. The chunks avoid Base64 text expansion and are individually bounded to 1,000,000 bytes. Responses include:
 
 - `X-Geo-Reference-Only: true`
 - `X-Operational-Use-Allowed: false`
@@ -106,7 +106,7 @@ No production geofence rows, operating-city mappings, fare rules, or driver assi
 
 ## Regeneration
 
-Extract `District_Boundary.*` and `Subdistrict_Boundary.*` from the pinned RAR into one directory, then install `pyshp>=2.3,<3.0` alongside the backend Shapely and pyproj dependencies. Run:
+Extract `District_Boundary.*` and `Subdistrict_Boundary.*` from the pinned RAR into one directory, then install the API runtime and optional GIS-generation dependencies with pip install -r backend/requirements.txt -r scripts/requirements-gis.txt. Run:
 
 ```bash
 python scripts/prepare_soi_bihar_subdistrict_admin_display.py \
@@ -116,4 +116,4 @@ python scripts/prepare_soi_bihar_subdistrict_admin_display.py \
   --write-report backend/data/geofences/bihar/soi_subdistrict_display/validation_report.json
 ```
 
-The generator pins the complete archive SHA-256, requires all 38 district LGD identities and all 534 five-character subdistrict LGD codes, checks each geometry for validity, parent containment, overlap and exact parent coverage, and emits deterministic gzip GeoJSON plus nine ordered base64 runtime shards (each at most 1,000,000 bytes). Source `SUBDIS_TYP` must remain blank for all selected features; any nonblank value stops generation for review. It does not seed or activate operational areas.
+The generator pins the complete archive SHA-256, requires all 38 district LGD identities and all 534 five-character subdistrict LGD codes, checks each geometry for validity, parent containment, overlap and exact parent coverage, and emits deterministic gzip GeoJSON as ordered raw-binary chunks, each no larger than 1,000,000 bytes. The API joins bytes directly without Base64 encoding or text decoding. Source `SUBDIS_TYP` must remain blank for all selected features; any nonblank value stops generation for review. It does not seed or activate operational areas.

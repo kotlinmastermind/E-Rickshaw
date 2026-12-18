@@ -4,6 +4,7 @@ import re
 from httpx import AsyncClient, ASGITransport
 from backend.main import app, STATIC_ADMIN_DIR
 from backend.infrastructure.security.crypto import create_jwt_token
+from backend.tests.admin_assets import read_admin_bundle_source
 
 @pytest.mark.asyncio
 async def test_admin_spa_and_api_route_separation():
@@ -75,9 +76,7 @@ async def test_admin_spa_and_api_route_separation():
 
 @pytest.mark.asyncio
 async def test_admin_console_does_not_advertise_unverified_live_state():
-    admin_path = os.path.join(STATIC_ADMIN_DIR, "index.html")
-    with open(admin_path, "r", encoding="utf-8") as source:
-        html = source.read()
+    html = read_admin_bundle_source()
 
     # Live badges start empty and only show counts after the authenticated feed responds.
     assert re.search(r'id="badge-pending-kyc"[^>]*>\s*</span>', html)

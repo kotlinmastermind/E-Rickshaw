@@ -14,9 +14,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 RUN python -m venv /opt/venv
 ENV PATH="/opt/venv/bin:$PATH"
 
-COPY requirements.txt /app/requirements.txt
 COPY backend/requirements.txt /app/backend/requirements.txt
-RUN pip install --upgrade pip && pip install -r /app/requirements.txt
+RUN pip install --upgrade pip && pip install -r /app/backend/requirements.txt
 
 FROM python:3.12.16-slim-bookworm
 
@@ -50,4 +49,5 @@ HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
     CMD sh -c 'curl -f "http://localhost:${PORT:-8000}/health/live" || exit 1'
 
 # Production Gunicorn with 4 Uvicorn workers bound to dynamic PORT
-CMD ["sh", "-c", "exec gunicorn -w 4 -k uvicorn.workers.UvicornWorker backend.main:app --bind 0.0.0.0:${PORT:-8000} --timeout 120"]
+# Default to one worker for small containers; larger deployments can set WEB_CONCURRENCY.
+CMD ["sh", "-c", "exec gunicorn -w ${WEB_CONCURRENCY:-1} -k uvicorn.workers.UvicornWorker backend.main:app --bind 0.0.0.0:${PORT:-8000} --timeout 120"]

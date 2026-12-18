@@ -114,8 +114,9 @@
   "output_file": "bihar_38_districts_display_epsg4326.geojson.gz",
   "output_bytes": 41332,
   "output_sha256": "92f96a1e56acded128e84d258a21f839c86d84f1b39bc9db3b7fe0493ce000a9",
-  "runtime_asset_file": "bihar_38_districts_display_epsg4326.geojson.gz.b64",
-  "runtime_asset_bytes": 55112,
-  "runtime_asset_sha256": "bb6fd010890e79c30fa1dd534b2b658f57b51b03db2a715876d8c1b31c2ad116",
-  "uncompressed_geojson_bytes": 121557
+  "runtime_asset_file": "bihar_38_districts_display_epsg4326.geojson.gz",
+  "runtime_asset_bytes": 41332,
+  "runtime_asset_sha256": "92f96a1e56acded128e84d258a21f839c86d84f1b39bc9db3b7fe0493ce000a9",
+  "uncompressed_geojson_bytes": 121557,
+  "runtime_asset_encoding": "gzip"
 }

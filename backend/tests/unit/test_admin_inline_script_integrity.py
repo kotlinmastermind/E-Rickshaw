@@ -1,17 +1,13 @@
-from pathlib import Path
+from backend.tests.admin_assets import read_admin_page, read_admin_script
 
 
-def test_admin_inline_script_is_closed_and_exposes_inline_tab_handler():
-    admin_html = (
-        Path(__file__).resolve().parents[3]
-        / "backend"
-        / "static"
-        / "admin"
-        / "index.html"
-    )
-    source = admin_html.read_text(encoding="utf-8")
+def test_admin_script_is_external_and_preserves_inline_tab_handlers():
+    page = read_admin_page()
+    script = read_admin_script()
 
-    assert source.rstrip().endswith("</script>\n</body>\n</html>")
-    assert "window.switchTab = switchTab;" in source
-    assert "async function adminCancelGiftCard(giftCardId)" in source
-    assert "showToast('Gift card cancellation completed.');" in source
+    assert '<script src="/static/admin/admin.js" defer></script>' in page
+    assert '<link rel="stylesheet" href="/static/admin/admin.css">' in page
+    assert page.rstrip().endswith("</body>\n</html>")
+    assert "window.switchTab = switchTab;" in script
+    assert "async function adminCancelGiftCard(giftCardId)" in script
+    assert "showToast(\'Gift card cancellation completed.\');" in script

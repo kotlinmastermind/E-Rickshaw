@@ -1,0 +1,92 @@
+        /* High-end Stripe/Apple Custom CSS */
+        body {
+            background-color: #07090E;
+            color: #F8FAFC;
+            overflow-x: hidden;
+        }
+
+        /* Glassmorphism */
+        .glass-panel {
+            background: rgba(13, 17, 26, 0.78);
+            backdrop-filter: blur(20px);
+            -webkit-backdrop-filter: blur(20px);
+            border: 1px solid rgba(255, 255, 255, 0.07);
+        }
+
+        .glass-card {
+            background: rgba(19, 25, 38, 0.65);
+            backdrop-filter: blur(12px);
+            border: 1px solid rgba(255, 255, 255, 0.06);
+            transition: all 0.2s cubic-bezier(0.16, 1, 0.3, 1);
+        }
+
+        .glass-card:hover {
+            border-color: rgba(0, 242, 254, 0.25);
+            box-shadow: 0 8px 30px rgba(0, 0, 0, 0.4);
+        }
+
+        /* Custom Scrollbars */
+        ::-webkit-scrollbar {
+            width: 6px;
+            height: 6px;
+        }
+
+        ::-webkit-scrollbar-track {
+            background: #07090E;
+        }
+
+        ::-webkit-scrollbar-thumb {
+            background: #1E293B;
+            border-radius: 4px;
+        }
+
+        ::-webkit-scrollbar-thumb:hover {
+            background: #334155;
+        }
+
+        /* Marker Glows */
+        .driver-marker-pulse {
+            position: relative;
+        }
+
+        .driver-marker-pulse::after {
+            content: '';
+            position: absolute;
+            top: -4px;
+            left: -4px;
+            right: -4px;
+            bottom: -4px;
+            border-radius: 50%;
+            background: inherit;
+            opacity: 0.4;
+            animation: pulse-ring 2s infinite ease-out;
+            z-index: -1;
+        }
+
+        @keyframes pulse-ring {
+            0% {
+                transform: scale(0.9);
+                opacity: 0.8;
+            }
+
+            100% {
+                transform: scale(1.8);
+                opacity: 0;
+            }
+        }
+
+        /* Mapbox GL JS dark command-map styling */
+        #command-map { background: #07090E; }
+        .mapboxgl-ctrl-group { background: #131926 !important; border: 1px solid rgba(255,255,255,.1) !important; }
+        .mapboxgl-ctrl-group button { filter: invert(1); }
+        .mapboxgl-ctrl-attrib { background: rgba(13,17,26,.82) !important; color: #cbd5e1 !important; }
+        .mapboxgl-ctrl-attrib a { color: #67e8f9 !important; }
+        .mapboxgl-marker { cursor: pointer; }
+        .mapbox-map-error { position:absolute; inset:0; z-index:5; display:flex; align-items:center; justify-content:center; padding:24px; text-align:center; background:rgba(7,9,14,.94); color:#fca5a5; }
+
+        /* Route animated dash */
+        @keyframes dash {
+            to {
+                stroke-dashoffset: -40;
+            }
+        }

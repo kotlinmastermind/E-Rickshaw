@@ -413,7 +413,8 @@ async def test_google_fonts_removed_and_navigation_defaults_non_google(db_sessio
     from pathlib import Path
     from backend.application.services.driver_trip_operations_service import DriverTripOperationsService
 
-    admin_html = Path("backend/static/admin/index.html").read_text(encoding="utf-8")
+    from backend.tests.admin_assets import read_admin_bundle_source
+    admin_html = read_admin_bundle_source()
     assert "fonts.googleapis.com" not in admin_html
     assert "fonts.gstatic.com" not in admin_html
     admin_css = Path("backend/static/admin/tailwind.css").read_text(encoding="utf-8")

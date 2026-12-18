@@ -7,7 +7,6 @@ No geometry repair, clipping, snapping, or simplification is performed.
 from __future__ import annotations
 
 import argparse
-import base64
 import gzip
 import hashlib
 import json
@@ -291,30 +290,24 @@ def generate(input_dir: Path, archive_path: Path, output_path: Path, report_path
     }
 
     output_path.parent.mkdir(parents=True, exist_ok=True)
-    raw = (json.dumps(document, ensure_ascii=False, separators=(",", ":"), allow_nan=False) + "\n").encode("utf-8")
+    raw = (json.dumps(document, ensure_ascii=False, separators=(",", ":"), allow_nan=False) + chr(10)).encode("utf-8")
     compressed = gzip.compress(raw, mtime=0)
-    output_path.write_bytes(compressed)
-    runtime_asset = output_path.with_name(output_path.name + ".b64")
-    encoded_asset = base64.b64encode(compressed).decode("ascii")
-    runtime_asset_parts = []
+    compressed_sha256 = hashlib.sha256(compressed).hexdigest()
+
+    # Store bounded raw-binary chunks: no Base64 expansion or text decoding.
     part_size = 1_000_000
-    for index, offset in enumerate(range(0, len(encoded_asset), part_size), start=1):
-        part_path = output_path.with_name(f"{output_path.name}.b64.part-{index:02d}")
-        part_content = encoded_asset[offset:offset + part_size]
-        part_path.write_text(part_content, encoding="ascii")
-        runtime_asset_parts.append({
-            "file": part_path.name,
-            "bytes": part_path.stat().st_size,
-            "sha256": sha256(part_path),
-        })
-    runtime_asset.unlink(missing_ok=True)
-    for stale_part in output_path.parent.glob(output_path.name + ".b64.part-*"):
-        try:
-            part_number = int(stale_part.name.rsplit("-", 1)[1])
-        except (ValueError, IndexError):
-            continue
-        if part_number > len(runtime_asset_parts):
+    runtime_asset_parts = []
+    for index, offset in enumerate(range(0, len(compressed), part_size), start=1):
+        part_path = output_path.with_name(f"{output_path.name}.part-{index:02d}")
+        part_path.write_bytes(compressed[offset:offset + part_size])
+        runtime_asset_parts.append(part_path.name)
+    output_path.unlink(missing_ok=True)
+    for stale_part in output_path.parent.glob(output_path.name + ".part-*"):
+        if stale_part.name not in runtime_asset_parts:
             stale_part.unlink(missing_ok=True)
+    for stale_part in output_path.parent.glob(output_path.name + ".b64.part-*"):
+        stale_part.unlink(missing_ok=True)
+    output_path.with_name(output_path.name + ".b64").unlink(missing_ok=True)
 
     report = {
         "report_version": 1,
@@ -335,11 +328,11 @@ def generate(input_dir: Path, archive_path: Path, output_path: Path, report_path
         "operational_use_allowed": False,
         "geojson_gzip_file": output_path.name,
         "geojson_gzip_bytes": len(compressed),
-        "geojson_gzip_sha256": sha256(output_path),
-        "runtime_asset_encoding": "base64 concatenated in numeric part order",
+        "geojson_gzip_sha256": compressed_sha256,
+        "runtime_asset_encoding": "binary gzip chunks joined in numeric part order",
         "runtime_asset_files": runtime_asset_parts,
-        "runtime_asset_bytes": len(encoded_asset),
-        "runtime_asset_sha256": hashlib.sha256(encoded_asset.encode("ascii")).hexdigest(),
+        "runtime_asset_bytes": len(compressed),
+        "runtime_asset_sha256": compressed_sha256,
         "uncompressed_geojson_bytes": len(raw),
     }
     report_path.parent.mkdir(parents=True, exist_ok=True)

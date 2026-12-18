@@ -8,7 +8,6 @@ Samastipur polygon is preserved as outline-only linework; it is never repaired.
 from __future__ import annotations
 
 import argparse
-import base64
 import gzip
 import hashlib
 import json
@@ -190,8 +189,8 @@ def generate(archive_path: Path, output_path: Path, tolerance_m: float) -> dict[
     output_path.parent.mkdir(parents=True, exist_ok=True)
     compressed = gzip.compress(raw, mtime=0)
     output_path.write_bytes(compressed)
-    runtime_asset_path = output_path.with_name(output_path.name + ".b64")
-    runtime_asset_path.write_text(base64.b64encode(compressed).decode("ascii"), encoding="ascii")
+    # Serve the deterministic gzip file directly; no Base64 sidecar is needed.
+    output_path.with_name(output_path.name + ".b64").unlink(missing_ok=True)
 
     return {
         "report_version": 2,
@@ -220,9 +219,10 @@ def generate(archive_path: Path, output_path: Path, tolerance_m: float) -> dict[
         "output_file": output_path.name,
         "output_bytes": len(compressed),
         "output_sha256": file_sha256(output_path),
-        "runtime_asset_file": runtime_asset_path.name,
-        "runtime_asset_bytes": runtime_asset_path.stat().st_size,
-        "runtime_asset_sha256": file_sha256(runtime_asset_path),
+        "runtime_asset_encoding": "gzip",
+        "runtime_asset_file": output_path.name,
+        "runtime_asset_bytes": len(compressed),
+        "runtime_asset_sha256": file_sha256(output_path),
         "uncompressed_geojson_bytes": len(raw),
     }
 

@@ -471,7 +471,8 @@ async def test_operating_city_readiness_rejects_invalid_polygon_and_inactive_cat
 def test_admin_spa_connects_india_operating_city_workflows():
     from pathlib import Path
 
-    admin_html = Path("backend/static/admin/index.html").read_text(encoding="utf-8")
+    from backend.tests.admin_assets import read_admin_bundle_source
+    admin_html = read_admin_bundle_source()
     for required_token in (
         "/api/v1/admin/operating-cities",
         "openEditOperatingCityModal",

@@ -1,2 +1,4 @@
-# Authoritative dependencies centralized in backend/requirements.txt
+# Full developer/test environment. Production builds install backend/requirements.txt only.
 -r backend/requirements.txt
+-r backend/requirements-dev.txt
+-r scripts/requirements-gis.txt

@@ -1,4 +1,5 @@
 from pathlib import Path
+from backend.tests.admin_assets import read_admin_bundle_source
 
 
 def _repo_root() -> Path:
@@ -6,7 +7,7 @@ def _repo_root() -> Path:
 
 
 def test_kyc_reviewer_uses_driver_scoped_feed_when_combined_live_feed_is_forbidden():
-    admin_html = (_repo_root() / "backend" / "static" / "admin" / "index.html").read_text(encoding="utf-8")
+    admin_html = read_admin_bundle_source()
     admin_deps = (_repo_root() / "backend" / "api" / "deps.py").read_text(encoding="utf-8")
 
     # The combined feed intentionally remains protected by ride-read permission.
@@ -31,7 +32,7 @@ def test_kyc_reviewer_uses_driver_scoped_feed_when_combined_live_feed_is_forbidd
 
 
 def test_kyc_reviewer_view_does_not_offer_out_of_scope_operational_controls():
-    admin_html = (_repo_root() / "backend" / "static" / "admin" / "index.html").read_text(encoding="utf-8")
+    admin_html = read_admin_bundle_source()
 
     assert 'id="kyc-reviewer-scope-notice"' in admin_html
     assert "driver.duty_status_available: false" not in admin_html

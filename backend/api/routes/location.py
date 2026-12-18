@@ -2,7 +2,6 @@
 Location & Maps API Routes.
 Exposes Features 426-446 for Customer and Chauffeur mobile apps and web clients.
 """
-import base64
 import gzip
 import json
 import math
@@ -32,13 +31,13 @@ from backend.infrastructure.database.session import get_db
 router = APIRouter(prefix="/location", tags=["Location & Maps"])
 
 
-_BIHAR_DISTRICT_DISPLAY_GEOJSON_GZ_B64 = (
+_BIHAR_DISTRICT_DISPLAY_GEOJSON_GZ = (
     Path(__file__).resolve().parents[2]
     / "data"
     / "geofences"
     / "bihar"
     / "soi_display"
-    / "bihar_38_districts_display_epsg4326.geojson.gz.b64"
+    / "bihar_38_districts_display_epsg4326.geojson.gz"
 )
 
 
@@ -49,10 +48,10 @@ _BIHAR_SUBDISTRICT_DISPLAY_ASSET_DIR = (
     / "bihar"
     / "soi_subdistrict_display"
 )
-_BIHAR_SUBDISTRICT_DISPLAY_GEOJSON_GZ_B64_PARTS = tuple(
+_BIHAR_SUBDISTRICT_DISPLAY_GEOJSON_GZ_PARTS = tuple(
     _BIHAR_SUBDISTRICT_DISPLAY_ASSET_DIR
-    / f"bihar_534_subdistricts_display_epsg4326.geojson.gz.b64.part-{index:02d}"
-    for index in range(1, 10)
+    / f"bihar_534_subdistricts_display_epsg4326.geojson.gz.part-{index:02d}"
+    for index in range(1, 8)
 )
 
 
@@ -203,9 +202,7 @@ async def get_bihar_district_display_boundaries():
     approved database service areas.
     """
     try:
-        compressed_base64 = _BIHAR_DISTRICT_DISPLAY_GEOJSON_GZ_B64.read_text(encoding="ascii").strip()
-        compressed = base64.b64decode(compressed_base64, validate=True)
-        payload = gzip.decompress(compressed)
+        payload = gzip.decompress(_BIHAR_DISTRICT_DISPLAY_GEOJSON_GZ.read_bytes())
         payload = _promote_samastipur_simplified_ring_for_display(payload)
     except FileNotFoundError as exc:
         raise HTTPException(
@@ -237,12 +234,8 @@ async def get_bihar_subdistrict_display_boundaries():
     disconnected from booking, serviceability, fares, dispatch and activation.
     """
     try:
-        # Reassemble deterministic text shards byte-for-byte before strict decoding.
-        compressed_base64 = "".join(
-            part.read_text(encoding="ascii").strip()
-            for part in _BIHAR_SUBDISTRICT_DISPLAY_GEOJSON_GZ_B64_PARTS
-        )
-        compressed = base64.b64decode(compressed_base64, validate=True)
+        # Join raw binary chunks; avoid Base64 expansion and text decoding.
+        compressed = b"".join(part.read_bytes() for part in _BIHAR_SUBDISTRICT_DISPLAY_GEOJSON_GZ_PARTS)
         payload = gzip.decompress(compressed)
         document = json.loads(payload)
     except FileNotFoundError as exc:

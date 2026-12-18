@@ -698,7 +698,8 @@ def test_deployment_configs_and_client_auth_wiring():
     assert "**/.env" in dockerignore
     assert "backend/.env" in dockerignore
 
-    admin_html = (root / "backend/static/admin/index.html").read_text(encoding="utf-8")
+    from backend.tests.admin_assets import read_admin_bundle_source
+    admin_html = read_admin_bundle_source()
     assert "/api/v1/admin/session/token" not in admin_html
     assert "/api/v1/auth/admin/password/login" in admin_html
     assert "/api/v1/auth/mfa/challenge-verify" in admin_html
