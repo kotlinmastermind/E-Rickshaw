@@ -7551,14 +7551,21 @@
             }
         }
 
-        // Heartbeat Periodic Sync
+        // WebSocket telemetry drives live map/ride changes. REST is a recovery
+        // snapshot: refresh every minute while the socket is healthy, every 15s
+        // when it is disconnected. Avoid overlapping slow snapshots.
         let heartbeatCounter = 0;
+        let heartbeatInFlight = false;
         async function syncHeartbeat() {
-            // Do not generate unauthenticated live-feed requests while the login
-            // modal is active or the administrator session has expired.
-            if (!STATE.adminToken) return;
+            if (!STATE.adminToken || heartbeatInFlight) return;
+
             heartbeatCounter++;
-            if (heartbeatCounter % 3 === 0) {
+            const socketHealthy = STATE.ws?.readyState === WebSocket.OPEN;
+            const refreshEveryTicks = socketHealthy ? 12 : 3;
+            if (heartbeatCounter % refreshEveryTicks !== 0) return;
+
+            heartbeatInFlight = true;
+            try {
                 if (STATE.adminDataScope === 'kyc') {
                     try {
                         const driverResponse = await fetch('/api/v1/admin/drivers', {
@@ -7577,53 +7584,62 @@
                     }
                     return;
                 }
-                try {
-                    const headers = {};
-                    if (STATE.adminToken) headers['Authorization'] = `Bearer ${STATE.adminToken}`;
-                    const res = await fetch('/api/v1/admin/live-feed', { headers });
-                    if (res.ok) {
-                        const data = await res.json();
-                        if (data.stats) {
-                            STATE.stats = data.stats;
-                            const elOnline = document.getElementById('stat-online-drivers');
-                            if (elOnline) elOnline.innerText = data.stats.online_drivers ?? 0;
-                            const elRides = document.getElementById('stat-active-rides');
-                            if (elRides) elRides.innerText = data.stats.active_rides ?? 0;
-                            const elRev = document.getElementById('stat-revenue');
-                            if (elRev) elRev.innerText = `₹${Number(data.stats.gross_booking_inr ?? 0).toLocaleString()}`;
-                            const elWaiting = document.getElementById('stat-waiting-riders');
-                            if (elWaiting) elWaiting.innerText = data.stats.waiting_riders ?? 0;
-                            const elFilterRiders = document.getElementById('filter-riders-count');
-                            if (elFilterRiders) elFilterRiders.innerText = data.stats.waiting_riders ?? 0;
-                            const elPending = document.getElementById('stat-pending-kyc');
-                            if (elPending) elPending.innerText = data.stats.pending_kyc ?? 0;
-                            const elBadge = document.getElementById('badge-pending-kyc');
-                            if (elBadge) elBadge.innerText = data.stats.pending_kyc ?? 0;
-                            const activeRideBadge = document.getElementById('badge-active-rides-tab');
-                            if (activeRideBadge) activeRideBadge.innerText = data.stats.active_rides ?? 0;
-                            setAdminConnectionStatus('live');
-                        }
-                        STATE.drivers = Array.isArray(data.drivers) ? data.drivers : [];
-                        STATE.riders = Array.isArray(data.riders) ? data.riders : [];
-                        STATE.activeRides = Array.isArray(data.active_rides) ? data.active_rides : [];
-                        STATE.customers = Array.isArray(data.customers) ? data.customers : [];
-                        STATE.categories = Array.isArray(data.tariffs) ? data.tariffs : [];
-                        STATE.vehicleCategories = Array.isArray(data.vehicle_categories) ? data.vehicle_categories : [];
-                        fitMapToLiveEntities();
-                        renderMapMarkers();
-                        renderDriverTable();
-                        renderRidesTable();
-                        renderCustomerTable();
-                        renderTariffCards();
-                    }
-                } catch (e) {
-                    setAdminConnectionStatus('unavailable');
-                }
-            }
 
-            // Map positions are updated only by persisted GPS telemetry.
-            if (STATE.adminDataScope !== 'kyc') {
-                renderMapMarkers();
+                // Keep the permission boundary explicit even if the admin scope
+                // changes while a fallback request is in flight.
+                if (STATE.adminDataScope !== 'kyc') {
+                    try {
+                        const headers = { Authorization: `Bearer ${STATE.adminToken}` };
+                        const res = await fetch('/api/v1/admin/live-feed', { headers });
+                        if (res.ok) {
+                            const data = await res.json();
+                            if (STATE.adminDataScope !== 'kyc') {
+                                if (data.stats) {
+                                    STATE.stats = data.stats;
+                                    const elOnline = document.getElementById('stat-online-drivers');
+                                    if (elOnline) elOnline.innerText = data.stats.online_drivers ?? 0;
+                                    const elRides = document.getElementById('stat-active-rides');
+                                    if (elRides) elRides.innerText = data.stats.active_rides ?? 0;
+                                    const elRev = document.getElementById('stat-revenue');
+                                    if (elRev) elRev.innerText = `₹${Number(data.stats.gross_booking_inr ?? 0).toLocaleString()}`;
+                                    const elWaiting = document.getElementById('stat-waiting-riders');
+                                    if (elWaiting) elWaiting.innerText = data.stats.waiting_riders ?? 0;
+                                    const elFilterRiders = document.getElementById('filter-riders-count');
+                                    if (elFilterRiders) elFilterRiders.innerText = data.stats.waiting_riders ?? 0;
+                                    const elPending = document.getElementById('stat-pending-kyc');
+                                    if (elPending) elPending.innerText = data.stats.pending_kyc ?? 0;
+                                    const elBadge = document.getElementById('badge-pending-kyc');
+                                    if (elBadge) elBadge.innerText = data.stats.pending_kyc ?? 0;
+                                    const activeRideBadge = document.getElementById('badge-active-rides-tab');
+                                    if (activeRideBadge) activeRideBadge.innerText = data.stats.active_rides ?? 0;
+                                    setAdminConnectionStatus('live');
+                                }
+                                STATE.drivers = Array.isArray(data.drivers) ? data.drivers : [];
+                                STATE.riders = Array.isArray(data.riders) ? data.riders : [];
+                                STATE.activeRides = Array.isArray(data.active_rides) ? data.active_rides : [];
+                                STATE.customers = Array.isArray(data.customers) ? data.customers : [];
+                                STATE.categories = Array.isArray(data.tariffs) ? data.tariffs : [];
+                                STATE.vehicleCategories = Array.isArray(data.vehicle_categories) ? data.vehicle_categories : [];
+                                fitMapToLiveEntities();
+                                if (STATE.adminDataScope !== 'kyc') {
+                                    renderMapMarkers();
+                                }
+                                renderDriverTable();
+                                renderRidesTable();
+                                renderCustomerTable();
+                                renderTariffCards();
+                            }
+                        }
+                    } catch (e) {
+                        if (STATE.ws?.readyState !== WebSocket.OPEN) {
+                            setAdminConnectionStatus('unavailable');
+                        } else {
+                            console.warn('Admin REST snapshot unavailable; live WebSocket remains connected.', e);
+                        }
+                    }
+                }
+            } finally {
+                heartbeatInFlight = false;
             }
         }
 

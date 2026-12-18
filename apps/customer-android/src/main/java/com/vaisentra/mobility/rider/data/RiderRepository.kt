@@ -16,8 +16,10 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.MultipartBody
 import okhttp3.Request
@@ -1566,18 +1568,21 @@ object RiderRepository {
     private fun startActiveRideSyncLoop(rideId: String) {
         activeRideSyncJob?.cancel()
         activeRideSyncJob = scope.launch {
-            var lastPollElapsedMs = monotonicClockMs()
             while (_activeRide.value != null &&
                 _activeRide.value?.status?.trim()?.uppercase() !in listOf("COMPLETED", "CANCELLED", "EXPIRED")
             ) {
-                kotlinx.coroutines.delay(4000L)
-                val nowElapsed = monotonicClockMs()
-                if (RiderWebSocketClient.isRideTrackingConnected(rideId) &&
-                    (nowElapsed - lastPollElapsedMs) < 45_000L
-                ) {
-                    continue
-                }
-                lastPollElapsedMs = nowElapsed
+                // Wait on socket state instead of waking every 4 seconds while the
+                // live stream is healthy. Keep a short REST recovery cadence offline.
+                val socketConnected = RiderWebSocketClient.connectedRideId.value == rideId
+                val waitMs = if (socketConnected) 45_000L else 4_000L
+                val connectionChanged = withTimeoutOrNull(waitMs) {
+                    RiderWebSocketClient.connectedRideId.first {
+                        (it == rideId) != socketConnected
+                    }
+                    true
+                } ?: false
+                if (connectionChanged) continue
+
                 try {
                     val prev = _activeRide.value
                     val res = NetworkClient.apiService.getActiveRide()

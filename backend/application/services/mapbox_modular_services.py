@@ -581,6 +581,8 @@ class LiveRideTrackingService:
 
 
 class GeofenceService:
+    DWELL_EVENT_COOLDOWN_SECONDS = 60
+
     @staticmethod
     async def evaluate_geofences(
         db: AsyncSession,
@@ -606,22 +608,50 @@ class GeofenceService:
         res = await db.execute(stmt)
         zones = res.scalars().all()
 
-        events = []
-        for zone in zones:
-            if (
-                str(zone.zone_type or "").strip().upper() == "SERVICE_AREA"
-                and str(getattr(zone, "workflow_status", "") or "").strip().upper() != "ACTIVE"
-            ):
-                from fastapi import HTTPException
-                raise HTTPException(
-                    status_code=503,
-                    detail=f"Active service area '{zone.name}' has inconsistent approval state; telemetry checks are blocked.",
-                )
-            try:
-                polygon = parse_stored_geometry(zone.coordinates_json)
-                is_inside = point_in_polygon(latitude, longitude, polygon)
+        events: List[Dict[str, Any]] = []
+        reserved_keys: List[str] = []
+        records_to_persist = 0
+        try:
+            for zone in zones:
+                if (
+                    str(zone.zone_type or "").strip().upper() == "SERVICE_AREA"
+                    and str(getattr(zone, "workflow_status", "") or "").strip().upper() != "ACTIVE"
+                ):
+                    from fastapi import HTTPException
+                    raise HTTPException(
+                        status_code=503,
+                        detail=f"Active service area '{zone.name}' has inconsistent approval state; telemetry checks are blocked.",
+                    )
+                try:
+                    polygon = parse_stored_geometry(zone.coordinates_json)
+                    is_inside = point_in_polygon(latitude, longitude, polygon)
 
-                if is_inside:
+                    if not is_inside:
+                        continue
+
+                    # Preserve the response contract: callers still receive every
+                    # matching zone, even when its audit write is rate-limited.
+                    events.append({
+                        "zone_id": zone.id,
+                        "zone_name": zone.name,
+                        "zone_type": zone.zone_type,
+                        "surge_multiplier": zone.surge_multiplier
+                    })
+
+                    # GPS arrives every few seconds. Persist a DWELL observation at most
+                    # once per driver/zone/ride per minute instead of writing duplicates.
+                    ride_scope = ride_id or "no-active-ride"
+                    cooldown_key = f"geofence:dwell:{driver_id}:{zone.id}:{ride_scope}"
+                    reserved = await redis_client.set(
+                        cooldown_key,
+                        datetime.now(timezone.utc).isoformat(),
+                        ex=GeofenceService.DWELL_EVENT_COOLDOWN_SECONDS,
+                        nx=True,
+                    )
+                    if not reserved:
+                        continue
+                    reserved_keys.append(cooldown_key)
+
                     ev = GeofenceEvent(
                         driver_id=driver_id,
                         zone_id=zone.id,
@@ -632,25 +662,31 @@ class GeofenceService:
                         recorded_at=datetime.now(timezone.utc)
                     )
                     db.add(ev)
-                    events.append({
-                        "zone_id": zone.id,
-                        "zone_name": zone.name,
-                        "zone_type": zone.zone_type,
-                        "surge_multiplier": zone.surge_multiplier
-                    })
-            except (TypeError, ValueError, KeyError, json.JSONDecodeError) as exc:
-                from fastapi import HTTPException
-                raise HTTPException(
-                    status_code=503,
-                    detail=f"Active geofence '{zone.name}' has invalid polygon data; telemetry geofence checks are blocked.",
-                ) from exc
+                    records_to_persist += 1
+                except (TypeError, ValueError, KeyError, json.JSONDecodeError) as exc:
+                    from fastapi import HTTPException
+                    raise HTTPException(
+                        status_code=503,
+                        detail=f"Active geofence '{zone.name}' has invalid polygon data; telemetry geofence checks are blocked.",
+                    ) from exc
 
-        if events:
-            await db.commit()
+            if records_to_persist:
+                await db.commit()
+        except Exception:
+            # Do not leave a cooldown reservation behind if the DB write failed.
+            for key in reserved_keys:
+                try:
+                    await redis_client.delete(key)
+                except Exception:
+                    logger.warning("Could not release geofence cooldown after persistence failure.")
+            raise
+
         return events
 
 
 class RouteDeviationService:
+    ALERT_EVENT_COOLDOWN_SECONDS = 60
+
     @staticmethod
     async def check_route_deviation(
         db: AsyncSession,
@@ -667,13 +703,26 @@ class RouteDeviationService:
         if not route:
             return None
 
+        cooldown_key: Optional[str] = None
         try:
             pts = json.loads(route.waypoints_json)
             if not pts:
                 return None
 
-            # Min distance to any point along the route
-            min_dist_m = min([haversine_km(current_lat, current_lng, p["latitude"], p["longitude"]) * 1000.0 for p in pts])
+            # Avoid allocating a distance list for every GPS ping. Stop as soon as
+            # any route point is within tolerance; a deviation needs the full minimum.
+            min_dist_m = float("inf")
+            for point in pts:
+                distance_m = haversine_km(
+                    current_lat,
+                    current_lng,
+                    point["latitude"],
+                    point["longitude"],
+                ) * 1000.0
+                if distance_m <= threshold_meters:
+                    return None
+                if distance_m < min_dist_m:
+                    min_dist_m = distance_m
 
             if min_dist_m > threshold_meters:
                 sev = "CRITICAL" if min_dist_m > 500.0 else "WARNING"
@@ -687,11 +736,28 @@ class RouteDeviationService:
                     resolved=False,
                     recorded_at=datetime.now(timezone.utc)
                 )
+
+                # Bound repeat alert writes per severity/ride. Return the current
+                # deviation snapshot on suppressed writes so API callers still see it.
+                cooldown_key = f"route-deviation:event:{ride_id}:{sev}"
+                reserved = await redis_client.set(
+                    cooldown_key,
+                    event.recorded_at.isoformat(),
+                    ex=RouteDeviationService.ALERT_EVENT_COOLDOWN_SECONDS,
+                    nx=True,
+                )
+                if not reserved:
+                    return event
+
                 db.add(event)
                 await db.commit()
-                await db.refresh(event)
                 return event
         except Exception as e:
+            if cooldown_key:
+                try:
+                    await redis_client.delete(cooldown_key)
+                except Exception:
+                    logger.warning("Could not release route-deviation cooldown after persistence failure.")
             logger.warning(f"Error checking route deviation: {e}")
 
         return None
