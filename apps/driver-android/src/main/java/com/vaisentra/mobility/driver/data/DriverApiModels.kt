@@ -1072,6 +1072,8 @@ data class RoutePointDto(
 data class NavigationGuidanceResponseDto(
     @SerializedName("success") val success: Boolean? = null,
     @SerializedName("provider_mode") val providerMode: String? = null,
+    @SerializedName("vehicle_mode") val vehicleMode: String? = null,
+    @SerializedName("vehicle_profile_accuracy") val vehicleProfileAccuracy: String? = null,
     @SerializedName("distance_km") val distanceKm: Double? = null,
     @SerializedName("duration_minutes") val durationMinutes: Double? = null,
     @SerializedName("polyline") val polyline: String? = null,
