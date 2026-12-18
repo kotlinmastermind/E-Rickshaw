@@ -1276,9 +1276,9 @@ fun DriverPreferencesScreen(onNavigate: (String) -> Unit) {
                 ) {
                     Button(
                         onClick = {
-                            if (DriverNetworkClient.switchServer(DriverNetworkClient.CLOUD_RENDER_URL)) {
+                            if (DriverNetworkClient.switchServer(DriverNetworkClient.DEFAULT_RENDER_URL)) {
                                 currentServerUrl = DriverNetworkClient.baseUrl
-                                DriverDialogController.showToast("Switched to Cloud (Render)")
+                                DriverDialogController.showToast("Switched to QA Backend")
                             }
                         },
                         modifier = Modifier.weight(1f),
@@ -1288,7 +1288,7 @@ fun DriverPreferencesScreen(onNavigate: (String) -> Unit) {
                         shape = RoundedCornerShape(8.dp)
                     ) {
                         Text(
-                            text = "Cloud (Render)",
+                            text = "QA Backend",
                             fontSize = 11.sp,
                             color = if (currentServerUrl.contains("render") || currentServerUrl.contains("vaisentratechnologies")) Color.Black else PilotTextWhite
                         )
