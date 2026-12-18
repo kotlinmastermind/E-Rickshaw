@@ -2,6 +2,9 @@ package com.vaisentra.mobility.rider.feature.booking
 
 import android.Manifest
 import android.content.Context
+import android.content.Intent
+import android.content.ActivityNotFoundException
+import android.speech.RecognizerIntent
 import android.content.pm.PackageManager
 import android.graphics.BitmapFactory
 import android.location.Location
@@ -102,7 +105,10 @@ internal data class RoadRouteOptionData(
 )
 
 internal data class RoadRoutePreviewData(
-    val routes: List<RoadRouteOptionData>
+    val routes: List<RoadRouteOptionData>,
+    val provider: String? = null,
+    val vehicleMode: String? = null,
+    val vehicleProfileAccuracy: String? = null
 ) {
     val points: List<Point> get() = routes.firstOrNull()?.points.orEmpty()
     val distanceKm: Double? get() = routes.firstOrNull()?.distanceKm
@@ -119,7 +125,8 @@ internal object BookingLocationBridge {
         originLng: Double,
         destLat: Double,
         destLng: Double,
-        stops: List<IntermediateStopInput> = emptyList()
+        stops: List<IntermediateStopInput> = emptyList(),
+        vehicleCategoryCode: String = "E_RICKSHAW_STANDARD"
     ): RoadRoutePreviewData? = withContext(Dispatchers.IO) {
         if (!NativeLocationEvaluator.isValidCoordinate(originLat, originLng) ||
             !NativeLocationEvaluator.isValidCoordinate(destLat, destLng)
@@ -138,7 +145,8 @@ internal object BookingLocationBridge {
                     origin_lng = originLng,
                     destination_lat = destLat,
                     destination_lng = destLng,
-                    intermediate_stops = validStopPoints.takeIf { it.isNotEmpty() }
+                    intermediate_stops = validStopPoints.takeIf { it.isNotEmpty() },
+                    vehicle_category_code = vehicleCategoryCode
                 )
             ).let { result -> if (result.isSuccessful) result.body() else null }
         }.getOrNull() ?: return@withContext null
@@ -175,7 +183,12 @@ internal object BookingLocationBridge {
             )
         }
         if (routes.isEmpty()) return@withContext null
-        RoadRoutePreviewData(routes = routes)
+        RoadRoutePreviewData(
+            routes = routes,
+            provider = response.provider,
+            vehicleMode = response.vehicleMode,
+            vehicleProfileAccuracy = response.vehicleProfileAccuracy
+        )
     }
 
 
@@ -1440,6 +1453,48 @@ fun DestinationSearchScreen(onNavigate: (String) -> Unit) {
     var searchResults by remember { mutableStateOf<List<MapSearchResult>>(emptyList()) }
     var isSearching by remember { mutableStateOf(false) }
     var isRetrieving by remember { mutableStateOf(false) }
+    var voiceSearchError by remember { mutableStateOf<String?>(null) }
+    var voiceLanguage by remember { mutableStateOf("hi-IN") }
+
+    val voiceSearchLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { activityResult ->
+        val spokenText = if (activityResult.resultCode == android.app.Activity.RESULT_OK) {
+            activityResult.data
+                ?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)
+                ?.firstOrNull()
+                ?.trim()
+        } else {
+            null
+        }
+        if (!spokenText.isNullOrBlank()) {
+            query = spokenText
+            voiceSearchError = null
+            sessionToken = UUID.randomUUID().toString()
+        } else if (activityResult.resultCode == android.app.Activity.RESULT_OK) {
+            voiceSearchError = "Voice could not be understood. Please try again."
+        }
+    }
+
+    fun startVoiceDestinationSearch() {
+        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE, voiceLanguage)
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, voiceLanguage)
+            putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 5)
+            putExtra(
+                RecognizerIntent.EXTRA_PROMPT,
+                if (voiceLanguage == "hi-IN") "बोलकर गंतव्य खोजें" else "Speak your destination"
+            )
+        }
+        try {
+            voiceSearchLauncher.launch(intent)
+        } catch (_: ActivityNotFoundException) {
+            voiceSearchError = "Voice search is unavailable on this device."
+        } catch (_: Exception) {
+            voiceSearchError = "Could not start voice search. Please type the destination."
+        }
+    }
 
     val placeTypeFilters = listOf(
         "ALL" to "All",
@@ -1518,7 +1573,7 @@ fun DestinationSearchScreen(onNavigate: (String) -> Unit) {
     ) {
         NeoHeader(
             title = "Where To?",
-            subtitle = "Mapbox Search Box & Verified Indian Places",
+            subtitle = "OpenStreetMap + Verified Local Places",
             onBack = { onNavigate("map_home") }
         )
         Spacer(modifier = Modifier.height(10.dp))
@@ -1589,6 +1644,34 @@ fun DestinationSearchScreen(onNavigate: (String) -> Unit) {
                         ),
                         modifier = Modifier.weight(1f)
                     )
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(SurfaceElevated)
+                            .clickable {
+                                voiceLanguage = if (voiceLanguage == "hi-IN") "en-IN" else "hi-IN"
+                                voiceSearchError = null
+                            }
+                            .padding(horizontal = 8.dp, vertical = 10.dp)
+                    ) {
+                        Text(
+                            text = if (voiceLanguage == "hi-IN") "हि" else "EN",
+                            color = ElectricCyan,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .size(40.dp)
+                            .clip(CircleShape)
+                            .background(SapphireGlow)
+                            .clickable { startVoiceDestinationSearch() }
+                            .semantics { contentDescription = "Search destination by voice" },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(text = "🎙️", fontSize = 18.sp)
+                    }
                     if (query.isNotEmpty()) {
                         Text(
                             text = "✕",
@@ -1635,7 +1718,13 @@ fun DestinationSearchScreen(onNavigate: (String) -> Unit) {
             }
         }
 
-        Spacer(modifier = Modifier.height(14.dp))
+        Text(
+            text = voiceSearchError ?: "Map data © OpenStreetMap contributors • Geoapify",
+            color = if (voiceSearchError != null) AmberGold else TextMuted,
+            fontSize = 10.sp,
+            modifier = Modifier.fillMaxWidth()
+        )
+        Spacer(modifier = Modifier.height(10.dp))
 
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -1643,7 +1732,7 @@ fun DestinationSearchScreen(onNavigate: (String) -> Unit) {
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
-                text = if (query.trim().length < 2) "Saved Places" else "Suggested Places",
+                text = if (query.trim().length < 2) "Saved Places" else "Matching local places",
                 color = TextMuted,
                 fontSize = 12.sp,
                 fontWeight = FontWeight.Bold,
@@ -1706,7 +1795,10 @@ fun DestinationSearchScreen(onNavigate: (String) -> Unit) {
                                     }
                                     Spacer(modifier = Modifier.height(2.dp))
                                     Text(
-                                        text = place.fullAddress,
+                                        text = place.fullAddress.ifBlank {
+                                            listOfNotNull(place.city, place.district, place.state, place.pincode)
+                                                .joinToString(", ")
+                                        },
                                         color = ElectricCyan,
                                         fontSize = 11.sp,
                                         maxLines = 2,
@@ -2193,6 +2285,7 @@ fun VehicleFareMatrixScreen(onNavigate: (String) -> Unit) {
     var selectedCategory by remember(bookingDraft.selectedCategoryCode) {
         mutableStateOf(bookingDraft.selectedCategoryCode)
     }
+    var routedCategory by remember { mutableStateOf<String?>(null) }
     var fareComparisons by remember { mutableStateOf<List<com.vaisentra.mobility.rider.data.VehicleFareComparisonDto>>(emptyList()) }
     var routePreview by remember { mutableStateOf<RoadRoutePreviewData?>(null) }
     var selectedRouteIndex by remember { mutableIntStateOf(bookingDraft.selectedRouteIndex) }
@@ -2262,11 +2355,17 @@ fun VehicleFareMatrixScreen(onNavigate: (String) -> Unit) {
         bookingDraft.destinationLng,
         bookingDraft.destinationAddress,
         bookingDraft.stops,
+        selectedCategory,
         retryTrigger
     ) {
         fareComparisons = emptyList()
         routePreview = null
-        val initialRouteIdx = bookingDraft.selectedRouteIndex.coerceIn(0, 2)
+        val categoryChanged = routedCategory != null && routedCategory != selectedCategory
+        routedCategory = selectedCategory
+        val initialRouteIdx = if (categoryChanged) 0 else bookingDraft.selectedRouteIndex.coerceIn(0, 2)
+        if (categoryChanged) {
+            RiderRepository.selectRouteOption(routeIndex = 0)
+        }
         selectedRouteIndex = initialRouteIdx
         comparedRouteIndex = initialRouteIdx
         roadRouteError = null
@@ -2288,7 +2387,8 @@ fun VehicleFareMatrixScreen(onNavigate: (String) -> Unit) {
                     originLng = bookingDraft.pickupLng,
                     destLat = bookingDraft.destinationLat,
                     destLng = bookingDraft.destinationLng,
-                    stops = bookingDraft.stops
+                    stops = bookingDraft.stops,
+                    vehicleCategoryCode = selectedCategory.ifBlank { "E_RICKSHAW_STANDARD" }
                 )
             }
             val fareRequest = async(Dispatchers.IO) {
@@ -2459,6 +2559,20 @@ fun VehicleFareMatrixScreen(onNavigate: (String) -> Unit) {
                             textColor = AmberGold
                         )
                     }
+                }
+                if (routePreview?.provider == "GEOAPIFY_OSM_ROUTING") {
+                    Text(
+                        text = buildString {
+                            append("Road data © OpenStreetMap contributors • Geoapify")
+                            if (routePreview?.vehicleProfileAccuracy == "APPROXIMATION_E_RICKSHAW") {
+                                append(" • E-Rickshaw uses scooter-profile approximation")
+                            }
+                        },
+                        color = TextMuted,
+                        fontSize = 9.sp,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
                 if (!isLoading && routeOptions.size > 1) {
                     Text(
