@@ -477,7 +477,7 @@ data class MapSearchRequest(
     val proximity_lng: Double? = null,
     val session_token: String? = null,
     val place_type: String? = null,
-    val limit: Int = 8
+    val limit: Int = 20
 )
 
 data class MapSuggestRequest(
@@ -486,7 +486,7 @@ data class MapSuggestRequest(
     val proximity_lat: Double? = null,
     val proximity_lng: Double? = null,
     val place_type: String? = null,
-    val limit: Int = 8
+    val limit: Int = 20
 )
 
 data class MapSuggestResponse(
@@ -516,7 +516,11 @@ data class MapSearchResult(
     @SerializedName("provider") val provider: String? = null,
     @SerializedName("is_verified") val isVerified: Boolean = false,
     @SerializedName("requires_retrieve") val requiresRetrieve: Boolean = false,
-    @SerializedName("distance_km") val distanceKm: Double? = null
+    @SerializedName("distance_km") val distanceKm: Double? = null,
+    @SerializedName("match_confidence") val matchConfidence: Double? = null,
+    @SerializedName("match_type") val matchType: String? = null,
+    @SerializedName("match_quality") val matchQuality: String? = null,
+    @SerializedName("aliases") val aliases: List<String> = emptyList()
 ) {
     val full_address: String get() = fullAddress
     val place_type: String? get() = placeType
@@ -534,7 +538,8 @@ data class MapRoutePreviewRequest(
     val origin_lng: Double,
     val destination_lat: Double,
     val destination_lng: Double,
-    val intermediate_stops: List<RoutePointDto>? = null
+    val intermediate_stops: List<RoutePointDto>? = null,
+    val vehicle_category_code: String = "E_RICKSHAW_STANDARD"
 )
 
 data class RoutePointDto(
@@ -556,7 +561,8 @@ data class MapRouteOptionDto(
     @SerializedName("distance_km") val distanceKm: Double = 0.0,
     @SerializedName("duration_minutes") val durationMinutes: Double = 0.0,
     @SerializedName("points") val points: List<RoutePointDto> = emptyList(),
-    @SerializedName("provider") val provider: String? = null
+    @SerializedName("provider") val provider: String? = null,
+    @SerializedName("vehicle_mode") val vehicleMode: String? = null
 )
 
 data class MapRoutePreviewResponse(
@@ -567,6 +573,8 @@ data class MapRoutePreviewResponse(
     @SerializedName("points") val points: List<RoutePointDto> = emptyList(),
     @SerializedName("steps") val steps: List<RouteStepDto> = emptyList(),
     @SerializedName("provider") val provider: String? = null,
+    @SerializedName("vehicle_mode") val vehicleMode: String? = null,
+    @SerializedName("vehicle_profile_accuracy") val vehicleProfileAccuracy: String? = null,
     @SerializedName("coordinates") val coordinates: List<List<Double>>? = null,
     @SerializedName("routes") val routes: List<MapRouteOptionDto> = emptyList()
 ) {
