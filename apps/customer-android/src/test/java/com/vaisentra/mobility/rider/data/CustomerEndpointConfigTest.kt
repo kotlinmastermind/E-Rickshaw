@@ -29,9 +29,9 @@ import retrofit2.Response
 class CustomerEndpointConfigTest {
 
     @Test
-    fun `devFlavorUsesDeployedRenderBackendByDefault`() {
+    fun `devFlavorUsesIsolatedQaBackendByDefault`() {
         if (BuildConfig.FLAVOR == "dev") {
-            assertEquals("https://e-rickshaw-z32z.onrender.com/", BuildConfig.API_BASE_URL)
+            assertEquals("https://e-rickshaw-qa-api-5gdv.onrender.com/", BuildConfig.API_BASE_URL)
         }
         assertTrue(BuildConfig.API_BASE_URL.endsWith("/"))
         assertTrue(BuildConfig.API_BASE_URL.startsWith("https://"))

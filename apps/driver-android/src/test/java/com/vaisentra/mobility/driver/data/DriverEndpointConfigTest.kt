@@ -17,15 +17,22 @@ import org.junit.Test
 class DriverEndpointConfigTest {
 
     @Test
-    fun `devFlavorUsesSameDeployedRenderBackendAsCustomerByDefault`() {
+    fun `devFlavorUsesSameIsolatedQaBackendAsCustomerByDefault`() {
         if (BuildConfig.FLAVOR == "dev") {
-            assertEquals("https://e-rickshaw-z32z.onrender.com/", BuildConfig.API_BASE_URL)
-            assertEquals("https://e-rickshaw-z32z.onrender.com/", DriverNetworkClient.DEFAULT_RENDER_URL)
+            assertEquals("https://e-rickshaw-qa-api-5gdv.onrender.com/", BuildConfig.API_BASE_URL)
+            assertEquals("https://e-rickshaw-qa-api-5gdv.onrender.com/", DriverNetworkClient.DEFAULT_RENDER_URL)
         }
         assertEquals(
             DriverNetworkClient.normalizeBaseUrl(BuildConfig.API_BASE_URL),
             DriverNetworkClient.resolveStartupBaseUrl(BuildConfig.API_BASE_URL)
         )
+    }
+
+    @Test
+    fun `stagingFlavorUsesIsolatedQaBackend`() {
+        if (BuildConfig.FLAVOR == "staging") {
+            assertEquals("https://e-rickshaw-qa-api-5gdv.onrender.com/", BuildConfig.API_BASE_URL)
+        }
     }
 
     @Test
@@ -100,7 +107,7 @@ class DriverEndpointConfigTest {
         assertFalse(DriverNetworkClient.canSwitchServer(isDebug = false, flavor = "dev"))
 
         assertFalse(DriverNetworkClient.switchServer("ftp://invalid-host"))
-        assertEquals("https://e-rickshaw-z32z.onrender.com/", DriverNetworkClient.normalizeBaseUrl("https://e-rickshaw-z32z.onrender.com"))
+        assertEquals("https://e-rickshaw-qa-api-5gdv.onrender.com/", DriverNetworkClient.normalizeBaseUrl("https://e-rickshaw-qa-api-5gdv.onrender.com"))
     }
 
     @Test
@@ -132,7 +139,7 @@ class DriverEndpointConfigTest {
             .build()
 
         val req = Request.Builder()
-            .url("https://e-rickshaw-z32z.onrender.com/api/v1/drivers/+919876543210/status?token=secret")
+            .url("https://e-rickshaw-qa-api-5gdv.onrender.com/api/v1/drivers/+919876543210/status?token=secret")
             .header("Authorization", "Bearer driver-secret-token")
             .get()
             .build()
@@ -142,7 +149,7 @@ class DriverEndpointConfigTest {
         }
 
         assertEquals(1, infoLogs.size)
-        assertTrue(infoLogs[0].startsWith("HTTP GET e-rickshaw-z32z.onrender.com/api/v1/drivers/<redacted>/status -> 200 ("))
+        assertTrue(infoLogs[0].startsWith("HTTP GET e-rickshaw-qa-api-5gdv.onrender.com/api/v1/drivers/<redacted>/status -> 200 ("))
         assertTrue(infoLogs[0].contains("cid=drv-corr-77"))
         assertFalse(infoLogs[0].contains("9876543210"))
         assertFalse(infoLogs[0].contains("driver-secret-token"))
