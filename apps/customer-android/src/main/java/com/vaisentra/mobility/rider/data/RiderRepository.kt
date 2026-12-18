@@ -1126,65 +1126,47 @@ object RiderRepository {
         }
         val hasValidProx = proximityLat != null && proximityLng != null &&
             NativeLocationEvaluator.isValidCoordinate(proximityLat, proximityLng)
-        val validProxLat = if (hasValidProx) proximityLat else null
-        val validProxLng = if (hasValidProx) proximityLng else null
         val sessionToken = UUID.randomUUID().toString()
 
         val directResults = searchPlaces(
             query = cleanQuery,
             sessionToken = sessionToken,
-            proximityLat = validProxLat,
-            proximityLng = validProxLng
+            proximityLat = if (hasValidProx) proximityLat else null,
+            proximityLng = if (hasValidProx) proximityLng else null
         )
-        for (candidate in directResults) {
-            if (candidate.hasValidCoordinates) {
-                return Result.success(candidate)
-            }
-            if (candidate.mapboxId.isNotBlank()) {
-                val retrieved = retrievePlaceDetails(candidate.mapboxId, sessionToken)
-                if (retrieved != null && retrieved.hasValidCoordinates) {
-                    return Result.success(retrieved)
-                }
-            }
+        val strictMatches = directResults.filter {
+            it.matchQuality in setOf("EXACT", "EXACT_ALIAS", "SPELLING_VARIANT")
         }
-
-        // Secondary Geocoding Provider (OpenStreetMap Nominatim for Indian Landmarks)
-        return try {
-            val encoded = java.net.URLEncoder.encode(cleanQuery, "UTF-8")
-            val urlStr = "https://nominatim.openstreetmap.org/search?q=$encoded&format=json&limit=1&countrycodes=in"
-            val req = Request.Builder()
-                .url(urlStr)
-                .header("User-Agent", "RiderGo-App/1.0")
-                .build()
-            val bodyText = NetworkClient.newDirectClient(6, 6, false).newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) return@use ""
-                resp.body?.string().orEmpty()
-            }
-            if (bodyText.isNotBlank()) {
-                val arr = JsonParser.parseString(bodyText).asJsonArray
-                if (arr.size() > 0) {
-                    val first = arr.get(0).asJsonObject
-                    val lat = first.get("lat")?.asString?.toDoubleOrNull() ?: 0.0
-                    val lng = first.get("lon")?.asString?.toDoubleOrNull() ?: 0.0
-                    val displayName = first.get("display_name")?.asString ?: cleanQuery
-                    if (NativeLocationEvaluator.isValidCoordinate(lat, lng)) {
-                        return Result.success(
-                            MapSearchResult(
-                                name = cleanQuery,
-                                fullAddress = displayName,
-                                latitude = lat,
-                                longitude = lng,
-                                provider = "OSM_NOMINATIM_FALLBACK"
-                            )
+        return when (strictMatches.size) {
+            1 -> {
+                val candidate = strictMatches.single()
+                val resolved = if (candidate.hasValidCoordinates) {
+                    candidate
+                } else if (candidate.mapboxId.isNotBlank()) {
+                    retrievePlaceDetails(candidate.mapboxId, sessionToken)
+                } else {
+                    null
+                }
+                if (resolved != null && resolved.hasValidCoordinates) {
+                    Result.success(resolved)
+                } else {
+                    Result.failure(
+                        IllegalStateException(
+                            "The exact match has no verified coordinates. Choose another suggestion or pin the destination on the map."
                         )
-                    }
+                    )
                 }
             }
-            Result.failure(IllegalStateException("Could not find coordinates for \"$cleanQuery\". Please select a suggested place."))
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            Result.failure(IllegalStateException("Unable to resolve \"$cleanQuery\". Please check your connection or select a suggested place.", e))
+            in 2..Int.MAX_VALUE -> Result.failure(
+                IllegalStateException(
+                    "More than one place matches \"$cleanQuery\". Add its area/city name or pin the exact destination on the map."
+                )
+            )
+            else -> Result.failure(
+                IllegalStateException(
+                    "No exact place match was verified for \"$cleanQuery\". Choose a suggested place or pin the destination on the map."
+                )
+            )
         }
     }
 
