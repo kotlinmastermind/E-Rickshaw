@@ -335,7 +335,7 @@ class CustomerBookingAndOtpUiTest {
             }
         }
 
-        composeRule.onNodeWithText("Enter drop landmark, village, hospital, pincode...").performTextInput("AIIMS Patna")
+        composeRule.onNodeWithText("Search shop, chowk, street, lane, mohalla, landmark...").performTextInput("AIIMS Patna")
         Espresso.closeSoftKeyboard()
         composeRule.waitUntil(45000) {
             composeRule.onAllNodesWithText("All India Institute of Medical Sciences, Phulwari Sharif, Patna 801507").fetchSemanticsNodes().isNotEmpty()

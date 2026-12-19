@@ -18,14 +18,15 @@ from backend.domain.models import (
     AuditLog
 )
 from backend.application.services.fare_service import FareService
-from backend.integrations.maps.provider import get_maps_provider
+from backend.application.services.mapbox_modular_services import MapRoutingService
+from backend.application.services.vehicle_routing import resolve_vehicle_class
+from backend.integrations.maps.provider import RouteDetails
 
 logger = logging.getLogger("backend.pools")
 
 class PoolService:
     def __init__(self, db: AsyncSession):
         self.db = db
-        self.maps_provider = get_maps_provider()
         self.fare_service = FareService(db)
 
     async def calculate_shared_fare_estimate(
@@ -176,10 +177,40 @@ class PoolService:
                 stops_by_trip.setdefault(stop.pooled_trip_id, []).append(stop)
 
         sem = asyncio.Semaphore(5)
+        vehicle_class = resolve_vehicle_class(f"{category.code} {category.name}")
+        expected_provider = f"VALHALLA_OSM_{vehicle_class.upper()}"
 
-        async def _bounded_get_route(lat1: float, lng1: float, lat2: float, lng2: float):
+        async def _bounded_get_route(lat1: float, lng1: float, lat2: float, lng2: float) -> RouteDetails:
             async with sem:
-                return await self.maps_provider.get_route(lat1, lng1, lat2, lng2)
+                result = await MapRoutingService().calculate_route(
+                    origin=(lat1, lng1),
+                    destination=(lat2, lng2),
+                    alternatives=False,
+                    allow_estimated_fallback=False,
+                    vehicle_class=vehicle_class,
+                )
+                points = result.get("points") if isinstance(result, dict) else None
+                if (
+                    not isinstance(result, dict)
+                    or result.get("success") is not True
+                    or result.get("provider") != expected_provider
+                    or not isinstance(points, list)
+                    or len(points) < 2
+                ):
+                    raise HTTPException(
+                        status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                        detail="Vehicle-aware OSM routing is unavailable for shared-pool matching.",
+                    )
+                return RouteDetails(
+                    distance_km=float(result.get("distance_km") or 0.0),
+                    duration_minutes=float(result.get("duration_minutes") or 0.0),
+                    polyline=str(result.get("polyline") or ""),
+                    provider=expected_provider,
+                    traffic_aware=False,
+                    route_label=str(result.get("route_label") or "Verified vehicle-access route"),
+                    points=points,
+                    steps=result.get("steps") if isinstance(result.get("steps"), list) else [],
+                )
 
         route_tasks = []
         trips_needing_routes: List[PooledTrip] = []

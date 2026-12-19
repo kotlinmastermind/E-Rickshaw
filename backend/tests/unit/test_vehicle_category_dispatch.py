@@ -4,6 +4,7 @@ saves to the database with the exact requested category, and dispatches only to
 eligible drivers of that specific vehicle category.
 """
 import uuid
+from unittest.mock import AsyncMock
 import pytest
 from datetime import datetime, timezone
 from sqlalchemy import select
@@ -19,6 +20,66 @@ from backend.domain.models import (
 from backend.application.services.smart_dispatch_service import SmartDispatchService
 from backend.application.services.live_location_service import LiveLocationService
 from backend.application.services.ride_service import RideService
+
+
+@pytest.fixture(autouse=True)
+def mock_vehicle_aware_routes_and_etas(monkeypatch):
+    """Tests exercise category propagation; provider I/O is deterministic."""
+    from backend.application.services.mapbox_modular_services import MapRoutingService
+    from backend.application.services.road_eta_service import road_eta_service
+    from backend.application.services.vehicle_routing import resolve_vehicle_class
+
+    async def fake_route(
+        _service,
+        origin,
+        destination,
+        intermediate_stops=None,
+        *,
+        alternatives=False,
+        allow_estimated_fallback=True,
+        vehicle_class="car",
+    ):
+        resolved = resolve_vehicle_class(vehicle_class)
+        points = [
+            {"latitude": float(lat), "longitude": float(lng)}
+            for lat, lng in [origin, *(intermediate_stops or []), destination]
+        ]
+        route = {
+            "distance_km": 2.8,
+            "duration_minutes": 9.0,
+            "polyline": "vehicle-category-test-route",
+            "provider": f"VALHALLA_OSM_{resolved.upper()}",
+            "route_label": "Verified vehicle-access test route",
+            "points": points,
+            "steps": [],
+            "vehicle_class": resolved,
+            "attribution": "© OpenStreetMap contributors",
+        }
+        return {
+            **route,
+            "success": True,
+            "routes": [{**route, "route_index": 0}],
+            "alternatives": [],
+        }
+
+    async def fake_eta(*, driver_lat, driver_lng, pickup_lat, pickup_lng, vehicle_class="e_rickshaw"):
+        resolved = resolve_vehicle_class(vehicle_class)
+        return {
+            "distance_km": 2.8,
+            "duration_minutes": 9.0,
+            "duration_seconds": 540,
+            "provider": f"VALHALLA_OSM_{resolved.upper()}",
+            "vehicle_class": resolved,
+            "is_road_network_routed": True,
+            "is_approximate_fallback": False,
+        }
+
+    monkeypatch.setattr(MapRoutingService, "calculate_route", fake_route)
+    monkeypatch.setattr(
+        road_eta_service,
+        "compute_pickup_eta",
+        AsyncMock(side_effect=fake_eta),
+    )
 
 
 @pytest.mark.asyncio

@@ -25,7 +25,7 @@ from backend.infrastructure.cache.redis_client import redis_client
 
 
 @pytest.mark.asyncio
-async def test_driver_cannot_receive_two_conflicting_offers(db_session):
+async def test_driver_cannot_receive_two_conflicting_offers(db_session, verified_vehicle_routing):
     """
     Task 4: Concurrency Check 1.
     When two rides simultaneously request dispatch in the same H3 hex,

@@ -161,12 +161,24 @@ async def get_nearby_drivers(
     if not candidates:
         return {"drivers": [], "total_count": 0, "pickup_cell": h3_service.get_h3_cell(latitude, longitude)}
 
-    # Enrich with road ETA
+    # Enrich candidates with ETA from the requested vehicle-access profile.
+    from backend.application.services.vehicle_routing import resolve_vehicle_class_for_category
+    vehicle_class = (
+        await resolve_vehicle_class_for_category(db, category_id)
+        if category_id else "e_rickshaw"
+    )
     enriched = await road_eta_service.batch_compute_candidates_eta(
         pickup_lat=latitude,
         pickup_lng=longitude,
-        candidates=candidates
+        candidates=candidates,
+        vehicle_class=vehicle_class,
     )
+    if candidates and not enriched:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Eligible drivers were found, but vehicle-aware road routing is temporarily unavailable.",
+            headers={"Retry-After": "15"},
+        )
 
     results = []
     for c in enriched:
@@ -179,8 +191,11 @@ async def get_nearby_drivers(
             "ring_index": c.ring_index,
             "rating": c.rating_average,
             "haversine_distance_km": c.haversine_distance_km,
-            "road_distance_km": getattr(c, "road_distance_km", c.haversine_distance_km * 1.25),
-            "road_eta_minutes": getattr(c, "road_eta_minutes", round((c.haversine_distance_km / 20.0) * 60, 1))
+            "road_distance_km": c.road_distance_km,
+            "road_eta_minutes": c.road_eta_minutes,
+            "eta_provider": c.eta_provider,
+            "vehicle_class": vehicle_class,
+            "is_road_network_routed": True
         })
 
     return {

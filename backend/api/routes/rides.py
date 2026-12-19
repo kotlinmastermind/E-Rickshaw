@@ -11,7 +11,7 @@ from backend.infrastructure.database.session import get_db
 from backend.api.deps import get_current_user, get_current_customer, get_current_driver
 from backend.domain.models import (
     User, Ride, DriverProfile, DriverLocation, RideStop, CustomerProfile,
-    DriverSafetyPreferences, Vehicle, DriverVehicleAssignment, Payment,
+    DriverSafetyPreferences, Vehicle, VehicleCategory, DriverVehicleAssignment, Payment,
 )
 from backend.application.services.ride_service import RideService
 from backend.application.services.dispatch_advanced_service import DispatchAdvancedService
@@ -915,11 +915,13 @@ async def get_current_active_ride(
         }
 
     payment_status = ride.payment.status if ride.payment else None
+    vehicle_category = await db.get(VehicleCategory, ride.vehicle_category_id)
 
     active_ride = {
         "id": ride.id,
         "status": ride.status,
         "category_id": ride.vehicle_category_id,
+        "vehicle_category_code": vehicle_category.code if vehicle_category else None,
         "pickup_address": ride.pickup_address,
         "pickup_latitude": ride.pickup_latitude,
         "pickup_longitude": ride.pickup_longitude,

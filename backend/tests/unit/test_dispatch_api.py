@@ -2,6 +2,7 @@
 Unit and API integration tests for /api/v1/dispatch endpoints.
 """
 import uuid
+from unittest.mock import AsyncMock
 import pytest
 from datetime import datetime, timezone
 from sqlalchemy import select
@@ -14,6 +15,30 @@ from backend.domain.models import (
     VehicleCategory, FareRule, Ride, Vehicle, DriverVehicleAssignment,
     GeofenceZone, DriverServiceAreaAssignment
 )
+
+
+@pytest.fixture(autouse=True)
+def mock_vehicle_profile_eta_for_dispatch_api(monkeypatch):
+    from backend.application.services.road_eta_service import road_eta_service
+    from backend.application.services.vehicle_routing import resolve_vehicle_class
+
+    async def fake_eta(*, driver_lat, driver_lng, pickup_lat, pickup_lng, vehicle_class="e_rickshaw"):
+        resolved = resolve_vehicle_class(vehicle_class)
+        return {
+            "distance_km": 1.5,
+            "duration_minutes": 4.0,
+            "duration_seconds": 240,
+            "provider": f"VALHALLA_OSM_{resolved.upper()}",
+            "vehicle_class": resolved,
+            "is_road_network_routed": True,
+            "is_approximate_fallback": False,
+        }
+
+    monkeypatch.setattr(
+        road_eta_service,
+        "compute_pickup_eta",
+        AsyncMock(side_effect=fake_eta),
+    )
 
 
 @pytest.mark.asyncio

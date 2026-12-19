@@ -1,5 +1,6 @@
 import json
 import pytest
+from backend.application.services.mapbox_modular_services import MapRoutingService
 import asyncio
 import uuid
 from datetime import datetime, timezone, timedelta
@@ -9,6 +10,39 @@ from backend.domain.models import (
     VehicleCategory, User, CustomerProfile,
 )
 from backend.infrastructure.database.session import async_session_maker
+
+
+@pytest.fixture(autouse=True)
+def mock_vehicle_aware_road_routing(monkeypatch):
+    async def fake_route(
+        _routing_service,
+        origin,
+        destination,
+        intermediate_stops=None,
+        *,
+        alternatives=False,
+        allow_estimated_fallback=True,
+        vehicle_class="car",
+    ):
+        from backend.application.services.vehicle_routing import resolve_vehicle_class
+        resolved = resolve_vehicle_class(vehicle_class)
+        points = [
+            {"latitude": float(origin[0]), "longitude": float(origin[1])},
+            {"latitude": float(destination[0]), "longitude": float(destination[1])},
+        ]
+        route = {
+            "distance_km": 14.5,
+            "duration_minutes": 32.0,
+            "polyline": "shared-test-route",
+            "provider": f"VALHALLA_OSM_{resolved.upper()}",
+            "route_label": f"Shared {resolved} route",
+            "points": points,
+            "steps": [],
+        }
+        return {**route, "success": True, "routes": [route], "alternatives": []}
+
+    monkeypatch.setattr(MapRoutingService, "calculate_route", fake_route)
+
 
 
 async def _get_mumbai_multi_seat_category_id(session) -> str:

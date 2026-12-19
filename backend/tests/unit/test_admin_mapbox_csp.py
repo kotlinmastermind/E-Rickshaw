@@ -48,9 +48,14 @@ async def test_admin_html_serves_mapbox_csp_and_security_headers():
 
 
 @pytest.mark.asyncio
-async def test_location_config_exposes_only_public_mapbox_token(monkeypatch):
+async def test_location_config_exposes_only_public_mapbox_token_and_secure_osm_tile_template(monkeypatch):
     monkeypatch.setattr(settings, "MAPBOX_PUBLIC_TOKEN", "pk.test_public_token_only")
     monkeypatch.setattr(settings, "MAPBOX_SECRET_TOKEN", "sk.test_secret_token_never_expose")
+    monkeypatch.setattr(
+        settings,
+        "OSM_VECTOR_TILE_TEMPLATE",
+        "https://tiles.example.test/india/{z}/{x}/{y}",
+    )
 
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
         response = await client.get("/api/v1/location/config")
@@ -58,6 +63,11 @@ async def test_location_config_exposes_only_public_mapbox_token(monkeypatch):
     assert response.status_code == 200
     body = response.json()
     assert body["mapbox_public_token"] == "pk.test_public_token_only"
+    assert body["osm_vector_tile_template"] == "https://tiles.example.test/india/{z}/{x}/{y}"
+    monkeypatch.setattr(settings, "OSM_VECTOR_TILE_TEMPLATE", "http://unsafe.example.test/{z}/{x}/{y}")
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        insecure_response = await client.get("/api/v1/location/config")
+    assert insecure_response.json()["osm_vector_tile_template"] == ""
     serialized = response.text
     assert "sk." not in serialized
     assert "MAPBOX_DOWNLOADS_TOKEN" not in serialized

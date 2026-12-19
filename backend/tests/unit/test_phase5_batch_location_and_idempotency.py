@@ -76,7 +76,7 @@ async def test_driver_batch_location_ingestion():
 
 
 @pytest.mark.asyncio
-async def test_ride_request_idempotency_key_replay():
+async def test_ride_request_idempotency_key_replay(monkeypatch):
     """Verify that repeating a ride request with the same Idempotency-Key returns the existing ride without duplicating."""
     uid = str(uuid.uuid4())
     sid = str(uuid.uuid4())
@@ -141,6 +141,35 @@ async def test_ride_request_idempotency_key_replay():
         "payment_method": "WALLET"
     }
 
+    from backend.application.services.mapbox_modular_services import MapRoutingService
+
+    async def fake_vehicle_route(
+        _routing_service,
+        origin,
+        destination,
+        intermediate_stops=None,
+        *,
+        alternatives=False,
+        allow_estimated_fallback=True,
+        vehicle_class="car",
+    ):
+        assert allow_estimated_fallback is False
+        assert vehicle_class == "e_rickshaw"
+        route = {
+            "distance_km": 2.0,
+            "duration_minutes": 8.0,
+            "polyline": "idempotency-test-route",
+            "provider": "VALHALLA_OSM_E_RICKSHAW",
+            "route_label": "Mocked vehicle-aware test route",
+            "points": [
+                {"latitude": float(origin[0]), "longitude": float(origin[1])},
+                {"latitude": float(destination[0]), "longitude": float(destination[1])},
+            ],
+            "steps": [],
+        }
+        return {**route, "success": True, "routes": [route], "alternatives": []}
+
+    monkeypatch.setattr(MapRoutingService, "calculate_route", fake_vehicle_route)
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as client:
         # Negative test 1: missing category_id

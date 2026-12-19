@@ -194,7 +194,7 @@ async def _seed_e2e_actors(db_session, city_code: str = "DELHI_NCR"):
 
 
 @pytest.mark.asyncio
-async def test_e2e_booking_to_commit_dispatch_offer_accept_and_customer_sync(db_session, monkeypatch):
+async def test_e2e_booking_to_commit_dispatch_offer_accept_and_customer_sync(db_session, verified_vehicle_routing, monkeypatch):
     """
     Scenarios 1, 2, 5, 8:
     Fare estimate -> Ride booking -> Committed DB coordinates & category ->
@@ -324,7 +324,7 @@ async def test_e2e_booking_to_commit_dispatch_offer_accept_and_customer_sync(db_
 
 
 @pytest.mark.asyncio
-async def test_e2e_dispatch_exception_observability_and_reaper_recovery(db_session, monkeypatch, caplog):
+async def test_e2e_dispatch_exception_observability_and_reaper_recovery(db_session, verified_vehicle_routing, monkeypatch, caplog):
     """
     Scenario 3:
     Dispatch exception in background task is logged, persisted in RideOperationalEvent,
@@ -404,6 +404,8 @@ async def test_e2e_dispatch_exception_observability_and_reaper_recovery(db_sessi
 
     # Restore real SmartDispatchService and run recovery cycle
     monkeypatch.undo()
+    # Restore the deterministic Valhalla response for the healthy recovery pass.
+    verified_vehicle_routing()
     monkeypatch.setenv("TESTING", "1")
     recovery_counts = await run_dispatch_recovery_cycle(initial_dispatch_grace_seconds=0)
     assert recovery_counts["pending_rides_recovered"] >= 1
@@ -420,7 +422,7 @@ async def test_e2e_dispatch_exception_observability_and_reaper_recovery(db_sessi
 
 
 @pytest.mark.asyncio
-async def test_e2e_stale_gps_and_service_area_filtering_plus_escalation_and_cancel_cleanup(db_session):
+async def test_e2e_stale_gps_and_service_area_filtering_plus_escalation_and_cancel_cleanup(db_session, verified_vehicle_routing):
     """
     Scenario 4 & 5:
     Stale GPS driver (>60s) is skipped; fresh nearby driver receives offer,
@@ -499,7 +501,7 @@ async def test_e2e_stale_gps_and_service_area_filtering_plus_escalation_and_canc
 
 
 @pytest.mark.asyncio
-async def test_e2e_expired_offer_rejected_and_concurrent_acceptance_atomic(db_session):
+async def test_e2e_expired_offer_rejected_and_concurrent_acceptance_atomic(db_session, verified_vehicle_routing):
     """
     Scenarios 6 & 7:
     Expired OFFERED assignment returns HTTP 410 GONE on accept/reject;

@@ -27,11 +27,96 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import java.io.ByteArrayOutputStream
 import java.security.MessageDigest
 import java.util.UUID
+import java.text.Normalizer
+import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.sin
 import kotlin.math.sqrt
+
+private val destinationSearchSynonyms = mapOf(
+    // Hindi transliterations for frequently used Indian locality/place names.
+    "gandhi" to listOf("गांधी"),
+    "गांधी" to listOf("gandhi"),
+    "maidan" to listOf("मैदान"),
+    "मैदान" to listOf("maidan"),
+    "chowk" to listOf("chauk", "chok", "चौक"),
+    "chauk" to listOf("chowk", "chok", "चौक"),
+    "chok" to listOf("chowk", "chauk", "चौक"),
+    "चौक" to listOf("chowk", "chauk", "chok"),
+    "bazaar" to listOf("bazar", "bajar", "बाजार", "बाज़ार"),
+    "bazar" to listOf("bazaar", "bajar", "बाजार", "बाज़ार"),
+    "bajar" to listOf("bazaar", "bazar", "बाजार", "बाज़ार"),
+    "बाजार" to listOf("bazaar", "bazar", "bajar", "बाज़ार"),
+    "बाज़ार" to listOf("bazaar", "bazar", "bajar", "बाजार"),
+    "gali" to listOf("gully", "lane", "गली"),
+    "gully" to listOf("gali", "lane", "गली"),
+    "lane" to listOf("gali", "gully", "लेन", "गली"),
+    "गली" to listOf("gali", "gully", "lane"),
+    "mohalla" to listOf("मोहल्ला", "मुहल्ला"),
+    "मोहल्ला" to listOf("mohalla", "मुहल्ला"),
+    "मुहल्ला" to listOf("mohalla", "मोहल्ला"),
+    "mandir" to listOf("temple", "मंदिर"),
+    "temple" to listOf("mandir", "मंदिर"),
+    "मंदिर" to listOf("mandir", "temple"),
+    "masjid" to listOf("mosque", "मस्जिद"),
+    "mosque" to listOf("masjid", "मस्जिद"),
+    "मस्जिद" to listOf("masjid", "mosque"),
+    "dukan" to listOf("shop", "दुकान"),
+    "shop" to listOf("dukan", "दुकान"),
+    "दुकान" to listOf("dukan", "shop")
+)
+
+internal fun expandDestinationSearchVariants(value: String, maxVariants: Int = 32): Set<String> {
+    val normalized = normalizeDestinationSearchText(value)
+    if (normalized.isBlank()) return emptySet()
+
+    val tokens = normalized.split(" ")
+    // Explore combinations of word variants, not just one word at a time. This
+    // allows a Romanized query such as "Gandhi Maidan Chok" to match the fully
+    // Hindi place name "गांधी मैदान चौक" while keeping requests bounded.
+    val tokenOptions = tokens.map { token ->
+        (destinationSearchSynonyms[token].orEmpty()
+            .map(::normalizeDestinationSearchText) + token)
+            .filter { it.isNotBlank() }
+            .distinct()
+    }
+    val limit = maxVariants.coerceAtLeast(1)
+    val variants = linkedSetOf(normalized)
+
+    fun appendCombinations(index: Int, candidate: MutableList<String>) {
+        if (variants.size >= limit) return
+        if (index == tokenOptions.size) {
+            variants.add(candidate.joinToString(" "))
+            return
+        }
+        tokenOptions[index].forEach { option ->
+            if (variants.size >= limit) return
+            candidate.add(option)
+            appendCombinations(index + 1, candidate)
+            candidate.removeAt(candidate.lastIndex)
+        }
+    }
+
+    appendCombinations(index = 0, candidate = mutableListOf())
+    return variants
+}
+
+internal fun normalizeDestinationSearchText(value: String): String {
+    val normalized = Normalizer.normalize(value, Normalizer.Form.NFKC).lowercase(Locale.ROOT)
+    return normalized
+        .map { char ->
+            val category = Character.getType(char)
+            val isCombiningMark = category == Character.NON_SPACING_MARK.toInt() ||
+                category == Character.COMBINING_SPACING_MARK.toInt() ||
+                category == Character.ENCLOSING_MARK.toInt()
+            if (char.isLetterOrDigit() || isCombiningMark) char else ' '
+        }
+        .joinToString("")
+        .trim()
+        .replace(Regex("\\s+"), " ")
+}
 
 object RiderRepository {
 
@@ -68,6 +153,23 @@ object RiderRepository {
 
     private val _mapboxPublicToken = MutableStateFlow("")
     val mapboxPublicToken: StateFlow<String> = _mapboxPublicToken.asStateFlow()
+
+    private val _osmVectorTileTemplate = MutableStateFlow("")
+    val osmVectorTileTemplate: StateFlow<String> = _osmVectorTileTemplate.asStateFlow()
+
+    suspend fun refreshOsmVectorTileTemplate() {
+        try {
+            val response = NetworkClient.apiService.getMapboxConfig()
+            val template = (response.body()?.get("osm_vector_tile_template") as? String)
+                ?.trim().orEmpty()
+            _osmVectorTileTemplate.value = template.takeIf {
+                it.startsWith("https://") && it.contains("{z}") &&
+                    it.contains("{x}") && it.contains("{y}")
+            }.orEmpty()
+        } catch (_: Exception) {
+            _osmVectorTileTemplate.value = ""
+        }
+    }
 
     private val _mapboxAccessState = MutableStateFlow<MapboxAccessCheckResult?>(null)
     val mapboxAccessState: StateFlow<MapboxAccessCheckResult?> = _mapboxAccessState.asStateFlow()
@@ -1121,71 +1223,50 @@ object RiderRepository {
         proximityLng: Double? = null
     ): Result<MapSearchResult> {
         val cleanQuery = address.trim()
-        if (cleanQuery.isBlank()) {
+        val queryVariants = expandDestinationSearchVariants(cleanQuery)
+        if (queryVariants.isEmpty()) {
             return Result.failure(IllegalArgumentException("Please enter a valid destination address."))
         }
         val hasValidProx = proximityLat != null && proximityLng != null &&
             NativeLocationEvaluator.isValidCoordinate(proximityLat, proximityLng)
-        val validProxLat = if (hasValidProx) proximityLat else null
-        val validProxLng = if (hasValidProx) proximityLng else null
         val sessionToken = UUID.randomUUID().toString()
 
-        val directResults = searchPlaces(
+        val candidates = searchPlaces(
             query = cleanQuery,
             sessionToken = sessionToken,
-            proximityLat = validProxLat,
-            proximityLng = validProxLng
+            proximityLat = if (hasValidProx) proximityLat else null,
+            proximityLng = if (hasValidProx) proximityLng else null
         )
-        for (candidate in directResults) {
-            if (candidate.hasValidCoordinates) {
-                return Result.success(candidate)
+        val resolved = candidates.mapNotNull { candidate ->
+            when {
+                candidate.hasValidCoordinates -> candidate
+                candidate.mapboxId.isNotBlank() -> retrievePlaceDetails(candidate.mapboxId, sessionToken)
+                    ?.takeIf { it.hasValidCoordinates }
+                else -> null
             }
-            if (candidate.mapboxId.isNotBlank()) {
-                val retrieved = retrievePlaceDetails(candidate.mapboxId, sessionToken)
-                if (retrieved != null && retrieved.hasValidCoordinates) {
-                    return Result.success(retrieved)
-                }
-            }
+        }
+        val exactMatches = resolved.filter { candidate ->
+            val nameKey = normalizeDestinationSearchText(candidate.name)
+            val addressKey = normalizeDestinationSearchText(candidate.fullAddress)
+            nameKey in queryVariants || addressKey in queryVariants
+        }.distinctBy { "${it.latitude},${it.longitude}" }
+
+        if (exactMatches.size == 1) {
+            return Result.success(exactMatches.single())
+        }
+        if (exactMatches.size > 1) {
+            return Result.failure(
+                IllegalStateException(
+                    "More than one place has this exact name. Select the correct locality from the suggestions."
+                )
+            )
         }
 
-        // Secondary Geocoding Provider (OpenStreetMap Nominatim for Indian Landmarks)
-        return try {
-            val encoded = java.net.URLEncoder.encode(cleanQuery, "UTF-8")
-            val urlStr = "https://nominatim.openstreetmap.org/search?q=$encoded&format=json&limit=1&countrycodes=in"
-            val req = Request.Builder()
-                .url(urlStr)
-                .header("User-Agent", "RiderGo-App/1.0")
-                .build()
-            val bodyText = NetworkClient.newDirectClient(6, 6, false).newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) return@use ""
-                resp.body?.string().orEmpty()
-            }
-            if (bodyText.isNotBlank()) {
-                val arr = JsonParser.parseString(bodyText).asJsonArray
-                if (arr.size() > 0) {
-                    val first = arr.get(0).asJsonObject
-                    val lat = first.get("lat")?.asString?.toDoubleOrNull() ?: 0.0
-                    val lng = first.get("lon")?.asString?.toDoubleOrNull() ?: 0.0
-                    val displayName = first.get("display_name")?.asString ?: cleanQuery
-                    if (NativeLocationEvaluator.isValidCoordinate(lat, lng)) {
-                        return Result.success(
-                            MapSearchResult(
-                                name = cleanQuery,
-                                fullAddress = displayName,
-                                latitude = lat,
-                                longitude = lng,
-                                provider = "OSM_NOMINATIM_FALLBACK"
-                            )
-                        )
-                    }
-                }
-            }
-            Result.failure(IllegalStateException("Could not find coordinates for \"$cleanQuery\". Please select a suggested place."))
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            Result.failure(IllegalStateException("Unable to resolve \"$cleanQuery\". Please check your connection or select a suggested place.", e))
-        }
+        return Result.failure(
+            IllegalStateException(
+                "We could not verify a matching place for \"$cleanQuery\". Choose the correct result from suggestions or refine the name with its area."
+            )
+        )
     }
 
     suspend fun resolveDestinationCoordinates(query: String, fallbackLat: Double, fallbackLng: Double): MapSearchResult {
@@ -2126,7 +2207,8 @@ object RiderRepository {
                     session_token = sessionToken,
                     proximity_lat = validProxLat,
                     proximity_lng = validProxLng,
-                    place_type = placeType
+                    place_type = placeType,
+                    limit = 20
                 )
             )
             if (response.isSuccessful && response.body() != null && response.body()!!.results.isNotEmpty()) {
@@ -2194,7 +2276,8 @@ object RiderRepository {
                     proximity_lat = validProxLat,
                     proximity_lng = validProxLng,
                     session_token = sessionToken,
-                    place_type = placeType
+                    place_type = placeType,
+                    limit = 20
                 )
             )
             if (response.isSuccessful && response.body() != null && response.body()!!.results.isNotEmpty()) {
@@ -2216,7 +2299,7 @@ object RiderRepository {
                 proximityParam +
                 "&autocomplete=true" +
                 "&country=in" +
-                "&limit=8"
+                "&limit=10"
 
             val req = Request.Builder().url(urlStr).build()
             val jsonText = NetworkClient.newDirectClient(8, 8, false).newCall(req).execute().use { resp ->
@@ -2265,11 +2348,15 @@ object RiderRepository {
         originLat: Double,
         originLng: Double,
         destLat: Double,
-        destLng: Double
+        destLng: Double,
+        vehicleClass: String
     ): MapRoutePreviewResponse? {
         return try {
             val response = NetworkClient.apiService.getRoutePreviewMapbox(
-                MapRoutePreviewRequest(originLat, originLng, destLat, destLng)
+                MapRoutePreviewRequest(
+                    originLat, originLng, destLat, destLng,
+                    vehicle_class = vehicleClass
+                )
             )
             if (response.isSuccessful) response.body() else null
         } catch (e: Exception) {

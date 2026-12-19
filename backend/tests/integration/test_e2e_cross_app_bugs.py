@@ -144,7 +144,7 @@ async def test_pending_driver_can_register_vehicle_without_becoming_operational(
     assert pending_pilot["vehicle_is_active"] is False
 
 @pytest.mark.asyncio
-async def test_e2e_fleet_activation_ride_receipt_cash_and_noshow_broadcast(db_session, monkeypatch):
+async def test_e2e_fleet_activation_ride_receipt_cash_and_noshow_broadcast(db_session, verified_vehicle_routing, monkeypatch):
     uid = uuid.uuid4().hex[:6]
 
     zone = (
@@ -411,7 +411,7 @@ async def test_e2e_fleet_activation_ride_receipt_cash_and_noshow_broadcast(db_se
 
 
 @pytest.mark.asyncio
-async def test_e2e_eco_pool_booking_dispatch_driver_occupancy_and_chat(db_session):
+async def test_e2e_eco_pool_booking_dispatch_driver_occupancy_and_chat(db_session, verified_vehicle_routing):
     uid = uuid.uuid4().hex[:6]
 
     zone = (

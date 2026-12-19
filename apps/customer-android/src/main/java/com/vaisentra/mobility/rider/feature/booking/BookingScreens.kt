@@ -2,6 +2,8 @@ package com.vaisentra.mobility.rider.feature.booking
 
 import android.Manifest
 import android.content.Context
+import android.content.Intent
+import android.speech.RecognizerIntent
 import android.content.pm.PackageManager
 import android.graphics.BitmapFactory
 import android.location.Location
@@ -102,7 +104,9 @@ internal data class RoadRouteOptionData(
 )
 
 internal data class RoadRoutePreviewData(
-    val routes: List<RoadRouteOptionData>
+    val routes: List<RoadRouteOptionData>,
+    val vehicleClass: String? = null,
+    val attribution: String? = null
 ) {
     val points: List<Point> get() = routes.firstOrNull()?.points.orEmpty()
     val distanceKm: Double? get() = routes.firstOrNull()?.distanceKm
@@ -119,7 +123,8 @@ internal object BookingLocationBridge {
         originLng: Double,
         destLat: Double,
         destLng: Double,
-        stops: List<IntermediateStopInput> = emptyList()
+        stops: List<IntermediateStopInput> = emptyList(),
+        vehicleClass: String = "E_RICKSHAW"
     ): RoadRoutePreviewData? = withContext(Dispatchers.IO) {
         if (!NativeLocationEvaluator.isValidCoordinate(originLat, originLng) ||
             !NativeLocationEvaluator.isValidCoordinate(destLat, destLng)
@@ -138,7 +143,8 @@ internal object BookingLocationBridge {
                     origin_lng = originLng,
                     destination_lat = destLat,
                     destination_lng = destLng,
-                    intermediate_stops = validStopPoints.takeIf { it.isNotEmpty() }
+                    intermediate_stops = validStopPoints.takeIf { it.isNotEmpty() },
+                    vehicle_class = vehicleClass
                 )
             ).let { result -> if (result.isSuccessful) result.body() else null }
         }.getOrNull() ?: return@withContext null
@@ -175,7 +181,11 @@ internal object BookingLocationBridge {
             )
         }
         if (routes.isEmpty()) return@withContext null
-        RoadRoutePreviewData(routes = routes)
+        RoadRoutePreviewData(
+            routes = routes,
+            vehicleClass = response.vehicleClass,
+            attribution = response.attribution
+        )
     }
 
 
@@ -1441,12 +1451,47 @@ fun DestinationSearchScreen(onNavigate: (String) -> Unit) {
     var isSearching by remember { mutableStateOf(false) }
     var isRetrieving by remember { mutableStateOf(false) }
 
+    val voiceSearchLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        if (result.resultCode == android.app.Activity.RESULT_OK) {
+            val spokenQuery = result.data
+                ?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)
+                ?.firstOrNull()
+                ?.trim()
+                .orEmpty()
+            if (spokenQuery.isNotBlank()) {
+                query = spokenQuery
+                sessionToken = UUID.randomUUID().toString()
+                focusManager.clearFocus()
+                keyboardController?.hide()
+            }
+        }
+    }
+
+    fun startVoiceDestinationSearch() {
+        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE, "hi-IN")
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, "hi-IN")
+            putExtra(RecognizerIntent.EXTRA_PROMPT, "अपना गंतव्य बोलें")
+            putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 5)
+            putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
+        }
+        runCatching {
+            voiceSearchLauncher.launch(intent)
+        }.onFailure {
+            DialogController.showToast("Voice search is not available on this device. You can type the destination.")
+        }
+    }
+
     val placeTypeFilters = listOf(
         "ALL" to "All",
         "HOSPITAL" to "Hospital",
         "VILLAGE" to "Village",
         "PINCODE" to "Pincode",
         "SHOP" to "Shop",
+        "ROAD" to "Street / Road",
         "LANDMARK" to "Landmark"
     )
 
@@ -1518,7 +1563,7 @@ fun DestinationSearchScreen(onNavigate: (String) -> Unit) {
     ) {
         NeoHeader(
             title = "Where To?",
-            subtitle = "Mapbox Search Box & Verified Indian Places",
+            subtitle = "Search shops, streets, chowks • Hindi voice supported",
             onBack = { onNavigate("map_home") }
         )
         Spacer(modifier = Modifier.height(10.dp))
@@ -1564,7 +1609,7 @@ fun DestinationSearchScreen(onNavigate: (String) -> Unit) {
                         onValueChange = { query = it },
                         placeholder = {
                             Text(
-                                text = "Enter drop landmark, village, hospital, pincode...",
+                                text = "Search shop, chowk, street, lane, mohalla, landmark...",
                                 color = TextDim,
                                 fontSize = 13.sp,
                                 maxLines = 1,
@@ -1588,6 +1633,15 @@ fun DestinationSearchScreen(onNavigate: (String) -> Unit) {
                             }
                         ),
                         modifier = Modifier.weight(1f)
+                    )
+                    Text(
+                        text = "🎙",
+                        color = ElectricCyan,
+                        fontSize = 18.sp,
+                        modifier = Modifier
+                            .clickable { startVoiceDestinationSearch() }
+                            .padding(horizontal = 8.dp)
+                            .semantics { contentDescription = "Search destination by Hindi voice" }
                     )
                     if (query.isNotEmpty()) {
                         Text(
@@ -2281,54 +2335,71 @@ fun VehicleFareMatrixScreen(onNavigate: (String) -> Unit) {
         isLoading = true
         errorMessage = null
         isNetworkError = false
-        val (resolvedRoute, fareResult) = coroutineScope {
-            val routeRequest = async(Dispatchers.IO) {
-                BookingLocationBridge.fetchRoadRoutePreview(
-                    originLat = bookingDraft.pickupLat,
-                    originLng = bookingDraft.pickupLng,
-                    destLat = bookingDraft.destinationLat,
-                    destLng = bookingDraft.destinationLng,
-                    stops = bookingDraft.stops
-                )
-            }
-            val fareRequest = async(Dispatchers.IO) {
-                RiderRepository.compareFares(
-                    bookingDraft.pickupLat,
-                    bookingDraft.pickupLng,
-                    bookingDraft.destinationLat,
-                    bookingDraft.destinationLng,
-                    routeIndex = initialRouteIdx
-                )
-            }
-            routeRequest.await() to fareRequest.await()
+        val fareResult = withContext(Dispatchers.IO) {
+            RiderRepository.compareFares(
+                bookingDraft.pickupLat,
+                bookingDraft.pickupLng,
+                bookingDraft.destinationLat,
+                bookingDraft.destinationLng,
+                routeIndex = initialRouteIdx
+            )
         }
-        routePreview = resolvedRoute
-        val chosenRoute = resolvedRoute?.routes?.firstOrNull { it.routeIndex == initialRouteIdx }
-            ?: resolvedRoute?.routes?.firstOrNull()
-        val resolvedIdx = chosenRoute?.routeIndex ?: 0
-        selectedRouteIndex = resolvedIdx
-        comparedRouteIndex = resolvedIdx
-        if (chosenRoute != null) {
+        isLoading = false
+        applyFareResult(fareResult)
+    }
+
+    // The route shown on the map must match the currently selected vehicle class.
+    // Fare comparison returns separately priced vehicle classes from the backend.
+    LaunchedEffect(
+        bookingDraft.pickupLat,
+        bookingDraft.pickupLng,
+        bookingDraft.destinationLat,
+        bookingDraft.destinationLng,
+        bookingDraft.stops,
+        selectedCategory,
+        retryTrigger
+    ) {
+        if (!bookingDraft.hasCompleteTrip || selectedCategory.isBlank()) {
+            routePreview = null
+            roadRouteError = null
+            return@LaunchedEffect
+        }
+        routePreview = null
+        roadRouteError = null
+        val routeForVehicle = withContext(Dispatchers.IO) {
+            BookingLocationBridge.fetchRoadRoutePreview(
+                originLat = bookingDraft.pickupLat,
+                originLng = bookingDraft.pickupLng,
+                destLat = bookingDraft.destinationLat,
+                destLng = bookingDraft.destinationLng,
+                stops = bookingDraft.stops,
+                vehicleClass = selectedCategory
+            )
+        }
+        routePreview = routeForVehicle
+        val preferredRoute = routeForVehicle?.routes?.firstOrNull {
+            it.routeIndex == selectedRouteIndex
+        } ?: routeForVehicle?.routes?.firstOrNull()
+        if (preferredRoute != null) {
+            if (preferredRoute.routeIndex != selectedRouteIndex) {
+                selectedRouteIndex = preferredRoute.routeIndex
+            }
             RiderRepository.selectRouteOption(
-                routeIndex = chosenRoute.routeIndex,
-                label = chosenRoute.label,
-                distanceKm = chosenRoute.distanceKm,
-                durationMinutes = chosenRoute.durationMinutes,
-                points = chosenRoute.points.map {
+                routeIndex = preferredRoute.routeIndex,
+                label = preferredRoute.label,
+                distanceKm = preferredRoute.distanceKm,
+                durationMinutes = preferredRoute.durationMinutes,
+                points = preferredRoute.points.map {
                     com.vaisentra.mobility.rider.data.RoutePointDto(
                         latitude = it.latitude(),
                         longitude = it.longitude()
                     )
                 }
             )
-        }
-        roadRouteError = if (resolvedRoute == null) {
-            "Road route unavailable right now. A direct shortcut line will not be shown."
+            roadRouteError = null
         } else {
-            null
+            roadRouteError = "No verified road route is available for this vehicle class. Choose another vehicle or destination."
         }
-        isLoading = false
-        applyFareResult(fareResult)
     }
 
     LaunchedEffect(selectedRouteIndex) {
@@ -2441,6 +2512,15 @@ fun VehicleFareMatrixScreen(onNavigate: (String) -> Unit) {
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
+                        routePreview?.attribution?.takeIf { it.contains("OpenStreetMap", ignoreCase = true) }?.let { source ->
+                            Text(
+                                text = source,
+                                color = TextMuted,
+                                fontSize = 9.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
                     }
                     if (!bookingDraft.hasCompleteTrip) {
                         NeoBadge(text = "ROUTE REQUIRED", backgroundColor = AmberGold.copy(alpha = 0.2f), textColor = AmberGold)

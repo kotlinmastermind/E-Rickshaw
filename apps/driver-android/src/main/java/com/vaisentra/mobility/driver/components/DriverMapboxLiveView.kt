@@ -41,6 +41,14 @@ import com.mapbox.maps.CameraOptions
 import com.mapbox.maps.Style
 import com.mapbox.maps.coroutine.mapLoadedEvents
 import com.mapbox.maps.coroutine.mapLoadingErrorEvents
+import com.mapbox.maps.extension.style.layers.addLayer
+import com.mapbox.maps.extension.style.layers.addLayerBelow
+import com.mapbox.maps.extension.style.layers.generated.lineLayer
+import com.mapbox.maps.extension.style.layers.properties.generated.LineCap
+import com.mapbox.maps.extension.style.layers.properties.generated.LineJoin
+import com.mapbox.maps.extension.style.sources.addSource
+import com.mapbox.maps.extension.style.sources.generated.vectorSource
+import com.mapbox.maps.coroutine.styleLoadedEvents
 import com.mapbox.maps.extension.compose.MapEffect
 import com.mapbox.maps.extension.compose.MapboxMap
 import com.mapbox.maps.extension.compose.animation.viewport.rememberMapViewportState
@@ -160,12 +168,88 @@ private fun rememberDeviceHeadingDegrees(): Double? {
     return headingDegrees
 }
 
+private const val DRIVER_OSM_ROAD_SOURCE_ID = "vaisentra-osm-roads"
+private const val DRIVER_OSM_ROAD_LAYER_ID = "vaisentra-osm-transportation"
+
+private fun installDriverOsmRoadOverlay(mapView: com.mapbox.maps.MapView, tileTemplate: String) {
+    val template = tileTemplate.trim()
+    if (!template.startsWith("https://") ||
+        !template.contains("{z}") || !template.contains("{x}") || !template.contains("{y}")
+    ) return
+
+    mapView.mapboxMap.getStyle { style ->
+        if (!style.styleSourceExists(DRIVER_OSM_ROAD_SOURCE_ID)) {
+            style.addSource(
+                vectorSource(DRIVER_OSM_ROAD_SOURCE_ID) {
+                    tiles(listOf(template))
+                    attribution("© OpenStreetMap contributors")
+                    minzoom(0)
+                    maxzoom(14)
+                }
+            )
+        }
+        if (!style.styleLayerExists(DRIVER_OSM_ROAD_LAYER_ID)) {
+            val roadLayer = lineLayer(DRIVER_OSM_ROAD_LAYER_ID, DRIVER_OSM_ROAD_SOURCE_ID) {
+                sourceLayer("transportation")
+                lineCap(LineCap.ROUND)
+                lineJoin(LineJoin.ROUND)
+                lineColor(android.graphics.Color.parseColor("#79AFC7"))
+                lineOpacity(0.62)
+                lineWidth(1.05)
+                minZoom(10.0)
+            }
+            when {
+                style.styleLayerExists("road-label-simple") ->
+                    style.addLayerBelow(roadLayer, "road-label-simple")
+                style.styleLayerExists("road-label") ->
+                    style.addLayerBelow(roadLayer, "road-label")
+                else -> style.addLayer(roadLayer)
+            }
+        }
+    }
+}
+
 /**
  * Native Android Mapbox SDK (Kotlin + Jetpack Compose) for DriverGo Pilot Cockpit.
  * Supports Driver live GPS positioning, customer pickup heading, navigation polyline, and surge heatmap corridors.
  */
 internal fun verifiedRoadRouteDisplayPoints(routePoints: List<Point>): List<Point> =
     routePoints.takeIf { it.size >= 2 }.orEmpty()
+
+internal fun nearestVerifiedRouteProgressIndex(
+    points: List<Point>,
+    latitude: Double,
+    longitude: Double,
+    maxDistanceMeters: Double = 120.0
+): Int? {
+    if (points.size < 2 || !latitude.isFinite() || !longitude.isFinite()) return null
+    var nearestIndex = -1
+    var nearestDistance = Double.MAX_VALUE
+    points.forEachIndexed { index, point ->
+        val distance = haversineMeters(
+            latitude,
+            longitude,
+            point.latitude(),
+            point.longitude()
+        )
+        if (distance < nearestDistance) {
+            nearestDistance = distance
+            nearestIndex = index
+        }
+    }
+    return nearestIndex.takeIf { it >= 0 && nearestDistance <= maxDistanceMeters }
+}
+
+internal fun splitVerifiedRouteProgress(
+    points: List<Point>,
+    progressIndex: Int?
+): Pair<List<Point>, List<Point>> {
+    if (points.size < 2 || progressIndex == null || progressIndex <= 0) {
+        return emptyList<Point>() to points
+    }
+    val index = progressIndex.coerceIn(0, points.lastIndex)
+    return points.take(index + 1) to points.drop(index)
+}
 
 @Composable
 fun DriverMapboxLiveView(
@@ -196,6 +280,8 @@ fun DriverMapboxLiveView(
     val appContext = androidx.compose.ui.platform.LocalContext.current.applicationContext
     var selectedStyleUri by remember { mutableStateOf(Style.DARK) }
     val repoMapToken by DriverRepository.mapboxAccessToken.collectAsState()
+    val osmVectorTileTemplate by DriverRepository.osmVectorTileTemplate.collectAsState()
+    LaunchedEffect(Unit) { DriverRepository.refreshOsmVectorTileTemplate() }
     var resolvedToken by remember {
         mutableStateOf(DriverMapboxTokenAndErrorEvaluator.sanitizePublicToken(repoMapToken))
     }
@@ -206,6 +292,28 @@ fun DriverMapboxLiveView(
     val hasDriverFix = NativeLocationEvaluator.isValidCoordinate(driverLat, driverLng)
     val hasTargetFix = targetLat != null && targetLng != null &&
         NativeLocationEvaluator.isValidCoordinate(targetLat, targetLng)
+    val displayPoints = remember(routePoints) {
+        verifiedRoadRouteDisplayPoints(routePoints)
+    }
+    var furthestRouteProgressIndex by remember(displayPoints) { mutableIntStateOf(0) }
+    val nearestRouteProgressIndex = remember(displayPoints, driverLat, driverLng) {
+        if (hasDriverFix) {
+            nearestVerifiedRouteProgressIndex(displayPoints, driverLat, driverLng)
+        } else null
+    }
+    LaunchedEffect(displayPoints, nearestRouteProgressIndex) {
+        nearestRouteProgressIndex?.let { nearest ->
+            if (nearest > furthestRouteProgressIndex) {
+                furthestRouteProgressIndex = nearest
+            }
+        }
+    }
+    val (completedRoutePoints, remainingRoutePoints) = remember(
+        displayPoints,
+        furthestRouteProgressIndex
+    ) {
+        splitVerifiedRouteProgress(displayPoints, furthestRouteProgressIndex)
+    }
     // GPS bearing changes with vehicle movement; the rotation-vector sensor also detects a stationary phone being turned.
     val deviceHeadingDegrees = rememberDeviceHeadingDegrees()
     val cameraHeadingDegrees = deviceHeadingDegrees ?: headingDegrees
@@ -441,6 +549,11 @@ fun DriverMapboxLiveView(
                 }
             ) {
                 MapEffect(selectedStyleUri, retryCounter) { mapView ->
+                    launch {
+                        mapView.mapboxMap.styleLoadedEvents.collect {
+                            installDriverOsmRoadOverlay(mapView, osmVectorTileTemplate)
+                        }
+                    }
                     mapView.gestures.addOnMoveListener(object : OnMoveListener {
                         override fun onMoveBegin(detector: MoveGestureDetector) {
                             isFollowMode = false
@@ -463,6 +576,11 @@ fun DriverMapboxLiveView(
                         }
                     }
                 }
+
+            // OSM tile URL updates are isolated from gesture/event listeners.
+            MapEffect(osmVectorTileTemplate) { mapView ->
+                installDriverOsmRoadOverlay(mapView, osmVectorTileTemplate)
+            }
 
             // A. Driver EV Marker (Heading Indicator) — only when valid live GPS fix exists
             if (driverPoint != null) {
@@ -490,16 +608,18 @@ fun DriverMapboxLiveView(
                 // Glowing Navigation Polyline Corridors
                 // Only render verified road-network geometry. Never connect the driver
                 // and pickup markers with a geodesic straight line as a navigation fallback.
-                val displayPoints = remember(routePoints) {
-                    verifiedRoadRouteDisplayPoints(routePoints)
-                }
-                if (displayPoints.size >= 2) {
-                    PolylineAnnotation(
-                        points = displayPoints
-                    ) {
-                        lineColor = Color(0xFF10B981) // Emerald Green glowing route line
+                if (completedRoutePoints.size >= 2) {
+                    PolylineAnnotation(points = completedRoutePoints) {
+                        lineColor = Color(0xFF64748B)
                         lineWidth = 7.0
-                        lineOpacity = 0.95
+                        lineOpacity = 0.72
+                    }
+                }
+                if (remainingRoutePoints.size >= 2) {
+                    PolylineAnnotation(points = remainingRoutePoints) {
+                        lineColor = Color(0xFF10B981)
+                        lineWidth = 7.0
+                        lineOpacity = 0.98
                     }
                 }
             }

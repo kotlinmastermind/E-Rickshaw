@@ -119,6 +119,66 @@ async def flush_cache_isolation():
     yield
     await clear_cache_without_binding_async_redis()
 
+@pytest.fixture
+def verified_vehicle_routing(monkeypatch):
+    """Provide deterministic Valhalla-shaped road routes for happy-path integration tests.
+
+    These tests exercise fare/booking/dispatch business behavior, not the external
+    routing deployment. Production still fails closed when the real router is absent.
+    """
+    from backend.application.services.mapbox_modular_services import haversine_km
+    from backend.application.services.vehicle_routing import resolve_vehicle_class
+    from backend.integrations.maps.osm_routing_service import ValhallaRoutingService
+
+    async def _test_get_directions(
+        _routing_service,
+        coordinates,
+        *,
+        vehicle_class="car",
+        alternatives=False,
+        language="hi-IN",
+    ):
+        resolved = resolve_vehicle_class(vehicle_class)
+        provider = f"VALHALLA_OSM_{resolved.upper()}"
+        points = [
+            {"latitude": float(lat), "longitude": float(lng)}
+            for lat, lng in coordinates
+        ]
+        distance_km = sum(
+            haversine_km(a["latitude"], a["longitude"], b["latitude"], b["longitude"])
+            for a, b in zip(points, points[1:])
+        )
+        distance_km = max(distance_km, 0.4)
+        speed_kph = 35.0 if resolved == "e_rickshaw" else 55.0 if resolved == "two_wheeler" else 32.0
+        route = {
+            "distance_km": round(distance_km * 1.25, 2),
+            "duration_minutes": round(max(distance_km * 1.25 / speed_kph * 60.0, 2.0), 1),
+            "duration_seconds": int(max(distance_km * 1.25 / speed_kph * 3600.0, 120.0)),
+            "polyline": "verified-test-road-polyline",
+            "provider": provider,
+            "vehicle_class": resolved,
+            "route_label": "Verified test road route",
+            "points": points,
+            "steps": [],
+        }
+        return {
+            **route,
+            "success": True,
+            "routes": [route],
+            "alternatives": [],
+            "routing_profile": "test_vehicle_profile",
+            "access_restrictions_applied": True,
+            "source": "OPENSTREETMAP_TEST_FIXTURE",
+            "attribution": "© OpenStreetMap contributors",
+        }
+
+    def install():
+        monkeypatch.setattr(ValhallaRoutingService, "get_directions", _test_get_directions)
+
+    install()
+    return install
+
+
 @pytest_asyncio.fixture(scope="function", loop_scope="function")
 async def client():
     from httpx import AsyncClient, ASGITransport

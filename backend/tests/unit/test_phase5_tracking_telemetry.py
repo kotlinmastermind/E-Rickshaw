@@ -227,7 +227,7 @@ async def test_part5_arrival_photo_and_route_preferences(db_session):
 
     mumbai_road_route = {
         "success": True,
-        "provider": "MAPBOX_DIRECTIONS_API",
+        "provider": "VALHALLA_OSM_CAR",
         "route_label": "Worli Sea Face",
         "distance_km": 11.2,
         "duration_minutes": 20.0,
@@ -242,8 +242,9 @@ async def test_part5_arrival_photo_and_route_preferences(db_session):
     with patch(
         "backend.application.services.mapbox_modular_services.MapRoutingService.calculate_route",
         new=AsyncMock(return_value=mumbai_road_route),
-    ):
+    ) as route_mock:
         preview = await service.get_route_preview(ride.id)
+        assert route_mock.await_args.kwargs["vehicle_class"] == "car"
     assert preview["route_preference"] == "SCENIC"
     assert len(preview["waypoints"]) == 4
     assert preview["polyline"] == "e~rqB_b`{L"

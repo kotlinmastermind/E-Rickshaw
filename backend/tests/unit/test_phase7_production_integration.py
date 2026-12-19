@@ -11,6 +11,56 @@ from backend.domain.models import (
 from backend.infrastructure.security.crypto import hash_password
 from backend.application.services.live_location_service import LiveLocationService
 
+
+@pytest.fixture(autouse=True)
+def mock_vehicle_aware_road_routes(monkeypatch):
+    """Use a deterministic Valhalla response for integration-contract tests."""
+    from backend.application.services.mapbox_modular_services import MapRoutingService
+    from backend.application.services.vehicle_routing import resolve_vehicle_class
+
+    async def fake_route(
+        _routing_service,
+        origin,
+        destination,
+        intermediate_stops=None,
+        *,
+        alternatives=False,
+        allow_estimated_fallback=True,
+        vehicle_class="car",
+    ):
+        resolved = resolve_vehicle_class(vehicle_class)
+        points = [
+            {"latitude": float(lat), "longitude": float(lng)}
+            for lat, lng in [origin, *(intermediate_stops or []), destination]
+        ]
+        route = {
+            "distance_km": 2.8,
+            "duration_minutes": 9.0,
+            "polyline": "integration-test-vehicle-route",
+            "provider": f"VALHALLA_OSM_{resolved.upper()}",
+            "route_label": "Verified vehicle-access test route",
+            "points": points,
+            "steps": [
+                {
+                    "instruction": "Continue on the verified road",
+                    "maneuver": "continue",
+                    "modifier": "straight",
+                    "distance_meters": 2800.0,
+                }
+            ],
+        }
+        return {
+            **route,
+            "success": True,
+            "routes": [{**route, "route_index": 0}],
+            "alternatives": [],
+            "vehicle_class": resolved,
+            "attribution": "© OpenStreetMap contributors",
+        }
+
+    monkeypatch.setattr(MapRoutingService, "calculate_route", fake_route)
+
+
 @pytest.mark.asyncio
 async def test_production_ride_booking_with_coordinates(db_session):
     import uuid

@@ -31,6 +31,37 @@ from backend.domain.models import (
 from backend.infrastructure.cache.redis_client import redis_client
 
 
+@pytest.fixture(autouse=True)
+def mock_vehicle_aware_smart_dispatch_eta(monkeypatch):
+    from backend.application.services.road_eta_service import road_eta_service
+    from backend.application.services.vehicle_routing import resolve_vehicle_class
+
+    async def fake_eta(
+        *,
+        driver_lat,
+        driver_lng,
+        pickup_lat,
+        pickup_lng,
+        vehicle_class="e_rickshaw",
+    ):
+        resolved = resolve_vehicle_class(vehicle_class)
+        return {
+            "distance_km": 2.8,
+            "duration_minutes": 9.0,
+            "duration_seconds": 540,
+            "provider": f"VALHALLA_OSM_{resolved.upper()}",
+            "vehicle_class": resolved,
+            "is_road_network_routed": True,
+            "is_approximate_fallback": False,
+        }
+
+    monkeypatch.setattr(
+        road_eta_service,
+        "compute_pickup_eta",
+        AsyncMock(side_effect=fake_eta),
+    )
+
+
 @pytest.mark.asyncio
 async def test_smart_dispatch_lifecycle(db_session, monkeypatch):
     suffix = uuid.uuid4().hex[:6]
@@ -161,6 +192,23 @@ async def test_smart_dispatch_lifecycle(db_session, monkeypatch):
         coro.close()
 
     monkeypatch.setattr(dispatch_module, "_track_dispatch_task", capture_dispatch_task)
+    original_eta_batch = dispatch_module.road_eta_service.batch_compute_candidates_eta
+    monkeypatch.setattr(
+        dispatch_module.road_eta_service,
+        "batch_compute_candidates_eta",
+        AsyncMock(return_value=[]),
+    )
+    with pytest.raises(HTTPException) as routing_error:
+        await dispatch_svc.search_and_dispatch(ride.id, max_rings=2)
+    assert routing_error.value.status_code == 503
+    await db_session.refresh(ride)
+    assert ride.status == "REQUESTED"
+
+    monkeypatch.setattr(
+        dispatch_module.road_eta_service,
+        "batch_compute_candidates_eta",
+        original_eta_batch,
+    )
     assignment = await dispatch_svc.search_and_dispatch(ride.id, max_rings=2)
 
     assert assignment is not None

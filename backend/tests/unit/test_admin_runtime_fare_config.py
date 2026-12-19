@@ -1,3 +1,4 @@
+from backend.application.services.mapbox_modular_services import MapRoutingService
 """
 Tests for Admin Runtime Fare Configuration:
 Verifies that administrators can dynamically adjust base fares, per-km rates, minimum fares,
@@ -17,7 +18,7 @@ from backend.domain.models import (
 )
 
 @pytest.mark.asyncio
-async def test_admin_runtime_fare_update_reflects_immediately_in_estimates(db_session):
+async def test_admin_runtime_fare_update_reflects_immediately_in_estimates(db_session, monkeypatch):
     """
     Verifies that when Admin modifies fare rates for a category via PUT /admin/fares/category/{id},
     the new rates are saved to the database and immediately reflected in customer fare estimates
@@ -88,6 +89,34 @@ async def test_admin_runtime_fare_update_reflects_immediately_in_estimates(db_se
     app.dependency_overrides[get_current_admin] = lambda: admin_user
     app.dependency_overrides[get_current_user] = lambda: admin_user
     app.dependency_overrides[get_current_customer] = lambda: customer_user
+
+    async def fake_vehicle_route(
+        _routing_service,
+        origin,
+        destination,
+        intermediate_stops=None,
+        *,
+        alternatives=False,
+        allow_estimated_fallback=True,
+        vehicle_class="car",
+    ):
+        assert allow_estimated_fallback is False
+        assert vehicle_class in {"car", "two_wheeler", "e_rickshaw"}
+        route = {
+            "distance_km": 2.0,
+            "duration_minutes": 8.0,
+            "polyline": "test-osm-route",
+            "provider": f"VALHALLA_OSM_{vehicle_class.upper()}",
+            "route_label": "Mocked e-rickshaw road route",
+            "points": [
+                {"latitude": float(origin[0]), "longitude": float(origin[1])},
+                {"latitude": float(destination[0]), "longitude": float(destination[1])},
+            ],
+            "steps": [],
+        }
+        return {**route, "success": True, "routes": [route], "alternatives": []}
+
+    monkeypatch.setattr(MapRoutingService, "calculate_route", fake_vehicle_route)
 
     try:
         transport = ASGITransport(app=app)

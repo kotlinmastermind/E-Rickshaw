@@ -216,6 +216,7 @@ object DriverVoiceNavigationEngine : TextToSpeech.OnInitListener {
     private var destinationLat: Double = 0.0
     private var destinationLng: Double = 0.0
     private var currentDestTitle: String = "Destination"
+    private var activeRideId: String? = null
     private var lastRerouteTimestampMs: Long = 0L
     private var currentRouteProgressMeters: Double = 0.0
     private var currentRouteLengthMeters: Double = 0.0
@@ -316,6 +317,7 @@ object DriverVoiceNavigationEngine : TextToSpeech.OnInitListener {
         destinationLat = destLat
         destinationLng = destLng
         currentDestTitle = destinationTitle
+        activeRideId = rideId
         lastRerouteTimestampMs = 0L
         isRerouting = false
         currentRouteProgressMeters = 0.0
@@ -378,7 +380,8 @@ object DriverVoiceNavigationEngine : TextToSpeech.OnInitListener {
                     originLat = originLat,
                     originLng = originLng,
                     destLat = destLat,
-                    destLng = destLng
+                    destLng = destLng,
+                    rideId = rideId
                 )
                 val body = response.body()
                 val points = if (response.isSuccessful && body != null) {
@@ -500,7 +503,15 @@ object DriverVoiceNavigationEngine : TextToSpeech.OnInitListener {
         ) {
             isRerouting = true
             lastRerouteTimestampMs = now
-            fetchGuidance(currentLat, currentLng, destinationLat, destinationLng, currentDestTitle, isReroute = true)
+            fetchGuidance(
+                currentLat,
+                currentLng,
+                destinationLat,
+                destinationLng,
+                currentDestTitle,
+                isReroute = true,
+                rideId = activeRideId
+            )
             return
         }
 
@@ -598,6 +609,7 @@ object DriverVoiceNavigationEngine : TextToSpeech.OnInitListener {
     fun stopNavigation() {
         _isNavigating.value = false
         isRerouting = false
+        activeRideId = null
         synchronized(pendingSpeech) { pendingSpeech.clear() }
         tts?.stop()
     }

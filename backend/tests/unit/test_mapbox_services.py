@@ -134,6 +134,7 @@ async def test_route_preview_rejects_non_road_geometry_instead_of_returning_dire
     async def fake_calculate_route(self, **kwargs):
         assert kwargs["alternatives"] is True
         assert kwargs["allow_estimated_fallback"] is False
+        assert kwargs["vehicle_class"] == "E_RICKSHAW"
         return {
             "success": True,
             "provider": "GEODESIC_DIRECT_ESTIMATE",
@@ -492,47 +493,46 @@ async def test_map_search_service_blending_and_deduplication(db_session):
 
     mock_mapbox = MagicMock(spec=MapboxService)
     mock_mapbox.has_valid_token.return_value = True
-    mock_mapbox.search_box_suggest = AsyncMock(
+    mock_mapbox.geocode_forward = AsyncMock(
         return_value=[
             {
-                "id": "sb_dup_cp",
-                "mapbox_id": "sb_dup_cp",
-                "name": "Connaught Place",  # Duplicate with VerifiedPlace DB -> deduped!
+                "id": "mb_dup_cp",
+                "mapbox_id": "mb_dup_cp",
+                "name": "Connaught Place",
                 "full_address": "Connaught Place, New Delhi 110001",
-                "latitude": None,
-                "longitude": None,
+                "latitude": 28.6328,
+                "longitude": 77.2197,
                 "category": "landmark",
                 "place_type": "LANDMARK",
                 "pincode": "110001",
                 "city": "New Delhi",
                 "district": "New Delhi",
                 "state": "Delhi",
-                "provider": "MAPBOX_SEARCH_BOX_V1",
+                "provider": "MAPBOX_GEOCODING_API",
                 "is_verified": False,
-                "requires_retrieve": True,
-                "distance_km": None,
+                "requires_retrieve": False,
+                "distance_km": 0.0,
             },
             {
-                "id": "sb_janpath",
-                "mapbox_id": "sb_janpath",
+                "id": "osm_shop_janpath",
+                "mapbox_id": "osm_shop_janpath",
                 "name": "Janpath Market",
                 "full_address": "Janpath Rd, Connaught Place, New Delhi 110001",
-                "latitude": None,
-                "longitude": None,
-                "category": "market",
+                "latitude": 28.6290,
+                "longitude": 77.2190,
+                "category": "shop:market",
                 "place_type": "SHOP",
                 "pincode": "110001",
                 "city": "New Delhi",
                 "district": "New Delhi",
                 "state": "Delhi",
-                "provider": "MAPBOX_SEARCH_BOX_V1",
+                "provider": "OPENSTREETMAP_PHOTON",
                 "is_verified": False,
-                "requires_retrieve": True,
+                "requires_retrieve": False,
                 "distance_km": 0.6,
             },
         ]
     )
-    mock_mapbox.geocode_forward = AsyncMock(return_value=[])
     mock_mapbox.fallback_open_geocode = AsyncMock(return_value=[])
 
     svc = MapSearchService(mapbox=mock_mapbox)
@@ -546,7 +546,7 @@ async def test_map_search_service_blending_and_deduplication(db_session):
     names = [r["name"] for r in results]
     assert "Connaught Place" in names
     assert "Janpath Market" in names
-    # Verified DB Connaught Place wins over Search Box duplicate
+    # Verified DB Connaught Place wins over the Geocoding duplicate
     cp_items = [r for r in results if r["name"] == "Connaught Place"]
     assert len(cp_items) == 1
     assert cp_items[0]["provider"] == "VERIFIED_PLACES_DB"
@@ -769,7 +769,7 @@ async def test_location_search_admin_places_emergency_ping_and_restriction_route
 
 
 @pytest.mark.asyncio
-async def test_map_search_cache_isolated_between_search_box_sessions(monkeypatch):
+async def test_map_search_cache_isolated_from_legacy_search_box_session_ids(monkeypatch):
     cache = {}
 
     async def fake_get_json(key):
@@ -787,58 +787,41 @@ async def test_map_search_cache_isolated_between_search_box_sessions(monkeypatch
     monkeypatch.setattr(redis_client, "set_json", fake_set_json)
 
     mock_mapbox = MagicMock(spec=MapboxService)
-    mock_mapbox.has_valid_token.return_value = True
-    mock_mapbox.search_box_suggest = AsyncMock(
-        side_effect=[
-            [{
-                "id": "suggestion-session-a",
-                "mapbox_id": "suggestion-session-a",
+    mock_mapbox.geocode_forward = AsyncMock(
+        return_value=[
+            {
+                "id": "osm_patna_junction",
+                "mapbox_id": "osm_patna_junction",
                 "name": "Patna Junction",
                 "full_address": "Patna Junction, Patna, Bihar, India",
-                "latitude": None,
-                "longitude": None,
+                "latitude": 25.6032,
+                "longitude": 85.1376,
                 "place_type": "TRANSIT",
-                "provider": "MAPBOX_SEARCH_BOX_V1",
+                "provider": "OPENSTREETMAP_PHOTON",
                 "is_verified": False,
-                "requires_retrieve": True,
-            }],
-            [{
-                "id": "suggestion-session-b",
-                "mapbox_id": "suggestion-session-b",
-                "name": "Patna Junction",
-                "full_address": "Patna Junction, Patna, Bihar, India",
-                "latitude": None,
-                "longitude": None,
-                "place_type": "TRANSIT",
-                "provider": "MAPBOX_SEARCH_BOX_V1",
-                "is_verified": False,
-                "requires_retrieve": True,
-            }],
+                "requires_retrieve": False,
+            }
         ]
     )
-    mock_mapbox.geocode_forward = AsyncMock(return_value=[])
     mock_mapbox.fallback_open_geocode = AsyncMock(return_value=[])
 
     service = MapSearchService(mapbox=mock_mapbox)
     first = await service.suggest_places(
         query="Patna Junction",
-        session_token="session-token-a",
+        session_token="legacy-session-token-a",
         limit=8,
         db=None,
     )
     second = await service.suggest_places(
         query="Patna Junction",
-        session_token="session-token-b",
+        session_token="legacy-session-token-b",
         limit=8,
         db=None,
     )
 
-    assert first[0]["mapbox_id"] == "suggestion-session-a"
-    assert second[0]["mapbox_id"] == "suggestion-session-b"
-    assert mock_mapbox.search_box_suggest.await_count == 2
-    assert mock_mapbox.search_box_suggest.await_args_list[0].kwargs["session_token"] == "session-token-a"
-    assert mock_mapbox.search_box_suggest.await_args_list[1].kwargs["session_token"] == "session-token-b"
-    assert len(cache) == 2
+    assert first[0]["mapbox_id"] == "osm_patna_junction"
+    assert second[0]["mapbox_id"] == "osm_patna_junction"
+    assert mock_mapbox.geocode_forward.await_count == 1
 
 
 @pytest.mark.asyncio
@@ -923,37 +906,39 @@ async def test_navigation_guidance_rejects_geodesic_direct_estimate(monkeypatch)
     assert guidance["steps"] == []
 
 @pytest.mark.asyncio
-async def test_mapbox_provider_preserves_successful_osrm_fallback_without_second_request(monkeypatch):
+async def test_mapbox_provider_uses_vehicle_aware_osm_route_for_legacy_route_interface(monkeypatch):
     provider = MapboxProvider("pk.test_navigation_token")
     road_points = [
         {"latitude": 25.6000, "longitude": 85.1000},
         {"latitude": 25.6040, "longitude": 85.1050},
         {"latitude": 25.6100, "longitude": 85.1100},
     ]
+    from backend.integrations.maps.provider import RouteDetails
+
     provider._service.has_valid_token = MagicMock(return_value=True)
-    provider._service.get_directions = AsyncMock(return_value={
-        "success": True,
-        "provider": "OSRM_ROAD_FALLBACK",
-        "distance_km": 1.8,
-        "duration_minutes": 7.0,
-        "polyline": "road-network-polyline",
-        "points": road_points,
-        "steps": [
+    valhalla_route = RouteDetails(
+        distance_km=1.8,
+        duration_minutes=7.0,
+        polyline="road-network-polyline",
+        provider="VALHALLA_OSM_CAR",
+        traffic_aware=False,
+        route_label="Verified OSM car route",
+        points=road_points,
+        steps=[
             {
                 "instruction": "Turn left onto Station Road",
-                "maneuver": "turn",
-                "modifier": "left",
+                "maneuver": "LEFT",
                 "distance_meters": 350.0,
                 "duration_seconds": 45.0,
             }
         ],
-    })
-    retry_route = AsyncMock()
+    )
+    retry_route = AsyncMock(return_value=valhalla_route)
     monkeypatch.setattr(provider.fallback, "get_route", retry_route)
 
     route = await provider.get_route(25.6000, 85.1000, 25.6100, 85.1100)
 
-    assert route.provider == "OSRM_WORLDWIDE_DRIVING"
+    assert route.provider == "VALHALLA_OSM_CAR"
     assert route.traffic_aware is False
     assert [
         (point["latitude"], point["longitude"]) for point in route.points
@@ -961,18 +946,17 @@ async def test_mapbox_provider_preserves_successful_osrm_fallback_without_second
         (point["latitude"], point["longitude"]) for point in road_points
     ]
     assert route.steps[0]["maneuver"] == "LEFT"
-    provider._service.get_directions.assert_awaited_once()
-    retry_route.assert_not_awaited()
+    assert retry_route.await_count == 1
 
     guidance = await provider.get_navigation_guidance(25.6000, 85.1000, 25.6100, 85.1100)
 
     assert guidance["success"] is True
-    assert guidance["provider_mode"] == "OSRM_WORLDWIDE_DRIVING"
+    assert guidance["provider_mode"] == "VALHALLA_OSM_CAR"
     assert [
         (point["latitude"], point["longitude"]) for point in guidance["points"]
     ] == [
         (point["latitude"], point["longitude"]) for point in road_points
     ]
     assert guidance["steps"][0]["maneuver"] == "LEFT"
-    retry_route.assert_not_awaited()
+    assert retry_route.await_count == 2
 

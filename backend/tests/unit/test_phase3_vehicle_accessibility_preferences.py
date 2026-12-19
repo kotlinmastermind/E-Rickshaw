@@ -1,5 +1,6 @@
 import pytest
 import uuid
+from unittest.mock import AsyncMock
 from datetime import datetime, timezone, timedelta
 from backend.domain.models import User, CustomerProfile, VehicleCategory, FareRule, Ride, FareEstimate
 from backend.application.services.booking_advanced_service import BookingAdvancedService
@@ -9,6 +10,41 @@ from backend.api.routes.vehicles import (
 from backend.api.routes.customer import (
     get_customer_preferences, update_customer_preferences, get_prebooking_preference_summary, CustomerPreferencesUpdate
 )
+
+
+@pytest.fixture(autouse=True)
+def mock_vehicle_aware_advanced_booking_route(monkeypatch):
+    from backend.application.services.mapbox_modular_services import MapRoutingService
+    from backend.application.services.vehicle_routing import resolve_vehicle_class
+
+    async def fake_route(
+        _service,
+        origin,
+        destination,
+        intermediate_stops=None,
+        *,
+        alternatives=False,
+        allow_estimated_fallback=True,
+        vehicle_class="car",
+    ):
+        resolved = resolve_vehicle_class(vehicle_class)
+        points = [
+            {"latitude": float(lat), "longitude": float(lng)}
+            for lat, lng in [origin, *(intermediate_stops or []), destination]
+        ]
+        route = {
+            "distance_km": 15.0,
+            "duration_minutes": 35.0,
+            "polyline": "accessibility-osm-route",
+            "provider": f"VALHALLA_OSM_{resolved.upper()}",
+            "route_label": "Verified vehicle-access route",
+            "points": points,
+            "steps": [],
+        }
+        return {**route, "success": True, "vehicle_class": resolved, "routes": [route], "alternatives": []}
+
+    monkeypatch.setattr(MapRoutingService, "calculate_route", fake_route)
+
 
 @pytest.mark.asyncio
 async def test_part3_vehicle_gallery_and_comparison(db_session):

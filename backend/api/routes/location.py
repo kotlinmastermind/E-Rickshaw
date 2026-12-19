@@ -423,7 +423,7 @@ async def autocomplete(
     proximity_lng: Optional[float] = Query(None, ge=-180, le=180),
     session_token: Optional[str] = Query(None, max_length=128),
     place_type: Optional[str] = Query(None, max_length=32),
-    limit: int = Query(8, ge=1, le=20),
+    limit: int = Query(20, ge=1, le=25),
     db: AsyncSession = Depends(get_db),
 ):
     prox = (proximity_lat, proximity_lng) if (proximity_lat is not None and proximity_lng is not None) else None
@@ -444,7 +444,7 @@ async def autocomplete(
         "query": q,
         "results": results,
         "count": len(results),
-        "provider_mode": health.get("provider", "CURATED_DIRECTORY"),
+        "provider_mode": health.get("provider", "OPENSTREETMAP_SELF_HOSTED"),
         "provider_status": health.get("status", "OPERATIONAL"),
         "disclosure": "Place suggestions require coordinate verification prior to ride dispatch."
     }
@@ -550,9 +550,12 @@ async def get_route_alternatives(
     origin_lng: float = Query(..., ge=-180, le=180),
     dest_lat: float = Query(..., ge=-90, le=90),
     dest_lng: float = Query(..., ge=-180, le=180),
+    vehicle_class: str = Query("E_RICKSHAW", min_length=1, max_length=32),
     db: AsyncSession = Depends(get_db)
 ):
-    return await LocationOpsService(db).get_route_alternatives(origin_lat, origin_lng, dest_lat, dest_lng)
+    return await LocationOpsService(db).get_route_alternatives(
+        origin_lat, origin_lng, dest_lat, dest_lng, vehicle_class=vehicle_class
+    )
 
 
 # =============================================================================
@@ -565,9 +568,17 @@ async def refresh_eta(
     dest_lat: float = Query(..., ge=-90, le=90),
     dest_lng: float = Query(..., ge=-180, le=180),
     ride_id: Optional[str] = Query(None),
+    vehicle_class: str = Query("E_RICKSHAW", min_length=1, max_length=32),
     db: AsyncSession = Depends(get_db)
 ):
-    return await LocationOpsService(db).refresh_traffic_aware_eta(origin_lat, origin_lng, dest_lat, dest_lng, ride_id)
+    return await LocationOpsService(db).refresh_traffic_aware_eta(
+        origin_lat,
+        origin_lng,
+        dest_lat,
+        dest_lng,
+        ride_id,
+        vehicle_class=vehicle_class,
+    )
 
 
 # =============================================================================
@@ -767,62 +778,44 @@ async def reverse_geocode(payload: ReverseGeocodePayload):
 
 @router.get("/route")
 async def get_route(
-    origin_lat: float = Query(...),
-    origin_lng: float = Query(...),
-    dest_lat: float = Query(...),
-    dest_lng: float = Query(...)
+    origin_lat: float = Query(..., ge=-90, le=90),
+    origin_lng: float = Query(..., ge=-180, le=180),
+    dest_lat: float = Query(..., ge=-90, le=90),
+    dest_lng: float = Query(..., ge=-180, le=180),
+    vehicle_class: str = Query("E_RICKSHAW", min_length=1, max_length=32),
 ):
-    import math
-    provider = get_maps_provider()
-    route = await provider.get_route(origin_lat, origin_lng, dest_lat, dest_lng)
-    data = route.to_dict()
+    """Legacy-compatible route response backed only by the matching OSM vehicle profile."""
+    from backend.application.services.mapbox_modular_services import MapRoutingService
+    from backend.application.services.vehicle_routing import resolve_vehicle_class
 
-    points = data.get("points") or []
-    if len(points) < 3:
-        poly_str = data.get("polyline", "")
-        if ";" in poly_str:
-            for chunk in poly_str.split(";"):
-                if "," in chunk:
-                    parts = chunk.strip().split(",")
-                    try:
-                        points.append({"latitude": float(parts[0]), "longitude": float(parts[1])})
-                    except ValueError:
-                        pass
-
-        if len(points) < 3:
-            steps = 6
-            points = []
-            for i in range(steps + 1):
-                fraction = i / float(steps)
-                lat_interp = origin_lat + fraction * (dest_lat - origin_lat)
-                lng_interp = origin_lng + fraction * (dest_lng - origin_lng)
-                if 0 < i < steps:
-                    bend = math.sin(fraction * math.pi) * 0.0015
-                    lat_interp += bend
-                points.append({
-                    "latitude": round(lat_interp, 6),
-                    "longitude": round(lng_interp, 6),
-                    "lat": round(lat_interp, 6),
-                    "lng": round(lng_interp, 6)
-                })
-
-    # Ensure all points have both latitude/longitude and lat/lng
-    normalized_points = []
-    for p in points:
-        lat_val = p.get("latitude") if p.get("latitude") is not None else p.get("lat")
-        lng_val = p.get("longitude") if p.get("longitude") is not None else p.get("lng")
-        if lat_val is not None and lng_val is not None:
-            normalized_points.append({
-                "latitude": float(lat_val),
-                "longitude": float(lng_val),
-                "lat": float(lat_val),
-                "lng": float(lng_val)
-            })
+    resolved_vehicle_class = resolve_vehicle_class(vehicle_class)
+    expected_provider = f"VALHALLA_OSM_{resolved_vehicle_class.upper()}"
+    route = await MapRoutingService().calculate_route(
+        origin=(origin_lat, origin_lng),
+        destination=(dest_lat, dest_lng),
+        alternatives=False,
+        allow_estimated_fallback=False,
+        vehicle_class=resolved_vehicle_class,
+    )
+    points = route.get("points") if isinstance(route, dict) else None
+    if (
+        not isinstance(route, dict)
+        or route.get("success") is not True
+        or route.get("provider") != expected_provider
+        or not isinstance(points, list)
+        or len(points) < 2
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="A verified road route is unavailable for this vehicle. No straight-line route was generated.",
+        )
 
     return {
-        **data,
-        "points": normalized_points,
-        "restriction_coverage": "Verified against active municipal restrictions."
+        **route,
+        "vehicle_class": resolved_vehicle_class,
+        "points": points,
+        "restriction_coverage": "OSM access and vehicle restrictions applied where the source road data contains them.",
+        "attribution": route.get("attribution") or "© OpenStreetMap contributors",
     }
 
 
@@ -830,17 +823,25 @@ async def get_route(
 # MAPBOX & OSRM ISOCHRONES, ADDRESS VALIDATION & ROADS PATH SNAPPING
 # =============================================================================
 @router.post("/isochrone")
-async def compute_isochrone(payload: IsochronePayload):
-    """
-    Computes reachable geographic polygon for E-Rickshaws within the specified travel time (minutes).
-    Uses Mapbox / OSRM route contours with urban speed constraints.
-    """
-    provider = get_maps_provider()
-    return await provider.get_isochrone(
+async def compute_isochrone(
+    payload: IsochronePayload,
+    vehicle_class: str = Query("E_RICKSHAW", min_length=1, max_length=32),
+):
+    """Compute road-network reachability using the requested OSM vehicle-costing profile."""
+    from backend.application.services.vehicle_routing import resolve_vehicle_class
+    resolved_vehicle_class = resolve_vehicle_class(vehicle_class)
+    result = await get_maps_provider().get_isochrone(
         origin_lat=payload.latitude,
         origin_lng=payload.longitude,
-        travel_time_minutes=payload.travel_time_minutes
+        travel_time_minutes=payload.travel_time_minutes,
+        vehicle_class=resolved_vehicle_class,
     )
+    if result.get("success") is not True or not result.get("polygon"):
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=result.get("error") or "Vehicle-aware road isochrone is unavailable.",
+        )
+    return result
 
 
 @router.post("/validate-address")
@@ -865,10 +866,31 @@ async def snap_gps_path(payload: SnapPathPayload):
     provider = get_maps_provider()
     raw_pts = [{"latitude": p.latitude, "longitude": p.longitude} for p in payload.points]
     snapped = await provider.snap_path(raw_pts)
+    verified_snap = bool(
+        isinstance(snapped, list)
+        and len(snapped) == len(raw_pts)
+        and any(
+            isinstance(point, dict)
+            and point.get("provider_verified") is True
+            and point.get("original") is not True
+            for point in snapped
+        )
+    )
+    if not verified_snap:
+        # Base provider returns the untouched GPS breadcrumbs. Do not label them
+        # as road-matched or imply that map matching has occurred.
+        return {
+            "snapped_points": raw_pts,
+            "count": len(raw_pts),
+            "is_snapped": False,
+            "provider_mode": "RAW_GPS_UNSNAPPED",
+            "message": "No verified vehicle-aware map-matching service is configured; original GPS points were preserved.",
+        }
     return {
         "snapped_points": snapped,
         "count": len(snapped),
-        "provider_mode": "MAPBOX_OSRM_ROADS_SNAPPED"
+        "is_snapped": True,
+        "provider_mode": "VERIFIED_ROAD_MAP_MATCHING",
     }
 
 
@@ -877,18 +899,65 @@ async def get_navigation_guidance(
     origin_lat: float = Query(..., ge=-90, le=90),
     origin_lng: float = Query(..., ge=-180, le=180),
     dest_lat: float = Query(..., ge=-90, le=90),
-    dest_lng: float = Query(..., ge=-180, le=180)
+    dest_lng: float = Query(..., ge=-180, le=180),
+    ride_id: Optional[str] = Query(None, min_length=1, max_length=36),
+    current_user: User = Depends(get_current_driver),
+    db: AsyncSession = Depends(get_db),
 ):
-    """
-    Returns step-by-step turn-by-turn navigation maneuvers and route guidance for Drivers.
-    """
-    provider = get_maps_provider()
-    return await provider.get_navigation_guidance(
-        origin_lat=origin_lat,
-        origin_lng=origin_lng,
-        dest_lat=dest_lat,
-        dest_lng=dest_lng
+    """Vehicle-aware turn-by-turn guidance; reroutes retain the ride's booked vehicle class."""
+    vehicle_class = "car"
+    if ride_id:
+        ride = await db.get(Ride, ride_id)
+        if not ride:
+            raise HTTPException(status_code=404, detail="Active ride not found.")
+        driver_result = await db.execute(
+            select(DriverProfile).where(DriverProfile.user_id == current_user.id)
+        )
+        driver = driver_result.scalar_one_or_none()
+        if not driver or ride.assigned_driver_id != driver.id:
+            raise HTTPException(status_code=403, detail="This ride is not assigned to the current driver.")
+        from backend.application.services.vehicle_routing import resolve_vehicle_class_for_category
+        vehicle_class = await resolve_vehicle_class_for_category(db, ride.vehicle_category_id)
+
+    from backend.application.services.mapbox_modular_services import MapRoutingService
+    route = await MapRoutingService().calculate_route(
+        origin=(origin_lat, origin_lng),
+        destination=(dest_lat, dest_lng),
+        alternatives=False,
+        allow_estimated_fallback=False,
+        vehicle_class=vehicle_class,
     )
+    points = route.get("points", []) if isinstance(route, dict) else []
+    valid_road = (
+        isinstance(route, dict)
+        and route.get("success")
+        and isinstance(points, list)
+        and len(points) >= 2
+        and route.get("provider") != "GEODESIC_DIRECT_ESTIMATE"
+    )
+    if not valid_road:
+        return {
+            "success": False,
+            "provider_mode": "NO_ROAD_ROUTE",
+            "vehicle_class": vehicle_class,
+            "error": route.get("error") if isinstance(route, dict) else "Road routing unavailable.",
+            "distance_km": 0.0,
+            "duration_minutes": 0.0,
+            "polyline": "",
+            "points": [],
+            "steps": [],
+        }
+    return {
+        "success": True,
+        "provider_mode": route.get("provider"),
+        "vehicle_class": vehicle_class,
+        "attribution": route.get("attribution") or "© Mapbox",
+        "distance_km": route.get("distance_km", 0.0),
+        "duration_minutes": route.get("duration_minutes", 0.0),
+        "polyline": route.get("polyline", ""),
+        "points": points,
+        "steps": route.get("steps", []),
+    }
 
 
 
@@ -901,18 +970,40 @@ class MatrixPayload(BaseModel):
 
 
 @router.post("/matrix")
-async def calculate_distance_matrix(payload: MatrixPayload):
-    """
-    Mapbox Directions Matrix API: Computes travel times and driving distances
-    between candidate drivers and customer pickup point to select the optimal driver.
-    """
-    provider = get_maps_provider()
-    if hasattr(provider, "calculate_matrix"):
-        return await provider.calculate_matrix(
-            origins=[p.model_dump() for p in payload.origins],
-            destinations=[p.model_dump() for p in payload.destinations]
+async def calculate_distance_matrix(
+    payload: MatrixPayload,
+    vehicle_class: str = Query("E_RICKSHAW", min_length=1, max_length=32),
+):
+    """Return a vehicle-aware OSM matrix; never replace missing road paths with Haversine."""
+    from backend.application.services.vehicle_routing import resolve_vehicle_class
+    from backend.integrations.maps.osm_routing_service import ValhallaRoutingService
+
+    result = await ValhallaRoutingService().get_matrix(
+        [(point.latitude, point.longitude) for point in payload.origins],
+        [(point.latitude, point.longitude) for point in payload.destinations],
+        vehicle_class=vehicle_class,
+    )
+    if not result.get("success"):
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=result.get("error") or "Vehicle-aware OSM distance matrix is unavailable.",
         )
-    return {"durations_seconds": [], "distances_meters": [], "provider": "UNSUPPORTED"}
+    resolved_vehicle_class = resolve_vehicle_class(vehicle_class)
+    return {
+        "durations_seconds": result["durations"],
+        "distances_meters": [
+            [None if value is None else round(float(value) * 1000.0, 1) for value in row]
+            for row in result["distances"]
+        ],
+        "durations_minutes": [
+            [None if value is None else round(float(value) / 60.0, 1) for value in row]
+            for row in result["durations"]
+        ],
+        "distances_km": result["distances"],
+        "provider": f"VALHALLA_OSM_{resolved_vehicle_class.upper()}",
+        "vehicle_class": resolved_vehicle_class,
+        "attribution": result.get("attribution") or "© OpenStreetMap contributors",
+    }
 
 
 
@@ -941,6 +1032,14 @@ async def get_map_config():
         "token_configured": bool(safe_public_token),
         "token_valid_prefix": is_valid_public,
         "has_secret_token_misconfiguration": is_secret_misconfig,
+        "osm_vector_tile_template": (
+            (settings.OSM_VECTOR_TILE_TEMPLATE or "").strip()
+            if (settings.OSM_VECTOR_TILE_TEMPLATE or "").strip().startswith("https://")
+            and "{z}" in (settings.OSM_VECTOR_TILE_TEMPLATE or "")
+            and "{x}" in (settings.OSM_VECTOR_TILE_TEMPLATE or "")
+            and "{y}" in (settings.OSM_VECTOR_TILE_TEMPLATE or "")
+            else ""
+        ),
         "default_center": {"latitude": 28.6139, "longitude": 77.2090},
         "styles": {
             "streets": "mapbox://styles/mapbox/streets-v12",
@@ -958,7 +1057,7 @@ class MapSearchPayload(BaseModel):
     proximity_lng: Optional[float] = Field(None, ge=-180, le=180)
     session_token: Optional[str] = Field(None, max_length=128)
     place_type: Optional[str] = Field(None, max_length=32)
-    limit: int = Field(8, ge=1, le=20)
+    limit: int = Field(20, ge=1, le=25)
 
 
 class MapSuggestPayload(BaseModel):
@@ -967,7 +1066,7 @@ class MapSuggestPayload(BaseModel):
     proximity_lat: Optional[float] = Field(None, ge=-90, le=90)
     proximity_lng: Optional[float] = Field(None, ge=-180, le=180)
     place_type: Optional[str] = Field(None, max_length=32)
-    limit: int = Field(8, ge=1, le=20)
+    limit: int = Field(20, ge=1, le=25)
 
 
 class MapRetrievePayload(BaseModel):
@@ -996,7 +1095,7 @@ class VerifiedPlaceUpsertPayload(BaseModel):
 
 @router.post("/search")
 async def search_places_mapbox(payload: MapSearchPayload, db: AsyncSession = Depends(get_db)):
-    """Blended Verified Places + Mapbox Search Box / Geocoding v5 search with geo proximity bias."""
+    """Blended Verified Places, Mapbox Geocoding v5, and configured OSM Photon search."""
     service = MapSearchService()
     prox = (
         (payload.proximity_lat, payload.proximity_lng)
@@ -1016,7 +1115,7 @@ async def search_places_mapbox(payload: MapSearchPayload, db: AsyncSession = Dep
 
 @router.post("/search/suggest")
 async def suggest_places_mapbox(payload: MapSuggestPayload, db: AsyncSession = Depends(get_db)):
-    """Mapbox Search Box v1 + Verified Places DB suggestion endpoint with session token."""
+    """Verified Places, Mapbox Geocoding v5, and configured OSM Photon suggestion endpoint."""
     service = MapSearchService()
     prox = (
         (payload.proximity_lat, payload.proximity_lng)
@@ -1109,6 +1208,7 @@ class MapRoutePreviewPayload(BaseModel):
     destination_lat: float = Field(ge=-90, le=90)
     destination_lng: float = Field(ge=-180, le=180)
     intermediate_stops: Optional[List[CoordinateItem]] = None
+    vehicle_class: str = Field("E_RICKSHAW", min_length=1, max_length=32)
 
 
 @router.post("/route-preview")
@@ -1128,13 +1228,21 @@ async def route_preview_mapbox(
         intermediate_stops=stops,
         alternatives=True,
         allow_estimated_fallback=False,
+        vehicle_class=payload.vehicle_class,
     )
-    valid_road_providers = {"MAPBOX_DIRECTIONS_API", "OSRM_ROAD_FALLBACK"}
+    valid_road_providers = {
+        "VALHALLA_OSM_CAR",
+        "VALHALLA_OSM_TWO_WHEELER",
+        "VALHALLA_OSM_E_RICKSHAW",
+    }
     route_points = route_data.get("points", []) if isinstance(route_data, dict) else []
+    from backend.application.services.vehicle_routing import resolve_vehicle_class
+    resolved_vehicle_class = resolve_vehicle_class(payload.vehicle_class)
     if (
         not isinstance(route_data, dict)
         or not route_data.get("success")
         or route_data.get("provider") not in valid_road_providers
+        or route_data.get("provider") != f"VALHALLA_OSM_{resolved_vehicle_class.upper()}"
         or not isinstance(route_points, list)
         or len(route_points) < 2
     ):
@@ -1173,7 +1281,12 @@ async def route_preview_mapbox(
             "status_code": exc.status_code,
         }
     if isinstance(route_data, dict):
-        return {**route_data, "serviceability": serviceability_info}
+        return {
+            **route_data,
+            "vehicle_class": resolved_vehicle_class,
+            "serviceability": serviceability_info,
+            "attribution": route_data.get("attribution") or "© Mapbox",
+        }
     return route_data
 
 

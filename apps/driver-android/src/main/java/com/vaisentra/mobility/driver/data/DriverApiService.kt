@@ -21,7 +21,8 @@ interface DriverApiService {
         @Query("origin_lat") originLat: Double,
         @Query("origin_lng") originLng: Double,
         @Query("dest_lat") destLat: Double,
-        @Query("dest_lng") destLng: Double
+        @Query("dest_lng") destLng: Double,
+        @Query("ride_id") rideId: String? = null
     ): Response<NavigationGuidanceResponseDto>
 
     @GET("api/v1/rides/{ride_id}/route-preview")

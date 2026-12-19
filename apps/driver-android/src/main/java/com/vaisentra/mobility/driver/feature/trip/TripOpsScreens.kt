@@ -331,7 +331,8 @@ fun PickupNavScreen(
                 originLng = driverLng,
                 destLat = targetLat!!,
                 destLng = targetLng!!,
-                destinationTitle = activeRide?.pickupAddress?.ifBlank { "Passenger Pickup" } ?: "Passenger Pickup"
+                destinationTitle = activeRide?.pickupAddress?.ifBlank { "Passenger Pickup" } ?: "Passenger Pickup",
+                rideId = activeRide?.id ?: rideId
             )
         }
     }

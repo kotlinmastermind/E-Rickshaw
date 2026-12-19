@@ -38,7 +38,8 @@ data class PasswordResetWithOtpRequest(
 )
 
 data class LocationConfigDto(
-    @SerializedName("mapbox_public_token") val mapboxPublicToken: String = ""
+    @SerializedName("mapbox_public_token") val mapboxPublicToken: String = "",
+    @SerializedName("osm_vector_tile_template") val osmVectorTileTemplate: String = ""
 )
 
 data class DriverAvailabilityDto(

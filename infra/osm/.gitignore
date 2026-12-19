@@ -1,0 +1,6 @@
+/valhalla-data/*
+!/valhalla-data/.gitkeep
+/photon/*
+!/photon/.gitkeep
+/tiles/*
+!/tiles/.gitkeep

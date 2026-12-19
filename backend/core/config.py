@@ -74,6 +74,16 @@ class Settings(BaseSettings):
     # Mapbox Web Services Integration (Directions, Geocoding, Matrix & Isochrone)
     MAPBOX_SECRET_TOKEN: Optional[str] = os.getenv("MAPBOX_SECRET_TOKEN", None)
     MAPBOX_PUBLIC_TOKEN: Optional[str] = os.getenv("MAPBOX_PUBLIC_TOKEN", "")
+    # Optional self-hosted OpenStreetMap services. No community demo endpoint is
+    # configured as a production default.
+    OSM_PHOTON_API_URL: Optional[str] = os.getenv("OSM_PHOTON_API_URL", None)
+    OSM_PHOTON_API_KEY: Optional[str] = os.getenv("OSM_PHOTON_API_KEY", None)
+    # Public HTTPS vector-tile template served through a secured cache/CDN.
+    # Example: https://tiles.vaisentratechnologies.in/india/{z}/{x}/{y}
+    OSM_VECTOR_TILE_TEMPLATE: Optional[str] = os.getenv("OSM_VECTOR_TILE_TEMPLATE", None)
+    VALHALLA_BASE_URL: Optional[str] = os.getenv("VALHALLA_BASE_URL", None)
+    VALHALLA_API_KEY: Optional[str] = os.getenv("VALHALLA_API_KEY", None)
+    OSRM_ROUTING_BASE_URL: Optional[str] = os.getenv("OSRM_ROUTING_BASE_URL", None)
 
     # Payments Integration (Razorpay / UPI)
     RAZORPAY_KEY_ID: Optional[str] = os.getenv("RAZORPAY_KEY_ID", None)

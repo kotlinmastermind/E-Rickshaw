@@ -28,6 +28,8 @@ from backend.domain.models import (
 )
 from backend.infrastructure.cache.redis_client import redis_client
 from backend.api.routes.ws import ws_manager
+from backend.application.services.mapbox_modular_services import MapRoutingService
+from backend.application.services.vehicle_routing import resolve_vehicle_class
 
 logger = logging.getLogger("backend.dispatch.cascading")
 
@@ -317,6 +319,12 @@ class CascadingDispatchService:
         ).scalar_one_or_none()
         ride_category_code = ride_category.code if ride_category else None
         ride_category_name = ride_category.name if ride_category else "Vehicle category"
+        vehicle_class = resolve_vehicle_class(
+            f"{ride_category.code} {ride_category.name}" if ride_category else "e_rickshaw"
+        )
+        expected_route_provider = f"VALHALLA_OSM_{vehicle_class.upper()}"
+        route_cache: Dict[str, Optional[tuple[float, float]]] = {}
+        routing_unavailable = False
 
         if eligible_driver_ids:
             veh_rows = (
@@ -427,12 +435,97 @@ class CascadingDispatchService:
                     if candidate_dist > search_radius:
                         continue
 
-                ranked_candidates.append((candidate_driver, candidate_dist))
+                ranked_candidates.append((candidate_driver, candidate_dist, loc))
 
             if ranked_candidates:
-                # Sort nearest first
-                ranked_candidates.sort(key=lambda c: c[1] if c[1] is not None else 999.0)
-                selected_driver, selected_dist = ranked_candidates[0]
+                # Re-rank only after a real road route is confirmed for the booked vehicle.
+                semaphore = asyncio.Semaphore(5)
+
+                async def _vehicle_road_eta(
+                    candidate_driver: DriverProfile,
+                    candidate_location: DriverLocation,
+                ) -> Optional[tuple[float, float]]:
+                    cached = route_cache.get(candidate_driver.id, "missing")
+                    if cached != "missing":
+                        return cached
+                    async with semaphore:
+                        try:
+                            route = await MapRoutingService().calculate_route(
+                                origin=(candidate_location.latitude, candidate_location.longitude),
+                                destination=(ride.pickup_latitude, ride.pickup_longitude),
+                                alternatives=False,
+                                allow_estimated_fallback=False,
+                                vehicle_class=vehicle_class,
+                            )
+                        except Exception as route_error:
+                            logger.warning(
+                                "Cascading dispatch route failed for driver=%s vehicle=%s: %s",
+                                candidate_driver.id,
+                                vehicle_class,
+                                route_error,
+                            )
+                            route_cache[candidate_driver.id] = None
+                            return None
+
+                    points = route.get("points") if isinstance(route, dict) else None
+                    valid = (
+                        isinstance(route, dict)
+                        and route.get("success") is True
+                        and route.get("provider") == expected_route_provider
+                        and isinstance(points, list)
+                        and len(points) >= 2
+                    )
+                    if not valid:
+                        route_cache[candidate_driver.id] = None
+                        return None
+
+                    distance_value = float(route.get("distance_km") or 0.0)
+                    duration_value = float(route.get("duration_minutes") or 0.0)
+                    if distance_value <= 0 or duration_value <= 0:
+                        route_cache[candidate_driver.id] = None
+                        return None
+                    route_cache[candidate_driver.id] = (distance_value, duration_value)
+                    return distance_value, duration_value
+
+                road_results = await asyncio.gather(*[
+                    _vehicle_road_eta(driver, location)
+                    for driver, _, location in ranked_candidates
+                ])
+                road_routed_candidates = [
+                    (driver, road_result[0], road_result[1])
+                    for (driver, _, _), road_result in zip(ranked_candidates, road_results)
+                    if road_result is not None
+                ]
+                if not road_routed_candidates:
+                    routing_unavailable = True
+                    logger.warning(
+                        "Cascading dispatch found %s eligible candidates, but no %s vehicle-aware road route was available for ride %s.",
+                        len(ranked_candidates),
+                        vehicle_class,
+                        ride.id,
+                    )
+                    continue
+
+                # Enforce configured pickup range against actual road distance,
+                # not only the straight-line prefilter.
+                verified_candidates = []
+                for driver, road_distance_km, road_duration_minutes in road_routed_candidates:
+                    driver_pref = prefs_by_driver.get(
+                        driver.id,
+                        DriverDispatchPreferences(driver_id=driver.id),
+                    )
+                    if road_distance_km > driver_pref.maximum_pickup_distance_km:
+                        continue
+                    if road_distance_km > search_radius:
+                        continue
+                    verified_candidates.append(
+                        (driver, road_distance_km, road_duration_minutes)
+                    )
+                if not verified_candidates:
+                    continue
+
+                verified_candidates.sort(key=lambda item: (item[2], item[1]))
+                selected_driver, selected_dist, selected_duration = verified_candidates[0]
 
                 # Create assignment
                 escalation = len(prior_driver_ids)
@@ -468,7 +561,7 @@ class CascadingDispatchService:
                 except RuntimeError:
                     pass
 
-                pickup_eta = max(1, round((selected_dist / 20.0) * 60)) if selected_dist is not None else 3
+                pickup_eta = max(1, round(selected_duration))
                 trip_eta = round(ride.estimated_duration_minutes) if ride.estimated_duration_minutes else max(2, round((ride.estimated_distance_km / 22.0) * 60))
                 # Dispatch instant WebSocket event (Redis Pub/Sub multi-worker + local fallback)
                 offer_payload = {
@@ -481,6 +574,8 @@ class CascadingDispatchService:
                     **commission_estimate,
                     "pickup_distance_km": round(selected_dist, 1) if selected_dist is not None else None,
                     "pickup_duration_minutes": pickup_eta,
+                    "pickup_eta_provider": expected_route_provider,
+                    "vehicle_class": vehicle_class,
                     "estimated_trip_distance_km": ride.estimated_distance_km,
                     "trip_duration_minutes": trip_eta,
                     "timeout_seconds": OFFER_TIMEOUT_SECONDS,
@@ -500,6 +595,16 @@ class CascadingDispatchService:
                     f"at radius {search_radius}km (offer expires in {OFFER_TIMEOUT_SECONDS}s)"
                 )
                 return new_assignment
+
+        # Routing dependency outage is not the same as a lack of eligible drivers.
+        # Keep REQUESTED rides queued so dispatch can retry when Valhalla recovers.
+        if routing_unavailable:
+            logger.warning(
+                "Cascading dispatch left ride %s REQUESTED because %s road routing was unavailable.",
+                ride.id,
+                vehicle_class,
+            )
+            return None
 
         # All radii and retry attempts exhausted -> Transition to EXPIRED
         logger.warning(f"All radii and drivers exhausted for Ride {ride.id}. Transitioning to EXPIRED.")
