@@ -11,6 +11,7 @@ from backend.domain.models import FareRule, FareEstimate, VehicleCategory, Surge
 from backend.integrations.maps.provider import RouteDetails, get_maps_provider
 
 from backend.application.services.geofence_geometry import parse_stored_geometry
+from backend.application.services.vehicle_routing import resolve_vehicle_class
 
 
 
@@ -221,6 +222,7 @@ class FareService:
         dest_lng: float,
         city_code: Optional[str] = None,
         route_index: int = 0,
+        vehicle_class: str = "car",
     ) -> _RoutePricingContext:
         if route_index < 0 or route_index > 2:
             raise HTTPException(
@@ -280,11 +282,19 @@ class FareService:
             destination=(dest_lat, dest_lng),
             alternatives=(route_index > 0),
             allow_estimated_fallback=False,
+            vehicle_class=vehicle_class,
         )
-        if not isinstance(route_data, dict) or not route_data.get("success"):
+        from backend.application.services.vehicle_routing import resolve_vehicle_class
+        resolved_vehicle_class = resolve_vehicle_class(vehicle_class)
+        expected_provider = f"VALHALLA_OSM_{resolved_vehicle_class.upper()}"
+        if (
+            not isinstance(route_data, dict)
+            or not route_data.get("success")
+            or route_data.get("provider") != expected_provider
+        ):
             raise HTTPException(
                 status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-                detail="A verified road route is temporarily unavailable for fare calculation.",
+                detail="A verified road route is temporarily unavailable for this vehicle profile.",
             )
         available_routes = route_data.get("routes")
         if isinstance(available_routes, list) and available_routes:
@@ -300,6 +310,14 @@ class FareService:
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
                 detail="The selected route alternative is no longer available. Refresh route options before booking.",
+            )
+        if (
+            not isinstance(chosen_route, dict)
+            or chosen_route.get("provider") != expected_provider
+        ):
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="The selected route does not match the booked vehicle profile.",
             )
         route_points = chosen_route.get("points") if isinstance(chosen_route, dict) else None
         if not isinstance(route_points, list) or len(route_points) < 2:
@@ -375,7 +393,8 @@ class FareService:
                 )
         if serviceability.trip_scope in {"CROSS_AREA", "INTER_CITY", "INTER_STATE"} and route_provider not in {
             "OSRM_WORLDWIDE_DRIVING", "MAPBOX_DIRECTIONS_V5",
-            "OSRM_ROAD_FALLBACK", "MAPBOX_DIRECTIONS_API"
+            "OSRM_ROAD_FALLBACK", "MAPBOX_DIRECTIONS_API",
+            "VALHALLA_OSM_CAR", "VALHALLA_OSM_TWO_WHEELER", "VALHALLA_OSM_E_RICKSHAW"
         }:
             raise HTTPException(
                 status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
@@ -419,6 +438,7 @@ class FareService:
             dest_lng=dest_lng,
             city_code=city_code,
             route_index=route_index,
+            vehicle_class=resolve_vehicle_class(f"{category.code} {category.name}"),
         )
         preliminary = pricing.preliminary
         serviceability = pricing.serviceability
@@ -672,34 +692,85 @@ class FareService:
         city_code: Optional[str] = None,
         route_index: int = 0,
     ) -> List[Dict[str, Any]]:
-        """Feature 78: Compare fare estimates across all active vehicle classes with a single route fetch."""
+        """Compare active categories with a tariff, routing once per vehicle profile."""
         is_unpatched = (
             "calculate_estimate" not in self.__dict__
             and "resolve_operating_city" not in self.__dict__
         )
-        pricing_context: Optional[_RoutePricingContext] = None
-        if is_unpatched:
-            pricing_context = await self._prepare_route_pricing_context(
-                pickup_lat=pickup_lat,
-                pickup_lng=pickup_lng,
-                dest_lat=dest_lat,
-                dest_lng=dest_lng,
-                city_code=city_code,
-                route_index=route_index,
-            )
-            resolved_city = pricing_context.resolved_city
-        else:
-            resolved_city = await self.resolve_operating_city(city_code, pickup_lat, pickup_lng, dest_lat, dest_lng)
 
-        stmt = select(VehicleCategory).where(VehicleCategory.is_active == True).order_by(VehicleCategory.sort_order.asc())
+        stmt = select(VehicleCategory).where(
+            VehicleCategory.is_active == True
+        ).order_by(VehicleCategory.sort_order.asc())
         res = await self.db.execute(stmt)
         categories = res.scalars().all()
+        if not categories:
+            return []
+
+        # Resolve the origin service-area fare scope before asking the router for
+        # anything. A category with no eligible tariff is omitted without causing
+        # an avoidable 503 when no vehicle is actually bookable.
+        from backend.application.services.service_area_service import ServiceAreaService
+        preflight_scope = await ServiceAreaService(self.db).evaluate_route_serviceability(
+            pickup_lat=pickup_lat,
+            pickup_lng=pickup_lng,
+            destination_lat=dest_lat,
+            destination_lng=dest_lng,
+            requested_city_code=city_code,
+        )
+        resolved_city = preflight_scope.origin_city_code
+        origin_area_id = preflight_scope.origin_zone.id
+        district_code = await self.resolve_district_code(resolved_city)
+
+        eligible_categories: List[VehicleCategory] = []
+        for category in categories:
+            try:
+                await self.get_active_rule_for_category(
+                    category.id,
+                    city_code=resolved_city,
+                    district_code=district_code,
+                    service_area_id=origin_area_id,
+                )
+                eligible_categories.append(category)
+            except FareRuleNotFoundError:
+                continue
+
+        if not eligible_categories:
+            return []
+
+        pricing_contexts: Dict[str, _RoutePricingContext] = {}
+        route_failures: Dict[str, HTTPException] = {}
+
+        if is_unpatched:
+            # Each distinct costing profile gets its own road graph route. Categories
+            # sharing a profile reuse the context, but no profile borrows another's route.
+            for category in eligible_categories:
+                vehicle_class = resolve_vehicle_class(f"{category.code} {category.name}")
+                if vehicle_class in pricing_contexts or vehicle_class in route_failures:
+                    continue
+                try:
+                    context = await self._prepare_route_pricing_context(
+                        pickup_lat=pickup_lat,
+                        pickup_lng=pickup_lng,
+                        dest_lat=dest_lat,
+                        dest_lng=dest_lng,
+                        city_code=resolved_city,
+                        route_index=route_index,
+                        vehicle_class=vehicle_class,
+                    )
+                    pricing_contexts[vehicle_class] = context
+                except HTTPException as exc:
+                    route_failures[vehicle_class] = exc
 
         comparisons: List[Dict[str, Any]] = []
-        for cat in categories:
+        for category in eligible_categories:
+            vehicle_class = resolve_vehicle_class(f"{category.code} {category.name}")
+            pricing_context = pricing_contexts.get(vehicle_class) if is_unpatched else None
+            if is_unpatched and pricing_context is None:
+                # Never price a vehicle against a route calculated for another class.
+                continue
             try:
                 estimate = await self.calculate_estimate(
-                    category_id=cat.id,
+                    category_id=category.id,
                     pickup_lat=pickup_lat,
                     pickup_lng=pickup_lng,
                     dest_lat=dest_lat,
@@ -707,20 +778,25 @@ class FareService:
                     city_code=resolved_city,
                     route_index=route_index,
                     _pricing_context=pricing_context,
-                    _category=cat,
+                    _category=category,
                 )
                 comparisons.append({
-                    "category_id": cat.id,
-                    "code": cat.code,
-                    "name": cat.name,
-                    "description": cat.description,
-                    "capacity": cat.capacity,
-                    "icon_url": cat.icon_url,
-                    "estimate": estimate
+                    "category_id": category.id,
+                    "code": category.code,
+                    "name": category.name,
+                    "description": category.description,
+                    "capacity": category.capacity,
+                    "icon_url": category.icon_url,
+                    "vehicle_class": vehicle_class,
+                    "estimate": estimate,
                 })
             except FareRuleNotFoundError:
-                # Only an unconfigured category is omitted. Route/provider 404s and
-                # every other operational failure remain visible to the caller.
+                # The route may enter a second district/area where this category
+                # has no tariff. Omit it rather than reuse another area's fare.
                 continue
-        return comparisons
 
+        if not comparisons and route_failures:
+            # Surface a meaningful route/profile failure rather than fabricating
+            # a fare using a different vehicle's road network.
+            raise next(iter(route_failures.values()))
+        return comparisons

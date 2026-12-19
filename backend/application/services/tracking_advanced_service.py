@@ -472,6 +472,15 @@ class TrackingAdvancedService:
             await self._ensure_ride_participant(ride, current_user)
 
         import json
+        from backend.application.services.vehicle_routing import (
+            resolve_vehicle_class_for_category,
+            route_profile_marker_matches,
+            strip_route_profile_marker,
+        )
+        vehicle_class = await resolve_vehicle_class_for_category(
+            self.db, ride.vehicle_category_id
+        )
+        expected_provider = f"VALHALLA_OSM_{vehicle_class.upper()}"
         saved_route = (
             await self.db.execute(
                 select(RideRoute)
@@ -481,6 +490,11 @@ class TrackingAdvancedService:
             )
         ).scalars().first()
 
+        saved_route_compatible = (
+            saved_route is not None
+            and route_profile_marker_matches(saved_route.route_label, expected_provider)
+        )
+
         normalized_points: List[Dict[str, Any]] = []
         polyline = ""
         distance_km = round(float(ride.estimated_distance_km or 0.0), 2)
@@ -489,7 +503,7 @@ class TrackingAdvancedService:
         traffic_aware = False
         navigation_steps: List[Dict[str, Any]] = []
 
-        if saved_route is not None:
+        if saved_route_compatible:
             polyline = saved_route.polyline or ""
             try:
                 raw_steps = json.loads(saved_route.steps_json or "[]")
@@ -502,8 +516,10 @@ class TrackingAdvancedService:
             if saved_route.duration_minutes and float(saved_route.duration_minutes) > 0:
                 estimated_minutes = round(float(saved_route.duration_minutes), 1)
             if saved_route.route_label:
-                route_label = saved_route.route_label
-            traffic_aware = bool(saved_route.traffic_aware)
+                route_label = strip_route_profile_marker(saved_route.route_label)
+            # Valhalla routes are not live-traffic-aware; never replay a legacy
+            # database flag from an older Mapbox/OSRM route provider.
+            traffic_aware = False
             try:
                 raw_waypoints = json.loads(saved_route.waypoints_json or "[]")
             except (TypeError, ValueError):
@@ -541,13 +557,14 @@ class TrackingAdvancedService:
                 destination=(ride.destination_latitude, ride.destination_longitude),
                 intermediate_stops=stops,
                 allow_estimated_fallback=False,
+                vehicle_class=vehicle_class,
             )
-            valid_providers = {"MAPBOX_DIRECTIONS_API", "OSRM_ROAD_FALLBACK"}
+            valid_provider = f"VALHALLA_OSM_{vehicle_class.upper()}"
             pts = route_data.get("points", []) if isinstance(route_data, dict) else []
             if (
                 not isinstance(route_data, dict)
                 or not route_data.get("success")
-                or route_data.get("provider") not in valid_providers
+                or route_data.get("provider") != valid_provider
                 or not isinstance(pts, list)
                 or len(pts) < 2
             ):
@@ -559,7 +576,7 @@ class TrackingAdvancedService:
             distance_km = round(float(route_data.get("distance_km") or distance_km), 2)
             estimated_minutes = round(float(route_data.get("duration_minutes") or estimated_minutes), 1)
             route_label = route_data.get("route_label") or route_label
-            traffic_aware = route_data.get("provider") == "MAPBOX_DIRECTIONS_API"
+            traffic_aware = False
             normalized_points = [
                 {
                     "latitude": float(pt["latitude"]),
@@ -570,7 +587,7 @@ class TrackingAdvancedService:
                 for pt in pts
                 if isinstance(pt, dict) and pt.get("latitude") is not None and pt.get("longitude") is not None
             ]
-            if saved_route is None:
+            if not saved_route_compatible or len(normalized_points) < 2:
                 await routing.save_ride_route(self.db, ride.id, route_data)
                 raw_steps = route_data.get("steps", []) if isinstance(route_data, dict) else []
                 navigation_steps = [step for step in raw_steps if isinstance(step, dict)] if isinstance(raw_steps, list) else []

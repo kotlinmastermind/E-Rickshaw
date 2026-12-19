@@ -11,6 +11,7 @@ Implements:
 - TripHistoryService: Queries ride routes and location history.
 - EmergencyLocationService: Records high-priority SOS telemetry to emergency_location_events.
 """
+import asyncio
 import hashlib
 import json
 import logging
@@ -78,6 +79,7 @@ CONSISTENT_PLACE_FIELDS = (
     "is_verified",
     "requires_retrieve",
     "distance_km",
+    "aliases",
 )
 
 
@@ -117,6 +119,7 @@ def _normalize_place_item(
         "is_verified": bool(raw.get("is_verified", False)),
         "requires_retrieve": bool(raw.get("requires_retrieve", lat is None or lng is None)),
         "distance_km": dist_km,
+        "aliases": raw.get("aliases") if isinstance(raw.get("aliases"), list) else [],
     }
 
 
@@ -147,7 +150,7 @@ def _deduplicate_places(items: List[Dict[str, Any]], limit: int) -> List[Dict[st
                 area_keys.append((norm_name, f"pin:{norm_pin}"))
 
         if lat is not None and lng is not None:
-            spatial_key: Optional[Tuple[str, Any, Any]] = (norm_name, round(float(lat), 3), round(float(lng), 3))
+            spatial_key: Optional[Tuple[str, Any, Any]] = (norm_name, round(float(lat), 5), round(float(lng), 5))
             if norm_name and spatial_key in seen_spatial:
                 continue
         else:
@@ -181,34 +184,107 @@ class MapSearchService:
         except Exception:
             return "0"
 
+    @staticmethod
+    def _text_relevance(item: Dict[str, Any], query: str) -> int:
+        from backend.application.services.verified_places_service import (
+            expand_place_query_variants,
+            normalize_place_text,
+        )
+
+        q = normalize_place_text(query)
+        query_variants = expand_place_query_variants(query)
+        if not q:
+            return 0
+        name = normalize_place_text(item.get("name"))
+        address = normalize_place_text(item.get("full_address"))
+        aliases = [
+            normalize_place_text(alias)
+            for alias in (item.get("aliases") or [])
+            if isinstance(alias, str)
+        ]
+        candidates = [name, *aliases]
+        if any(variant in candidates for variant in query_variants):
+            return 1000 if q in candidates else 920
+        if any(
+            candidate.startswith(variant)
+            for candidate in candidates if candidate
+            for variant in query_variants
+        ):
+            return 850
+        if any(
+            variant in candidate
+            for candidate in candidates if candidate
+            for variant in query_variants
+        ):
+            return 700
+        if address == q:
+            return 650
+        if q and address.startswith(q):
+            return 575
+        if q and q in address:
+            return 450
+        query_tokens = [token for token in q.split() if len(token) >= 2]
+        haystack = " ".join([name, address, *aliases])
+        if query_tokens:
+            matched = sum(1 for token in query_tokens if token in haystack)
+            if matched == len(query_tokens):
+                return 350 + matched
+            if matched:
+                return 200 + matched
+        return 0
+
+    @classmethod
+    def _rank_places(
+        cls,
+        items: List[Dict[str, Any]],
+        query: str,
+        limit: int,
+        proximity: Optional[Tuple[float, float]],
+    ) -> List[Dict[str, Any]]:
+        deduped = _deduplicate_places(items, limit=max(limit * 4, limit))
+        scored = []
+        for item in deduped:
+            relevance = cls._text_relevance(item, query)
+            # Keep provider results only when the typed words actually match.
+            if relevance <= 0:
+                continue
+            distance = item.get("distance_km")
+            try:
+                distance_value = float(distance) if distance is not None else 1e9
+            except (TypeError, ValueError):
+                distance_value = 1e9
+            verified_boost = 1 if item.get("is_verified") else 0
+            scored.append(((-relevance, distance_value, -verified_boost), item))
+        scored.sort(key=lambda row: row[0])
+        ranked = [item for _, item in scored[:limit]]
+        for item in ranked:
+            item.setdefault("aliases", [])
+        return ranked
+
     async def _blended_search(
         self,
         query: str,
         proximity: Optional[Tuple[float, float]] = None,
         session_token: Optional[str] = None,
         place_type: Optional[str] = None,
-        limit: int = 8,
+        limit: int = 20,
         db: Optional[AsyncSession] = None,
         mode: str = "search",
     ) -> List[Dict[str, Any]]:
         q = (query or "").strip()
         if not q:
             return []
+        from backend.application.services.verified_places_service import expand_place_query_variants
+        query_variants = expand_place_query_variants(q)
 
+        # Keep payloads bounded; UI can request up to 25 suggestions.
+        limit = max(1, min(int(limit), 25))
         has_prox = proximity is not None and proximity[0] is not None and proximity[1] is not None
         prox = (float(proximity[0]), float(proximity[1])) if has_prox else None
         prox_key = f"{round(prox[0], 3)}_{round(prox[1], 3)}" if prox is not None else "none"
         ver = await self._get_cache_version()
-        # Search Box suggestions are scoped to a billing session. Never share cached
-        # suggestion IDs across concurrent sessions: /retrieve must use the exact token
-        # that produced the suggestion. Hash the token so it is not stored in Redis keys.
-        session_key = (
-            hashlib.sha256(session_token.encode("utf-8")).hexdigest()[:16]
-            if session_token
-            else "none"
-        )
         q_hash = hashlib.sha256(
-            f"{mode}|{q.lower()}|{prox_key}|{(place_type or '').upper()}|{limit}|{session_key}|{db is not None}|{ver}".encode("utf-8")
+            f"{mode}|{q.casefold()}|{prox_key}|{(place_type or '').upper()}|{limit}|{db is not None}|{ver}".encode("utf-8")
         ).hexdigest()[:24]
         cache_key = f"places:blended:{mode}:{q_hash}"
 
@@ -218,7 +294,8 @@ class MapSearchService:
 
         collected: List[Dict[str, Any]] = []
 
-        # (a) Verified Places DB (highest priority)
+        # 1. Curated/verified Indian places. Do not let their count prevent other
+        # providers from contributing nearby shops, roads, and small localities.
         if db is not None:
             try:
                 from backend.application.services.verified_places_service import search_verified_places
@@ -228,63 +305,63 @@ class MapSearchService:
                     q,
                     proximity=prox,
                     place_type=place_type,
-                    limit=limit,
+                    limit=min(limit * 2, 50),
                 )
-                for row in verified_rows:
-                    collected.append(_normalize_place_item(row, prox))
+                collected.extend(_normalize_place_item(row, prox) for row in verified_rows)
             except Exception as exc:
-                logger.warning(f"Verified places search error: {exc}")
+                logger.warning("Verified places search error: %s", exc)
 
-        # (b) Mapbox Search Box API v1 `/suggest` (when session_token & Mapbox token available)
-        if len(collected) < limit and session_token and self.mapbox.has_valid_token():
+        # 2. India-wide Mapbox Geocoding v5. Mapbox Search Box is not used for
+        # Indian autocomplete because India is not in its documented supported geography.
+        try:
+            geocoded = await self.mapbox.geocode_forward(
+                q,
+                proximity=prox,
+                country="IN",
+                language="en",
+                limit=min(limit, 10),
+                db=db,
+            )
+            collected.extend(_normalize_place_item(item, prox) for item in geocoded)
+        except Exception as exc:
+            logger.warning("Mapbox forward geocoding failed: %s", exc)
+
+        # 3. Optional self-hosted Photon instance backed by OpenStreetMap.
+        # Public demo endpoints are deliberately not hard-coded for commercial use.
+        from backend.core.config import settings
+        if settings.OSM_PHOTON_API_URL:
             try:
-                sb_items = await self.mapbox.search_box_suggest(
-                    q,
-                    session_token=session_token,
-                    proximity=prox,
-                    country="IN",
-                    limit=limit,
-                    db=db,
+                # Run a bounded set of local spelling variants against the local
+                # Photon instance. Mapbox is queried once to avoid multiplying
+                # paid requests for every autocomplete keystroke.
+                photon_queries = query_variants[:4] or [q]
+                batches = await asyncio.gather(
+                    *(
+                        self.mapbox.fallback_open_geocode(
+                            variant,
+                            proximity=prox,
+                            limit=min(limit, 20),
+                        )
+                        for variant in photon_queries
+                    ),
+                    return_exceptions=True,
                 )
-                for item in sb_items:
-                    collected.append(_normalize_place_item(item, prox))
+                for batch in batches:
+                    if isinstance(batch, Exception):
+                        logger.warning("Configured OSM Photon search failed: %s", batch)
+                        continue
+                    collected.extend(_normalize_place_item(item, prox) for item in batch)
             except Exception as exc:
-                logger.warning(f"Mapbox Search Box suggest failed: {exc}")
-
-        # (c) Mapbox Geocoding v5 (India-wide) -> (d) Photon / Nominatim fallback
-        if len(collected) < limit:
-            try:
-                gc_items = await self.mapbox.geocode_forward(
-                    q,
-                    proximity=prox,
-                    country="IN",
-                    language="en",
-                    limit=limit,
-                    db=db,
-                )
-                for item in gc_items:
-                    collected.append(_normalize_place_item(item, prox))
-            except Exception as exc:
-                logger.warning(f"Forward geocoding failed: {exc}")
-
-        # Extra (d) Photon/Nominatim safety net if still empty
-        if not collected:
-            try:
-                open_items = await self.mapbox.fallback_open_geocode(q, proximity=prox, limit=limit)
-                for item in open_items:
-                    collected.append(_normalize_place_item(item, prox))
-            except Exception as exc:
-                logger.warning(f"Open geocode fallback failed: {exc}")
+                logger.warning("Configured OSM Photon search failed: %s", exc)
 
         if place_type and place_type.strip():
             target_type = place_type.strip().upper()
             filtered = [c for c in collected if (c.get("place_type") or "").upper() == target_type]
-            if filtered:
-                collected = filtered
+            collected = filtered
 
-        results = _deduplicate_places(collected, limit=limit)
+        results = self._rank_places(collected, q, limit=limit, proximity=prox)
         if results:
-            await redis_client.set_json(cache_key, results, ex=120)
+            await redis_client.set_json(cache_key, results, ex=60)
         return results
 
     async def suggest_places(
@@ -293,7 +370,7 @@ class MapSearchService:
         session_token: Optional[str] = None,
         proximity: Optional[Tuple[float, float]] = None,
         place_type: Optional[str] = None,
-        limit: int = 8,
+        limit: int = 20,
         db: Optional[AsyncSession] = None,
     ) -> List[Dict[str, Any]]:
         return await self._blended_search(
@@ -352,7 +429,7 @@ class MapSearchService:
         proximity: Optional[Tuple[float, float]] = None,
         session_token: Optional[str] = None,
         place_type: Optional[str] = None,
-        limit: int = 8,
+        limit: int = 20,
         db: Optional[AsyncSession] = None,
     ) -> List[Dict[str, Any]]:
         return await self._blended_search(
@@ -381,16 +458,27 @@ class MapRoutingService:
         *,
         alternatives: bool = False,
         allow_estimated_fallback: bool = True,
+        vehicle_class: str = "car",
     ) -> Dict[str, Any]:
+        from backend.application.services.vehicle_routing import resolve_vehicle_class
+        from backend.integrations.maps.osm_routing_service import ValhallaRoutingService
+
         coords = [origin]
         if intermediate_stops:
             coords.extend(intermediate_stops)
         coords.append(destination)
-        return await self.mapbox.get_directions(
+        resolved_vehicle = resolve_vehicle_class(vehicle_class)
+
+        # Vehicle-aware road restrictions are only guaranteed by the configured
+        # OSM/Valhalla graph. Never substitute a generic car router when that graph
+        # is absent or unavailable, including for car-width and clearance checks.
+        osm_router = ValhallaRoutingService()
+        return await osm_router.get_directions(
             coords,
+            vehicle_class=resolved_vehicle,
             alternatives=alternatives,
-            allow_estimated_fallback=allow_estimated_fallback,
         )
+
 
     async def save_ride_route(
         self,
@@ -398,6 +486,8 @@ class MapRoutingService:
         ride_id: str,
         route_data: Dict[str, Any]
     ) -> RideRoute:
+        from backend.application.services.vehicle_routing import add_route_profile_marker
+
         ride_route = RideRoute(
             ride_id=ride_id,
             polyline=route_data.get("polyline", ""),
@@ -410,11 +500,10 @@ class MapRoutingService:
             distance_km=float(route_data.get("distance_km", 0.0)),
             duration_minutes=float(route_data.get("duration_minutes", 0.0)),
             traffic_aware=route_data.get("provider") == "MAPBOX_DIRECTIONS_API",
-            route_label=(
-                str(route_data.get("route_label") or "").strip()
-                or str(route_data.get("provider") or "").strip()
-                or "Mapbox Road Route"
-            )[:64],
+            route_label=add_route_profile_marker(
+                str(route_data.get("provider") or ""),
+                route_data.get("route_label") or "Verified vehicle-access route",
+            ),
         )
         db.add(ride_route)
         await db.commit()
@@ -531,13 +620,20 @@ class LiveRideTrackingService:
         # Compute remaining distance & ETA to target (pickup or dropoff depending on ride status)
         target_lat = ride.destination_latitude if ride.status == "IN_PROGRESS" else ride.pickup_latitude
         target_lng = ride.destination_longitude if ride.status == "IN_PROGRESS" else ride.pickup_longitude
+        vehicle_class = "unknown"
+        eta_info: Dict[str, Any] = {}
 
         try:
+            from backend.application.services.vehicle_routing import resolve_vehicle_class_for_category
+            vehicle_class = await resolve_vehicle_class_for_category(
+                db, ride.vehicle_category_id
+            )
             eta_info = await road_eta_service.compute_pickup_eta(
                 driver_lat=driver_lat,
                 driver_lng=driver_lng,
                 pickup_lat=target_lat,
                 pickup_lng=target_lng,
+                vehicle_class=vehicle_class,
             )
             remaining_dist_km = float(
                 eta_info.get("distance_km", haversine_km(driver_lat, driver_lng, target_lat, target_lng))
@@ -548,6 +644,7 @@ class LiveRideTrackingService:
             remaining_dist_km = haversine_km(driver_lat, driver_lng, target_lat, target_lng)
             eta_minutes = max(1, int(round((remaining_dist_km / 22.0) * 60.0)))
             eta_provider = "HAVERSINE_FALLBACK"
+            eta_info = {"is_road_network_routed": False, "is_approximate_fallback": True}
 
         is_stale = False
         last_updated_dt = datetime.now(timezone.utc)
@@ -573,6 +670,9 @@ class LiveRideTrackingService:
             "remaining_distance_km": round(remaining_dist_km, 2),
             "eta_minutes": eta_minutes,
             "eta_provider": eta_provider,
+            "vehicle_class": vehicle_class,
+            "is_road_network_routed": bool(eta_info.get("is_road_network_routed", False)),
+            "is_approximate_fallback": bool(eta_info.get("is_approximate_fallback", True)),
             "is_stale": is_stale,
             "polyline": saved_route.polyline if saved_route else "",
             "waypoints": json.loads(saved_route.waypoints_json) if saved_route else [],

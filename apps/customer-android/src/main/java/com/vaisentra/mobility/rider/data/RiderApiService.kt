@@ -477,7 +477,7 @@ data class MapSearchRequest(
     val proximity_lng: Double? = null,
     val session_token: String? = null,
     val place_type: String? = null,
-    val limit: Int = 8
+    val limit: Int = 20
 )
 
 data class MapSuggestRequest(
@@ -486,7 +486,7 @@ data class MapSuggestRequest(
     val proximity_lat: Double? = null,
     val proximity_lng: Double? = null,
     val place_type: String? = null,
-    val limit: Int = 8
+    val limit: Int = 20
 )
 
 data class MapSuggestResponse(
@@ -534,7 +534,8 @@ data class MapRoutePreviewRequest(
     val origin_lng: Double,
     val destination_lat: Double,
     val destination_lng: Double,
-    val intermediate_stops: List<RoutePointDto>? = null
+    val intermediate_stops: List<RoutePointDto>? = null,
+    val vehicle_class: String = "E_RICKSHAW"
 )
 
 data class RoutePointDto(
@@ -568,7 +569,9 @@ data class MapRoutePreviewResponse(
     @SerializedName("steps") val steps: List<RouteStepDto> = emptyList(),
     @SerializedName("provider") val provider: String? = null,
     @SerializedName("coordinates") val coordinates: List<List<Double>>? = null,
-    @SerializedName("routes") val routes: List<MapRouteOptionDto> = emptyList()
+    @SerializedName("routes") val routes: List<MapRouteOptionDto> = emptyList(),
+    @SerializedName("vehicle_class") val vehicleClass: String? = null,
+    @SerializedName("attribution") val attribution: String? = null
 ) {
     val distanceKm: Double get() = distance_km
     val durationMinutes: Double get() = duration_minutes

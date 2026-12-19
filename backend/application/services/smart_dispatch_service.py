@@ -195,11 +195,33 @@ class SmartDispatchService:
             return await self._transition_ride_to_exhausted(ride)
 
         # 5. Compute real road network distance and ETAs
+        from backend.application.services.vehicle_routing import resolve_vehicle_class_for_category
+        vehicle_class = await resolve_vehicle_class_for_category(
+            self.db, ride.vehicle_category_id
+        )
         enriched_candidates = await road_eta_service.batch_compute_candidates_eta(
             pickup_lat=ride.pickup_latitude,
             pickup_lng=ride.pickup_longitude,
-            candidates=fresh_candidates
+            candidates=fresh_candidates,
+            vehicle_class=vehicle_class,
         )
+        if not enriched_candidates:
+            # Drivers were discovered, but none had a verifiable road ETA for the
+            # ride's booked profile. This is a routing dependency failure, not
+            # "no drivers available": keep the ride REQUESTED so dispatch can retry.
+            logger.warning(
+                "Dispatch routing unavailable for ride %s; %s candidates were found but no %s road ETA could be verified.",
+                ride.id,
+                len(fresh_candidates),
+                vehicle_class,
+            )
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail=(
+                    "Vehicle-aware road routing is temporarily unavailable. "
+                    "Your ride remains queued; dispatch will retry when routing recovers."
+                ),
+            )
 
         # 6. Rank candidates using multi-factor intelligent scoring
         ranked = matching_service.rank_candidates(

@@ -244,10 +244,34 @@ async def test_04_booking_within_one_active_service_area(db_session: AsyncSessio
     ))
     await db_session.commit()
 
-    async def _fake_route(plat, plng, dlat, dlng):
-        return RouteResult(distance_km=3.2, duration_minutes=12.0, polyline="patna_poly")
+    async def _fake_route(
+        _routing_service,
+        origin,
+        destination,
+        intermediate_stops=None,
+        *,
+        alternatives=False,
+        allow_estimated_fallback=True,
+        vehicle_class="car",
+    ):
+        assert allow_estimated_fallback is False
+        assert vehicle_class == "e_rickshaw"
+        route = {
+            "distance_km": 3.2,
+            "duration_minutes": 12.0,
+            "polyline": "patna_poly",
+            "provider": "VALHALLA_OSM_E_RICKSHAW",
+            "route_label": "Patna e-rickshaw test road",
+            "points": [
+                {"latitude": float(origin[0]), "longitude": float(origin[1])},
+                {"latitude": float(destination[0]), "longitude": float(destination[1])},
+            ],
+            "steps": [],
+        }
+        return {**route, "success": True, "routes": [route], "alternatives": []}
 
-    monkeypatch.setattr(FareService, "__init__", lambda self, db: (setattr(self, "db", db), setattr(self, "maps_provider", type("M", (), {"get_route": staticmethod(_fake_route)})()))[1] and None)
+    from backend.application.services.mapbox_modular_services import MapRoutingService
+    monkeypatch.setattr(MapRoutingService, "calculate_route", _fake_route)
 
     est = await FareService(db_session).calculate_estimate(cat.id, 25.5941, 85.1376, 25.6100, 85.1500)
     assert est["trip_scope"] == "SAME_AREA"
@@ -316,13 +340,15 @@ async def test_05_booking_across_two_active_service_areas_hajipur_to_patna(db_se
     ))
     await db_session.commit()
 
-    async def _fake_route(_routing_service, origin, destination, intermediate_stops=None, *, alternatives=False, allow_estimated_fallback=True):
+    async def _fake_route(_routing_service, origin, destination, intermediate_stops=None, *, alternatives=False, allow_estimated_fallback=True, vehicle_class="car"):
         assert allow_estimated_fallback is False
+        assert vehicle_class == "e_rickshaw"
         return _mapbox_route_payload(
             origin, destination,
             distance_km=14.5,
             duration_minutes=32.0,
             polyline="hajipur_patna_poly",
+            provider="VALHALLA_OSM_E_RICKSHAW",
         )
 
     monkeypatch.setattr(MapRoutingService, "calculate_route", _fake_route)
@@ -418,13 +444,15 @@ async def test_08_booking_beyond_configured_distance_limits_rejected(db_session:
     ))
     await db_session.commit()
 
-    async def _long_route(_routing_service, origin, destination, intermediate_stops=None, *, alternatives=False, allow_estimated_fallback=True):
+    async def _long_route(_routing_service, origin, destination, intermediate_stops=None, *, alternatives=False, allow_estimated_fallback=True, vehicle_class="car"):
         assert allow_estimated_fallback is False
+        assert vehicle_class == "e_rickshaw"
         return _mapbox_route_payload(
             origin, destination,
             distance_km=18.0,
             duration_minutes=45.0,
             polyline="long_poly",
+            provider="VALHALLA_OSM_E_RICKSHAW",
         )
 
     monkeypatch.setattr(MapRoutingService, "calculate_route", _long_route)
@@ -613,13 +641,15 @@ async def test_15_correct_decimal_fare_calculation_for_valid_inter_area_journey(
     db_session.add(corridor)
     await db_session.commit()
 
-    async def _exact_route(_routing_service, origin, destination, intermediate_stops=None, *, alternatives=False, allow_estimated_fallback=True):
+    async def _exact_route(_routing_service, origin, destination, intermediate_stops=None, *, alternatives=False, allow_estimated_fallback=True, vehicle_class="car"):
         assert allow_estimated_fallback is False
+        assert vehicle_class == "e_rickshaw"
         return _mapbox_route_payload(
             origin, destination,
             distance_km=12.5,
             duration_minutes=30.0,
             polyline="corridor_poly",
+            provider="VALHALLA_OSM_E_RICKSHAW",
         )
 
     monkeypatch.setattr(MapRoutingService, "calculate_route", _exact_route)

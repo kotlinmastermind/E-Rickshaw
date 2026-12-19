@@ -102,24 +102,22 @@ class MapsProvider(ABC):
     async def snap_path(self, points: List[Dict[str, float]]) -> List[Dict[str, Any]]:
         return [{"latitude": p["latitude"], "longitude": p["longitude"], "original": True} for p in points]
 
-    async def get_isochrone(self, origin_lat: float, origin_lng: float, travel_time_minutes: int = 15) -> Dict[str, Any]:
-        # Generate geometric reachable polygon (E-Rickshaw avg 18 km/h)
-        radius_km = (18.0 * (travel_time_minutes / 60.0))
-        pts = []
-        for i in range(24):
-            angle = math.radians(i * 15)
-            # Add slight realistic distortion for urban road networks
-            wobble = 0.85 + 0.15 * math.sin(3 * angle) + 0.10 * math.cos(5 * angle)
-            dist = radius_km * wobble
-            d_lat = (dist / 111.0) * math.cos(angle)
-            d_lng = (dist / (111.0 * max(0.1, math.cos(math.radians(origin_lat))))) * math.sin(angle)
-            pts.append({"latitude": round(origin_lat + d_lat, 6), "longitude": round(origin_lng + d_lng, 6)})
+    async def get_isochrone(
+        self,
+        origin_lat: float,
+        origin_lng: float,
+        travel_time_minutes: int = 15,
+        vehicle_class: str = "e_rickshaw",
+    ) -> Dict[str, Any]:
         return {
+            "success": False,
+            "provider_mode": "NO_ROAD_ISOCHRONE",
+            "vehicle_class": vehicle_class,
             "origin": {"latitude": origin_lat, "longitude": origin_lng},
             "travel_time_minutes": travel_time_minutes,
-            "reachability_radius_km": round(radius_km, 2),
-            "polygon": pts,
-            "provider_mode": "APPROXIMATE_ISOCHRONE"
+            "polygon": [],
+            "features": [],
+            "error": "A verified vehicle-aware road isochrone service is not configured.",
         }
 
     async def validate_address(self, address_line: str, locality: Optional[str] = None, postal_code: Optional[str] = None) -> Dict[str, Any]:
@@ -151,7 +149,14 @@ class MapsProvider(ABC):
         route = await self.get_route(origin_lat, origin_lng, dest_lat, dest_lng)
         # Navigation must only publish geometry returned by a road-network router.
         # A geodesic estimate is useful for rough fare estimates, never for turn-by-turn navigation.
-        road_route_providers = {"MAPBOX_DIRECTIONS_V5", "MAPBOX_DIRECTIONS_API", "OSRM_WORLDWIDE_DRIVING"}
+        road_route_providers = {
+            "MAPBOX_DIRECTIONS_V5",
+            "MAPBOX_DIRECTIONS_API",
+            "OSRM_WORLDWIDE_DRIVING",
+            "VALHALLA_OSM_CAR",
+            "VALHALLA_OSM_TWO_WHEELER",
+            "VALHALLA_OSM_E_RICKSHAW",
+        }
         if route.provider not in road_route_providers or len(route.points) < 2:
             return {
                 "success": False,
@@ -180,224 +185,107 @@ class MapsProvider(ABC):
 class WorldwideLiveMapsProvider(MapsProvider):
     """
     Worldwide Live Maps Engine powered by OpenStreetMap, Photon and OSRM (Open Source Routing Machine).
-    Provides global live autocomplete search, real reverse-geocoding, shortest road routing,
-    polyline generation, and turn-by-turn navigation guidance anywhere on Earth with zero billing constraints.
+    Uses explicitly configured self-hosted OpenStreetMap Photon/Valhalla services.
+    It never relies on public demo endpoints or reports unavailable routing as live.
     """
-    CURATED_POIS = [
-        {"place_id": "poi_patna_jn", "name": "Patna Junction Railway Station", "address": "Station Rd, Fraser Road Area, Patna, Bihar", "lat": 25.6032, "lng": 85.1376, "latitude": 25.6032, "longitude": 85.1376},
-        {"place_id": "poi_gandhi_maidan", "name": "Gandhi Maidan", "address": "Bakarganj, Patna, Bihar", "lat": 25.6180, "lng": 85.1440, "latitude": 25.6180, "longitude": 85.1440},
-        {"place_id": "poi_boring_road", "name": "Boring Road Crossing", "address": "Boring Rd, Sri Krishna Puri, Patna, Bihar", "lat": 25.6110, "lng": 85.1208, "latitude": 25.6110, "longitude": 85.1208},
-        {"place_id": "poi_airport_patna", "name": "Jay Prakash Narayan Airport (PAT)", "address": "Shaheed Pir Ali Khan Marg, Patna, Bihar", "lat": 25.5913, "lng": 85.0880, "latitude": 25.5913, "longitude": 85.0880},
-        {"place_id": "poi_aiims_patna", "name": "AIIMS Patna", "address": "Phulwari Sharif, Patna, Bihar", "lat": 25.5615, "lng": 85.0441, "latitude": 25.5615, "longitude": 85.0441},
-        {"place_id": "poi_cp_delhi", "name": "Connaught Place (Rajiv Chowk)", "address": "Connaught Place, New Delhi", "lat": 28.6328, "lng": 77.2197, "latitude": 28.6328, "longitude": 77.2197},
-        {"place_id": "poi_taj_palace", "name": "The Taj Mahal Palace", "address": "Apollo Bunder, Colaba, Mumbai", "lat": 18.9217, "lng": 72.8332, "latitude": 18.9217, "longitude": 72.8332}
-    ]
-
     def provider_health(self) -> Dict[str, Any]:
+        search_configured = bool(settings.OSM_PHOTON_API_URL)
+        routing_configured = bool(settings.VALHALLA_BASE_URL)
+        any_configured = search_configured or routing_configured
+        all_configured = search_configured and routing_configured
         return {
-            "provider": "WORLDWIDE_OPENSTREETMAP_OSRM",
-            "status": "OPERATIONAL",
-            "configured": True,
-            "live_data": True,
-            "message": "Worldwide live geocoding, autocomplete search and OSRM shortest-path routing active."
+            "provider": "OPENSTREETMAP_SELF_HOSTED",
+            "status": "READY" if all_configured else ("PARTIAL" if any_configured else "UNAVAILABLE"),
+            "configured": all_configured,
+            "live_data": all_configured,
+            "checks": {
+                "place_search": "CONFIGURED" if search_configured else "MISSING_CONFIGURATION",
+                "vehicle_aware_routing": "CONFIGURED" if routing_configured else "MISSING_CONFIGURATION",
+                "vector_tiles": "CONFIGURED" if bool(settings.OSM_VECTOR_TILE_TEMPLATE) else "OPTIONAL_NOT_CONFIGURED",
+            },
+            "message": (
+                "Photon search and Valhalla vehicle-aware routing are configured."
+                if all_configured else
+                "OSM services are only partially configured; search and routing readiness are reported separately."
+                if any_configured else
+                "OSM search and routing endpoints must be configured; no public demo service is used."
+            ),
         }
 
     async def autocomplete_places(self, query: str) -> List[Dict[str, Any]]:
-        q = query.strip()
-        if not q:
-            return [{**p, "coordinates_verified": True, "provider_mode": "WORLDWIDE_DIRECTORY"} for p in self.CURATED_POIS[:5]]
-
-        headers = {"User-Agent": "LuxuryChauffeurMobility/2.0 (admin@luxurymobility.app)"}
-
-        # 1. Primary: Fast global search via Photon (Komoot OpenStreetMap)
-        try:
-            photon_url = f"https://photon.komoot.io/api/?q={quote(q, safe='')}&limit=10"
-            client = await _get_pooled_client()
-            resp = await client.get(photon_url, headers=headers, timeout=4.0)
-            if resp.status_code == 200:
-                data = resp.json()
-                features = data.get("features", [])
-                if features:
-                    results = []
-                    for idx, f in enumerate(features):
-                        props = f.get("properties", {})
-                        geom = f.get("geometry", {})
-                        coords = geom.get("coordinates", [])
-                        if len(coords) >= 2:
-                            lng, lat = float(coords[0]), float(coords[1])
-                            name = props.get("name") or q
-                            street = props.get("street")
-                            city = props.get("city") or props.get("town") or props.get("district")
-                            state = props.get("state")
-                            country = props.get("country")
-                            parts = [p for p in [street, city, state, country] if p and p != name]
-                            addr = f"{name}, {', '.join(parts)}" if parts else name
-                            results.append({
-                                "place_id": f"osm_photon_{props.get('osm_id', idx)}",
-                                "name": name,
-                                "address": addr,
-                                "lat": round(lat, 6),
-                                "lng": round(lng, 6),
-                                "latitude": round(lat, 6),
-                                "longitude": round(lng, 6),
-                                "coordinates_verified": True,
-                                "provider_mode": "WORLDWIDE_LIVE_OSM"
-                            })
-                    if results:
-                        return results
-        except Exception:
-            pass
-
-        # 2. Secondary Fallback: Nominatim Worldwide Search
-        try:
-            nom_url = f"https://nominatim.openstreetmap.org/search?q={quote(q, safe='')}&countrycodes=in&format=json&limit=8&addressdetails=1"
-            client = await _get_pooled_client()
-            resp = await client.get(nom_url, headers=headers, timeout=4.5)
-            if resp.status_code == 200:
-                items = resp.json()
-                if isinstance(items, list) and items:
-                    results = []
-                    for idx, it in enumerate(items):
-                        lat = float(it.get("lat", 0))
-                        lng = float(it.get("lon", 0))
-                        name = it.get("name") or it.get("display_name", "").split(",")[0]
-                        disp = it.get("display_name", name)
-                        results.append({
-                            "place_id": f"osm_nom_{it.get('place_id', idx)}",
-                            "name": name,
-                            "address": disp,
-                            "lat": round(lat, 6),
-                            "lng": round(lng, 6),
-                            "latitude": round(lat, 6),
-                            "longitude": round(lng, 6),
-                            "coordinates_verified": True,
-                            "provider_mode": "NOMINATIM_OSM"
-                        })
-                    if results:
-                        return results
-        except Exception:
-            pass
-
-        # 3. Curated Directory Filter Fallback
-        q_lower = q.lower()
-        matches = [p for p in self.CURATED_POIS if q_lower in p["name"].lower() or q_lower in p["address"].lower()]
-        return [{**p, "coordinates_verified": True, "provider_mode": "CURATED_DIRECTORY"} for p in matches]
+        q = (query or "").strip()
+        if len(q) < 2 or not settings.OSM_PHOTON_API_URL:
+            return []
+        service = MapboxService(token="")
+        items = await service.fallback_open_geocode(q, limit=20)
+        return [
+            {
+                **item,
+                "place_id": item.get("id"),
+                "address": item.get("full_address") or item.get("name"),
+                "lat": item.get("latitude"),
+                "lng": item.get("longitude"),
+                "coordinates_verified": bool(
+                    item.get("latitude") is not None and item.get("longitude") is not None
+                ),
+                "provider_mode": "OPENSTREETMAP_PHOTON",
+            }
+            for item in items
+        ]
 
     async def reverse_geocode(self, lat: float, lng: float) -> str:
-        headers = {"User-Agent": "LuxuryChauffeurMobility/2.0 (admin@luxurymobility.app)"}
-        try:
-            url = f"https://nominatim.openstreetmap.org/reverse?lat={lat}&lon={lng}&format=json&addressdetails=1"
-            client = await _get_pooled_client()
-            resp = await client.get(url, headers=headers, timeout=4.5)
-            if resp.status_code == 200:
-                data = resp.json()
-                disp = data.get("display_name")
-                if disp:
-                    # Clean up excessively verbose addresses
-                    parts = [p.strip() for p in disp.split(",") if p.strip()]
-                    if len(parts) > 4:
-                        return ", ".join(parts[:4])
-                    return disp
-        except Exception:
-            pass
-
-        return f"Dropped Pin ({lat:.5f}, {lng:.5f})"
+        return await MapboxService(token="").geocode_reverse(lat, lng)
 
     async def get_route(
         self,
         origin_lat: float, origin_lng: float,
         dest_lat: float, dest_lng: float
     ) -> RouteDetails:
-        headers = {"User-Agent": "LuxuryChauffeurMobility/2.0 (admin@luxurymobility.app)"}
+        from backend.integrations.maps.osm_routing_service import ValhallaRoutingService
 
-        # 1. OSRM Worldwide High-Precision Routing Engine
-        try:
-            osrm_url = f"https://router.project-osrm.org/route/v1/driving/{origin_lng},{origin_lat};{dest_lng},{dest_lat}?overview=full&geometries=geojson&steps=true"
-            client = await _get_pooled_client()
-            resp = await client.get(osrm_url, headers=headers, timeout=6.0)
-            if resp.status_code == 200:
-                    data = resp.json()
-                    routes = data.get("routes", [])
-                    if routes:
-                        r0 = routes[0]
-                        dist_km = round(float(r0.get("distance", 0)) / 1000.0, 2)
-                        dur_min = round(float(r0.get("duration", 0)) / 60.0, 1)
-
-                        coords = r0.get("geometry", {}).get("coordinates", [])
-                        points = [{"latitude": round(pt[1], 6), "longitude": round(pt[0], 6)} for pt in coords]
-
-                        steps_data = []
-                        legs = r0.get("legs", [])
-                        if legs:
-                            for s in legs[0].get("steps", []):
-                                man = s.get("maneuver", {})
-                                instr = s.get("name") or man.get("type", "Proceed")
-                                mod = man.get("modifier", "").upper()
-                                if mod and mod not in instr.upper():
-                                    instr = f"Turn {mod} onto {instr}" if instr else f"Turn {mod}"
-                                steps_data.append({
-                                    "instruction": instr,
-                                    "maneuver": mod or "STRAIGHT",
-                                    "distance_meters": round(float(s.get("distance", 0)), 1)
-                                })
-
-                        # Format polyline as semicolon separated for lightweight transmission
-                        poly_str = ";".join([f"{pt['latitude']},{pt['longitude']}" for pt in points[::max(1, len(points)//60)]])
-
-                        return RouteDetails(
-                            distance_km=dist_km,
-                            duration_minutes=dur_min,
-                            polyline=poly_str,
-                            provider="OSRM_WORLDWIDE_DRIVING",
-                            traffic_aware=True,
-                            route_label="Shortest Driving Route",
-                            points=points,
-                            steps=steps_data
-                        )
-        except Exception:
-            pass
-
-        # 2. Geodesic Direct Distance Calculation (Fallback when OSRM offline)
-        R = 6371.0
-        dlat = math.radians(dest_lat - origin_lat)
-        dlng = math.radians(dest_lng - origin_lng)
-        a = (math.sin(dlat / 2) ** 2 +
-             math.cos(math.radians(origin_lat)) * math.cos(math.radians(dest_lat)) *
-             math.sin(dlng / 2) ** 2)
-        c = 2 * math.atan2(math.sqrt(a), math.sqrt(1 - a))
-        straight_km = R * c
-        dist_km = round(max(straight_km * 1.25, 0.4), 2)
-        dur_min = round(max((dist_km / 22.0) * 60.0 + 2.0, 3.0), 1)
-
-        points = [
-            {"latitude": round(origin_lat, 6), "longitude": round(origin_lng, 6)},
-            {"latitude": round(dest_lat, 6), "longitude": round(dest_lng, 6)}
-        ]
-        poly_str = f"{origin_lat:.6f},{origin_lng:.6f};{dest_lat:.6f},{dest_lng:.6f}"
-        steps = [
-            {"instruction": "Proceed from pickup location along direct transit corridor", "maneuver": "DEPART", "distance_meters": int(dist_km * 500)},
-            {"instruction": "Arrive at destination pickup point", "maneuver": "ARRIVE", "distance_meters": int(dist_km * 500)}
-        ]
-
+        result = await ValhallaRoutingService().get_directions(
+            [(origin_lat, origin_lng), (dest_lat, dest_lng)],
+            vehicle_class="car",
+            alternatives=False,
+        )
+        if not result.get("success"):
+            return RouteDetails(
+                distance_km=0.0,
+                duration_minutes=0.0,
+                polyline="",
+                provider="NO_ROAD_ROUTE",
+                traffic_aware=False,
+                route_label="Verified road route unavailable",
+                points=[],
+                steps=[],
+            )
         return RouteDetails(
-            distance_km=dist_km,
-            duration_minutes=dur_min,
-            polyline=poly_str,
-            provider="GEODESIC_DIRECT_ESTIMATE",
+            distance_km=float(result.get("distance_km") or 0.0),
+            duration_minutes=float(result.get("duration_minutes") or 0.0),
+            polyline=str(result.get("polyline") or ""),
+            provider=str(result.get("provider") or "VALHALLA_OSM_CAR"),
             traffic_aware=False,
-            route_label="Direct Distance Estimate",
-            points=points,
-            steps=steps
+            route_label=str(result.get("route_label") or "OpenStreetMap road route"),
+            points=list(result.get("points") or []),
+            steps=list(result.get("steps") or []),
         )
 
-    async def get_navigation_guidance(self, origin_lat: float, origin_lng: float, dest_lat: float, dest_lng: float) -> Dict[str, Any]:
-        return await super().get_navigation_guidance(origin_lat, origin_lng, dest_lat, dest_lng)
+    async def get_route_alternatives(
+        self,
+        origin_lat: float, origin_lng: float,
+        dest_lat: float, dest_lng: float
+    ) -> List[Dict[str, Any]]:
+        from backend.integrations.maps.osm_routing_service import ValhallaRoutingService
 
-    async def get_place_details(self, place_id: str) -> Dict[str, Any]:
-        for p in self.CURATED_POIS:
-            if p["place_id"] == place_id:
-                return {**p, "available": True, "provider_verified": True, "provider_mode": "CURATED_DIRECTORY"}
-        return {"available": True, "provider_verified": True, "place_id": place_id, "provider_mode": "WORLDWIDE_LIVE_OSM"}
+        result = await ValhallaRoutingService().get_directions(
+            [(origin_lat, origin_lng), (dest_lat, dest_lng)],
+            vehicle_class="car",
+            alternatives=True,
+        )
+        return [
+            {**route, "provider_mode": route.get("provider"), "traffic_aware": False}
+            for route in result.get("routes", [])
+        ] if result.get("success") else []
 
 class MapboxProvider(MapsProvider):
     """
@@ -415,12 +303,40 @@ class MapboxProvider(MapsProvider):
         self._service = MapboxService(token=self.access_token)
 
     def provider_health(self) -> Dict[str, Any]:
+        osm_health = self.fallback.provider_health()
+        osm_checks = dict(osm_health.get("checks") or {})
+        public_token = (settings.MAPBOX_PUBLIC_TOKEN or "").strip()
+        mapbox_basemap_configured = (
+            public_token.startswith("pk.")
+            and not any(marker in public_token.lower() for marker in ("placeholder", "your_token", "dummy"))
+        )
+        mapbox_api_configured = self._service.has_valid_token()
+        place_search_configured = (
+            osm_checks.get("place_search") == "CONFIGURED" or mapbox_api_configured
+        )
+        checks = {
+            **osm_checks,
+            "mapbox_basemap": "CONFIGURED" if mapbox_basemap_configured else "MISSING_PUBLIC_TOKEN",
+            "mapbox_web_services": "CONFIGURED" if mapbox_api_configured else "MISSING_TOKEN",
+            "place_search": "CONFIGURED" if place_search_configured else "MISSING_CONFIGURATION",
+        }
+        all_ready = (
+            mapbox_basemap_configured
+            and place_search_configured
+            and osm_checks.get("vehicle_aware_routing") == "CONFIGURED"
+            and osm_checks.get("vector_tiles") == "CONFIGURED"
+        )
         return {
-            "provider": "MAPBOX_WEB_SERVICES",
-            "status": "OPERATIONAL" if self.access_token else "FALLBACK_MODE",
-            "configured": bool(self.access_token),
-            "live_data": True,
-            "message": "Mapbox Vector Navigation, Matrix, Geocoding, and Directions API active."
+            "provider": "MAPBOX_BASEMAP_OPENSTREETMAP_ROUTING",
+            "status": "READY" if all_ready else "PARTIAL",
+            "configured": all_ready,
+            "live_data": mapbox_api_configured or bool(osm_health.get("live_data")),
+            "checks": checks,
+            "message": (
+                "Mapbox basemap, place search, Valhalla vehicle-aware routing, and OSM vector tiles are configured."
+                if all_ready else
+                "Map services are only partially configured. Basemap, search, vehicle-aware routing, and vector tiles are reported separately."
+            ),
         }
 
     async def validate_address(
@@ -513,102 +429,17 @@ class MapboxProvider(MapsProvider):
     async def get_route(
         self, origin_lat: float, origin_lng: float, dest_lat: float, dest_lng: float
     ) -> RouteDetails:
-        if not self._service.has_valid_token():
-            return await self.fallback.get_route(origin_lat, origin_lng, dest_lat, dest_lng)
-
-        res = await self._service.get_directions(
-            [(origin_lat, origin_lng), (dest_lat, dest_lng)],
-            profile="mapbox/driving",
-            allow_estimated_fallback=False,
-        )
-        # MapboxService already attempts a real OSRM road route when Directions
-        # is unavailable. Preserve that successful geometry instead of discarding
-        # it and making a second request to the same public router. The second call
-        # used to turn successful OSRM fallbacks into intermittent NO_ROAD_ROUTE
-        # responses (timeouts/rate limits), even though a valid route was in hand.
-        result_provider = str(res.get("provider") or "").upper()
-        if res.get("success") and result_provider in {"MAPBOX_DIRECTIONS_API", "OSRM_ROAD_FALLBACK"}:
-            points = [
-                {
-                    "latitude": float(pt["latitude"]),
-                    "longitude": float(pt["longitude"]),
-                    "lat": float(pt["latitude"]),
-                    "lng": float(pt["longitude"]),
-                }
-                for pt in res.get("points", [])
-                if isinstance(pt, dict)
-                    and pt.get("latitude") is not None
-                    and pt.get("longitude") is not None
-            ]
-            if len(points) >= 2:
-                is_mapbox_route = result_provider == "MAPBOX_DIRECTIONS_API"
-                steps_data = [
-                    {
-                        "instruction": s.get("instruction", "Proceed along route"),
-                        "maneuver": (s.get("modifier") or s.get("maneuver") or "STRAIGHT").upper(),
-                        "distance_meters": s.get("distance_meters", 0.0),
-                        "duration_seconds": s.get("duration_seconds", 0.0),
-                    }
-                    for s in res.get("steps", [])
-                    if isinstance(s, dict)
-                ]
-                return RouteDetails(
-                    distance_km=float(res.get("distance_km") or 0.0),
-                    duration_minutes=float(res.get("duration_minutes") or 0.0),
-                    polyline=res.get("polyline", ""),
-                    provider="MAPBOX_DIRECTIONS_V5" if is_mapbox_route else "OSRM_WORLDWIDE_DRIVING",
-                    traffic_aware=is_mapbox_route,
-                    route_label="Fastest Route (Mapbox)" if is_mapbox_route else "Road Route (OpenStreetMap)",
-                    points=points,
-                    steps=steps_data,
-                )
-
-        # If the first routing attempt did not produce a usable road geometry,
-        # retry the independent worldwide provider once. It may recover from a
-        # transient Mapbox/OSRM error, but it never promotes an estimate to a road.
+        # Legacy provider signature has no vehicle-class parameter, so it uses
+        # the conservative car profile on the same OSM graph. All booking/fare/
+        # dispatch APIs resolve and pass the actual category through MapRoutingService.
         return await self.fallback.get_route(origin_lat, origin_lng, dest_lat, dest_lng)
 
     async def get_route_alternatives(
         self, origin_lat: float, origin_lng: float, dest_lat: float, dest_lng: float
     ) -> List[Dict[str, Any]]:
-        if not self._service.has_valid_token():
-            return await self.fallback.get_route_alternatives(origin_lat, origin_lng, dest_lat, dest_lng)
-
-        url = f"https://api.mapbox.com/directions/v5/mapbox/driving/{origin_lng},{origin_lat};{dest_lng},{dest_lat}"
-        params = {
-            "access_token": self.access_token,
-            "geometries": "geojson",
-            "overview": "full",
-            "alternatives": "true",
-            "steps": "true"
-        }
-        try:
-            client = await _get_pooled_client()
-            resp = await client.get(url, params=params, timeout=7.0)
-            if resp.status_code == 200:
-                data = resp.json()
-                routes = data.get("routes", [])
-                if routes:
-                    alt_list = []
-                    for idx, r in enumerate(routes[:3]):
-                        dist_km = round(float(r.get("distance", 0)) / 1000.0, 2)
-                        dur_min = round(float(r.get("duration", 0)) / 60.0, 1)
-                        coords = r.get("geometry", {}).get("coordinates", [])
-                        pts = [{"latitude": round(pt[1], 6), "longitude": round(pt[0], 6), "lat": round(pt[1], 6), "lng": round(pt[0], 6)} for pt in coords]
-                        alt_list.append({
-                            "route_index": idx,
-                            "distance_km": dist_km,
-                            "duration_minutes": dur_min,
-                            "route_label": f"Route {idx+1} ({'Fastest' if idx==0 else 'Alternative'})",
-                            "points": pts,
-                            "provider": "MAPBOX_DIRECTIONS_V5",
-                            "traffic_aware": True
-                        })
-                    return alt_list
-        except Exception:
-            pass
-
-        return await self.fallback.get_route_alternatives(origin_lat, origin_lng, dest_lat, dest_lng)
+        return await self.fallback.get_route_alternatives(
+            origin_lat, origin_lng, dest_lat, dest_lng
+        )
 
     async def autocomplete_places(
         self,
@@ -617,61 +448,34 @@ class MapboxProvider(MapsProvider):
         session_token: Optional[str] = None,
     ) -> List[Dict[str, Any]]:
         q = (query or "").strip()
-        if not q:
-            return await self.fallback.autocomplete_places(q)
-
-        if not self._service.has_valid_token():
-            return await self.fallback.autocomplete_places(q)
-
-        if session_token:
-            sb_results = await self._service.search_box_suggest(
-                q,
-                session_token=session_token,
-                proximity=proximity,
-                country="IN",
-                limit=10,
-            )
-            if sb_results:
-                return [
-                    {
-                        **item,
-                        "place_id": item.get("mapbox_id") or item.get("id"),
-                        "address": item.get("full_address", item.get("name", q)),
-                        "lat": item.get("latitude"),
-                        "lng": item.get("longitude"),
-                        "coordinates_verified": not item.get("requires_retrieve", True),
-                        "provider_mode": "MAPBOX_SEARCH_BOX_V1",
-                    }
-                    for item in sb_results
-                ]
-
+        if len(q) < 2:
+            return []
         gc_results = await self._service.geocode_forward(
             q,
             proximity=proximity,
             country="IN",
             types=INDIA_GEOCODE_TYPES,
             language="en",
-            limit=10,
+            limit=20,
         )
-        if gc_results:
-            return [
-                {
-                    **item,
-                    "place_id": item.get("id") or f"mb_{item['latitude']}_{item['longitude']}",
-                    "address": item.get("full_address", item.get("name", q)),
-                    "lat": item.get("latitude"),
-                    "lng": item.get("longitude"),
-                    "coordinates_verified": True,
-                    "provider_mode": (
-                        "MAPBOX_GEOCODING_V5"
-                        if item.get("provider") == "MAPBOX_GEOCODING_API"
-                        else item.get("provider", "OSM_FALLBACK")
-                    ),
-                }
-                for item in gc_results
-            ]
-
-        return await self.fallback.autocomplete_places(q)
+        return [
+            {
+                **item,
+                "place_id": item.get("id") or f"mb_{item['latitude']}_{item['longitude']}",
+                "address": item.get("full_address", item.get("name", q)),
+                "lat": item.get("latitude"),
+                "lng": item.get("longitude"),
+                "coordinates_verified": (
+                    item.get("latitude") is not None and item.get("longitude") is not None
+                ),
+                "provider_mode": (
+                    "MAPBOX_GEOCODING_V5"
+                    if item.get("provider") == "MAPBOX_GEOCODING_API"
+                    else item.get("provider", "MAP_PROVIDER")
+                ),
+            }
+            for item in gc_results
+        ]
 
     async def reverse_geocode(self, lat: float, lng: float) -> str:
         if not self._service.has_valid_token():
@@ -681,82 +485,51 @@ class MapboxProvider(MapsProvider):
     async def calculate_matrix(
         self,
         origins: List[Dict[str, float]],
-        destinations: List[Dict[str, float]]
+        destinations: List[Dict[str, float]],
+        vehicle_class: str = "e_rickshaw",
     ) -> Dict[str, Any]:
-        """
-        Calculates distance and duration matrices between multiple origins (e.g. drivers)
-        and destinations (e.g. customer pickup point) to find nearest drivers and compute ETAs.
-        """
-        orig_tuples = [
-            (float(o.get("lat", o.get("latitude", 0))), float(o.get("lng", o.get("longitude", 0))))
-            for o in origins
+        from backend.integrations.maps.osm_routing_service import ValhallaRoutingService
+
+        origin_points = [
+            (
+                float(origin.get("lat", origin.get("latitude"))),
+                float(origin.get("lng", origin.get("longitude"))),
+            )
+            for origin in origins
         ]
-        dest_tuples = [
-            (float(d.get("lat", d.get("latitude", 0))), float(d.get("lng", d.get("longitude", 0))))
-            for d in destinations
+        destination_points = [
+            (
+                float(destination.get("lat", destination.get("latitude"))),
+                float(destination.get("lng", destination.get("longitude"))),
+            )
+            for destination in destinations
         ]
-        matrix = await self._service.get_matrix(orig_tuples, dest_tuples)
-        provider_label = "MAPBOX_MATRIX_V1" if matrix.get("provider") == "MAPBOX_MATRIX_API" else "HAVERSINE_MATRIX_FALLBACK"
-        return {
-            "durations_seconds": matrix.get("durations", []),
-            "distances_meters": matrix.get("distances", []),
-            "provider": provider_label,
-        }
+        return await ValhallaRoutingService().get_matrix(
+            origin_points,
+            destination_points,
+            vehicle_class=vehicle_class,
+        )
 
     async def get_isochrone(
-        self, origin_lat: float, origin_lng: float, travel_time_minutes: int = 15
+        self,
+        origin_lat: float,
+        origin_lng: float,
+        travel_time_minutes: int = 15,
+        vehicle_class: str = "e_rickshaw",
     ) -> Dict[str, Any]:
-        if self._service.has_valid_token():
-            url = f"https://api.mapbox.com/isochrone/v1/mapbox/driving/{origin_lng},{origin_lat}"
-            params = {
-                "access_token": self.access_token,
-                "contours_minutes": travel_time_minutes,
-                "polygons": "true"
-            }
-            try:
-                client = await _get_pooled_client()
-                resp = await client.get(url, params=params, timeout=6.0)
-                if resp.status_code == 200:
-                    data = resp.json()
-                    features = data.get("features", [])
-                    if features:
-                        coords = features[0].get("geometry", {}).get("coordinates", [])
-                        if coords and len(coords[0]) > 0:
-                            poly = [{"latitude": round(pt[1], 6), "longitude": round(pt[0], 6)} for pt in coords[0]]
-                            return {
-                                "origin": {"latitude": origin_lat, "longitude": origin_lng},
-                                "travel_time_minutes": travel_time_minutes,
-                                "polygon": poly,
-                                "provider_mode": "MAPBOX_ISOCHRONE_V1"
-                            }
-            except Exception:
-                pass
+        from backend.integrations.maps.osm_routing_service import ValhallaRoutingService
 
-        return await self.fallback.get_isochrone(origin_lat, origin_lng, travel_time_minutes)
+        return await ValhallaRoutingService().get_isochrone(
+            (origin_lat, origin_lng),
+            travel_time_minutes=travel_time_minutes,
+            vehicle_class=vehicle_class,
+            polygons=True,
+        )
 
     async def snap_to_road(self, latitude: float, longitude: float) -> Dict[str, Any]:
-        if self._service.has_valid_token():
-            coords = f"{longitude},{latitude};{longitude+0.0001},{latitude+0.0001}"
-            url = f"https://api.mapbox.com/matching/v5/mapbox/driving/{coords}"
-            params = {"access_token": self.access_token}
-            try:
-                client = await _get_pooled_client()
-                resp = await client.get(url, params=params, timeout=5.0)
-                if resp.status_code == 200:
-                    data = resp.json()
-                    tracepoints = data.get("tracepoints", [])
-                    if tracepoints and tracepoints[0]:
-                        loc = tracepoints[0].get("location", [longitude, latitude])
-                        return {
-                            "snapped": True,
-                            "latitude": round(loc[1], 6),
-                            "longitude": round(loc[0], 6),
-                            "provider": "MAPBOX_MAP_MATCHING"
-                        }
-            except Exception:
-                pass
-
-        return {"snapped": False, "latitude": latitude, "longitude": longitude, "provider": "RAW_GPS"}
+        # A driving-only map match cannot establish access for motorcycles or
+        # e-rickshaws. Preserve the original point until a vehicle-aware matcher exists.
+        return await self.fallback.snap_to_road(latitude, longitude)
 
     async def get_place_details(
         self,

@@ -1,8 +1,9 @@
 import pytest
 import uuid
 import json
+from unittest.mock import AsyncMock
 from datetime import datetime, timezone, timedelta
-from sqlalchemy import select
+from sqlalchemy import select, func
 from backend.application.services.cascading_dispatch_service import CascadingDispatchService
 from backend.domain.models import (
     User, CustomerProfile, DriverProfile, DriverAvailability,
@@ -13,8 +14,67 @@ from backend.domain.models import (
 from backend.infrastructure.cache.redis_client import redis_client
 
 
+@pytest.fixture(autouse=True)
+def mock_vehicle_aware_dispatch_eta(monkeypatch):
+    from backend.application.services.road_eta_service import road_eta_service
+    from backend.application.services.mapbox_modular_services import MapRoutingService
+    from backend.application.services.vehicle_routing import resolve_vehicle_class
+
+    async def fake_eta(
+        *,
+        driver_lat,
+        driver_lng,
+        pickup_lat,
+        pickup_lng,
+        vehicle_class="e_rickshaw",
+    ):
+        resolved = resolve_vehicle_class(vehicle_class)
+        return {
+            "distance_km": 1.0,
+            "duration_minutes": 3.0,
+            "duration_seconds": 180,
+            "provider": f"VALHALLA_OSM_{resolved.upper()}",
+            "vehicle_class": resolved,
+            "is_road_network_routed": True,
+            "is_approximate_fallback": False,
+        }
+
+    async def fake_route(
+        _service,
+        origin,
+        destination,
+        intermediate_stops=None,
+        *,
+        alternatives=False,
+        allow_estimated_fallback=True,
+        vehicle_class="car",
+    ):
+        resolved = resolve_vehicle_class(vehicle_class)
+        points = [
+            {"latitude": float(lat), "longitude": float(lng)}
+            for lat, lng in [origin, *(intermediate_stops or []), destination]
+        ]
+        route = {
+            "distance_km": 1.2,
+            "duration_minutes": 4.0,
+            "polyline": "cascading-osm-route",
+            "provider": f"VALHALLA_OSM_{resolved.upper()}",
+            "route_label": "Verified vehicle-access route",
+            "points": points,
+            "steps": [],
+        }
+        return {**route, "success": True, "routes": [route], "alternatives": []}
+
+    monkeypatch.setattr(
+        road_eta_service,
+        "compute_pickup_eta",
+        AsyncMock(side_effect=fake_eta),
+    )
+    monkeypatch.setattr(MapRoutingService, "calculate_route", fake_route)
+
+
 @pytest.mark.asyncio
-async def test_driver_timeout_cascades_to_driver_b(db_session):
+async def test_driver_timeout_cascades_to_driver_b_and_retries_after_route_outage(db_session, monkeypatch):
     """
     Test 1: Driver A dispatch timeout / decline triggers immediate cascading re-queue
     and offers the ride to eligible Driver B.
@@ -131,7 +191,68 @@ async def test_driver_timeout_cascades_to_driver_b(db_session):
     db_session.add(ride)
     await db_session.flush()
 
-    # 4. Initial dispatch offer goes to nearest Driver A
+    # 4. A Valhalla outage must not expire the ride or send a Haversine-based offer.
+    from backend.application.services.mapbox_modular_services import MapRoutingService
+    from backend.application.services.smart_dispatch_service import SmartDispatchService
+    from backend.application.services.vehicle_routing import resolve_vehicle_class
+    original_smart_dispatch = SmartDispatchService.search_and_dispatch
+    monkeypatch.setattr(
+        SmartDispatchService,
+        "search_and_dispatch",
+        AsyncMock(return_value=None),
+    )
+    routing_available = False
+
+    async def flaky_vehicle_route(
+        _service,
+        origin,
+        destination,
+        intermediate_stops=None,
+        *,
+        alternatives=False,
+        allow_estimated_fallback=True,
+        vehicle_class="car",
+    ):
+        resolved = resolve_vehicle_class(vehicle_class)
+        if not routing_available:
+            return {
+                "success": False,
+                "provider": "NO_ROAD_ROUTE",
+                "vehicle_class": resolved,
+                "points": [],
+                "routes": [],
+                "error": "Valhalla temporarily unavailable",
+            }
+        points = [
+            {"latitude": float(lat), "longitude": float(lng)}
+            for lat, lng in [origin, *(intermediate_stops or []), destination]
+        ]
+        route = {
+            "success": True,
+            "provider": f"VALHALLA_OSM_{resolved.upper()}",
+            "vehicle_class": resolved,
+            "distance_km": 1.2,
+            "duration_minutes": 4.0,
+            "polyline": "cascading-road-route",
+            "route_label": "Verified vehicle-access route",
+            "points": points,
+            "steps": [],
+        }
+        return {**route, "routes": [route], "alternatives": []}
+
+    monkeypatch.setattr(MapRoutingService, "calculate_route", flaky_vehicle_route)
+    failed_offer = await service.dispatch_next_available_driver(ride.id)
+    assert failed_offer is None
+    await db_session.refresh(ride)
+    assert ride.status == "REQUESTED"
+    assignment_count = await db_session.scalar(
+        select(func.count()).select_from(RideAssignment).where(RideAssignment.ride_id == ride.id)
+    )
+    assert assignment_count == 0
+
+    # Once Valhalla recovers, restore Smart Dispatch and retry normally.
+    routing_available = True
+    monkeypatch.setattr(SmartDispatchService, "search_and_dispatch", original_smart_dispatch)
     assignment_a = await service.dispatch_next_available_driver(ride.id)
     assert assignment_a is not None
     assert assignment_a.driver_id == driver_a.id

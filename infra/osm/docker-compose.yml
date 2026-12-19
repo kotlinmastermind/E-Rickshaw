@@ -1,0 +1,50 @@
+services:
+  valhalla:
+    image: ghcr.io/valhalla/valhalla-scripted:latest@sha256:449c8d20aab44b7bc4ee266896ca97529184da2cccaa4bc30c01ccefe8995d11
+    restart: unless-stopped
+    environment:
+      tile_urls: https://download.geofabrik.de/asia/india-latest.osm.pbf
+      server_threads: ${VALHALLA_SERVER_THREADS:-4}
+      use_tiles_ignore_pbf: "False"
+      build_elevation: "False"
+      build_admins: "True"
+      build_time_zones: "True"
+    volumes:
+      - ./valhalla-data:/custom_files
+    expose:
+      - "8002"
+    networks:
+      - osm-private
+
+  martin:
+    image: ghcr.io/maplibre/martin:1.13.0
+    restart: unless-stopped
+    command: ["/data/india.mbtiles"]
+    volumes:
+      - ./tiles/india.mbtiles:/data/india.mbtiles:ro
+    expose:
+      - "3000"
+    networks:
+      - osm-private
+
+  photon:
+    image: eclipse-temurin:21-jre
+    restart: unless-stopped
+    working_dir: /opt/photon
+    command:
+      - java
+      - -Xms${PHOTON_JAVA_XMS:-2g}
+      - -Xmx${PHOTON_JAVA_XMX:-8g}
+      - -jar
+      - /opt/photon/photon.jar
+      - serve
+    volumes:
+      - ./photon:/opt/photon
+    expose:
+      - "2322"
+    networks:
+      - osm-private
+
+networks:
+  osm-private:
+    driver: bridge

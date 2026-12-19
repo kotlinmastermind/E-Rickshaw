@@ -8,6 +8,7 @@ import json
 import logging
 import math
 import re
+import unicodedata
 from typing import Any, Dict, List, Optional, Tuple
 
 from fastapi import HTTPException
@@ -33,6 +34,7 @@ VALID_PLACE_TYPES = frozenset({
     "HOSPITAL",
     "TRANSIT",
     "ADDRESS",
+    "ROAD",
     "DISTRICT",
 })
 
@@ -409,10 +411,72 @@ BASELINE_INDIAN_PLACES: List[Dict[str, Any]] = [
 
 
 def normalize_place_text(text: Optional[str]) -> str:
+    """Normalize names without discarding Devanagari or other Indian scripts."""
     if not text:
         return ""
-    cleaned = re.sub(r"[^a-z0-9\s]", " ", text.lower())
-    return re.sub(r"\s+", " ", cleaned).strip()
+    normalized = unicodedata.normalize("NFKC", str(text)).casefold()
+    chars = []
+    for char in normalized:
+        # Keep letters and numbers from every Unicode script (including Hindi).
+        # Combining marks remain attached to the preceding base character.
+        category = unicodedata.category(char)
+        if char.isalnum() or category.startswith("M"):
+            chars.append(char)
+        else:
+            chars.append(" ")
+    return re.sub(r"\s+", " ", "".join(chars)).strip()
+
+
+# Common Indian locality words typed in Hindi, Hinglish, or alternate spellings.
+# Variants are deliberately small and conservative; they expand only known place
+# words and do not invent or alter a destination's coordinates.
+PLACE_QUERY_SYNONYMS: Dict[str, Tuple[str, ...]] = {
+    "chowk": ("chauk", "chok", "चौक"),
+    "chauk": ("chowk", "chok", "चौक"),
+    "chok": ("chowk", "chauk", "चौक"),
+    "चौक": ("chowk", "chauk", "chok"),
+    "bazaar": ("bazar", "bajar", "बाजार", "बाज़ार"),
+    "bazar": ("bazaar", "bajar", "बाजार", "बाज़ार"),
+    "bajar": ("bazaar", "bazar", "बाजार", "बाज़ार"),
+    "बाजार": ("bazaar", "bazar", "bajar", "बाज़ार"),
+    "बाज़ार": ("bazaar", "bazar", "bajar", "बाजार"),
+    "gali": ("gully", "lane", "गली"),
+    "gully": ("gali", "lane", "गली"),
+    "lane": ("gali", "gully", "लेन", "गली"),
+    "गली": ("gali", "gully", "lane"),
+    "mohalla": ("मोहल्ला", "मुहल्ला"),
+    "मोहल्ला": ("mohalla", "मुहल्ला"),
+    "मुहल्ला": ("mohalla", "मोहल्ला"),
+    "mandir": ("temple", "मंदिर"),
+    "temple": ("mandir", "मंदिर"),
+    "मंदिर": ("mandir", "temple"),
+    "masjid": ("mosque", "मस्जिद"),
+    "mosque": ("masjid", "मस्जिद"),
+    "मस्जिद": ("masjid", "mosque"),
+    "dukan": ("shop", "दुकान"),
+    "shop": ("dukan", "दुकान"),
+    "दुकान": ("dukan", "shop"),
+}
+
+
+def expand_place_query_variants(query: Optional[str], max_variants: int = 8) -> List[str]:
+    """Return normalized original + conservative local-word spelling variants."""
+    normalized = normalize_place_text(query)
+    if not normalized:
+        return []
+    variants = [normalized]
+    tokens = normalized.split()
+    for index, token in enumerate(tokens):
+        replacements = PLACE_QUERY_SYNONYMS.get(token, ())
+        for replacement in replacements:
+            candidate_tokens = list(tokens)
+            candidate_tokens[index] = normalize_place_text(replacement)
+            candidate = " ".join(part for part in candidate_tokens if part)
+            if candidate and candidate not in variants:
+                variants.append(candidate)
+                if len(variants) >= max(1, max_variants):
+                    return variants
+    return variants
 
 
 def _parse_aliases(aliases_json: Optional[str]) -> List[str]:
@@ -490,6 +554,7 @@ def _score_place_candidate(
     proximity: Optional[Tuple[float, float]],
     prox_h3_cell: Optional[str],
     prox_h3_disk: set[str],
+    q_variants: Optional[List[str]] = None,
 ) -> Tuple[float, Optional[float]]:
     name_norm = row.normalized_name or normalize_place_text(row.name)
     aliases = _parse_aliases(row.aliases_json)
@@ -524,15 +589,22 @@ def _score_place_candidate(
         elif q_raw in searchable_blob:
             text_score += 40.0
     elif q_norm:
-        if name_norm == q_norm:
+        variants = q_variants or [q_norm]
+        if any(name_norm == variant for variant in variants):
             text_score += 120.0
-        elif any(a == q_norm for a in alias_norms):
+        elif any(variant in alias_norms for variant in variants):
             text_score += 110.0
-        elif name_norm.startswith(q_norm) or any(a.startswith(q_norm) for a in alias_norms):
+        elif any(
+            name_norm.startswith(variant) or any(alias.startswith(variant) for alias in alias_norms)
+            for variant in variants
+        ):
             text_score += 75.0
-        elif q_norm in name_norm or any(q_norm in a for a in alias_norms):
+        elif any(
+            variant in name_norm or any(variant in alias for alias in alias_norms)
+            for variant in variants
+        ):
             text_score += 50.0
-        elif q_norm in searchable_blob:
+        elif any(variant in searchable_blob for variant in variants):
             text_score += 30.0
 
         if q_tokens:
@@ -579,6 +651,7 @@ async def search_verified_places(
     """
     q_raw = (query or "").strip()
     q_norm = normalize_place_text(q_raw)
+    query_variants = expand_place_query_variants(q_raw)
     is_pincode = bool(INDIAN_PINCODE_REGEX.match(q_raw))
     q_tokens = [tok for tok in q_norm.split() if len(tok) >= 2] if q_norm else []
 
@@ -597,7 +670,7 @@ async def search_verified_places(
         )
     elif q_norm:
         token_clauses = []
-        search_terms = [q_raw, q_norm] + q_tokens[:4]
+        search_terms = [q_raw, *query_variants, *q_tokens[:4]]
         for term in dict.fromkeys(t for t in search_terms if t):
             pat = f"%{term}%"
             token_clauses.extend([
@@ -617,7 +690,7 @@ async def search_verified_places(
     stmt = stmt.order_by(
         VerifiedPlace.verified_trip_count.desc(),
         VerifiedPlace.popularity_score.desc(),
-    ).limit(max(limit * 8, 50))
+    ).limit(max(limit * 12, 100))
 
     rows = (await db.execute(stmt)).scalars().all()
     if not rows:
@@ -639,6 +712,7 @@ async def search_verified_places(
             q_norm=q_norm,
             q_tokens=q_tokens,
             is_pincode=is_pincode,
+            q_variants=query_variants,
             proximity=proximity if has_prox else None,
             prox_h3_cell=prox_h3_cell,
             prox_h3_disk=prox_h3_disk,

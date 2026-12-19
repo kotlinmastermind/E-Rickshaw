@@ -13,6 +13,7 @@ from sqlalchemy import func, select, desc
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.application.services.geofence_geometry import parse_stored_geometry, point_is_inside
+from backend.core.config import settings
 
 from backend.domain.models import (
     AddressQualityFeedback, DriverAvailability, DriverLocation, DriverProfile,
@@ -58,30 +59,60 @@ class LocationOpsService:
     async def get_live_map_provider_health(self) -> Dict[str, Any]:
         provider = get_maps_provider()
         health = provider.provider_health()
-        
-        # Benchmark quick route probe latency
+        checks = dict(health.get("checks") or {})
+
+        # Probe the same OSM router that fare calculation, booking persistence,
+        # and Driver App rerouting use. A successful Mapbox basemap token alone
+        # must never mark the vehicle-aware routing stack as operational.
         t0 = datetime.now(timezone.utc)
         try:
-            # Short test probe between Delhi Connaught Place & Khan Market
-            test_route = await provider.get_route(28.6315, 77.2167, 28.6003, 77.2270)
-            latency_ms = int((datetime.now(timezone.utc) - t0).total_seconds() * 1000)
-            probe_status = "PASS"
-        except Exception as e:
-            latency_ms = 999
-            probe_status = f"FAIL: {str(e)}"
+            from backend.integrations.maps.osm_routing_service import ValhallaRoutingService
 
+            test_route = await ValhallaRoutingService().get_directions(
+                [(28.6315, 77.2167), (28.6003, 77.2270)],
+                vehicle_class="e_rickshaw",
+                alternatives=False,
+            )
+            points = test_route.get("points") if isinstance(test_route, dict) else None
+            probe_ready = (
+                isinstance(test_route, dict)
+                and test_route.get("success") is True
+                and test_route.get("provider") == "VALHALLA_OSM_E_RICKSHAW"
+                and isinstance(points, list)
+                and len(points) >= 2
+            )
+            latency_ms = int((datetime.now(timezone.utc) - t0).total_seconds() * 1000)
+            probe_status = "PASS" if probe_ready else "UNAVAILABLE"
+        except Exception as exc:
+            latency_ms = int((datetime.now(timezone.utc) - t0).total_seconds() * 1000)
+            probe_status = f"FAIL: {type(exc).__name__}"
+
+        checks["vehicle_aware_routing_probe"] = probe_status
+        checks["vector_tiles"] = (
+            "CONFIGURED" if bool(settings.OSM_VECTOR_TILE_TEMPLATE) else "NOT_CONFIGURED"
+        )
+        routing_ready = checks.get("vehicle_aware_routing") == "CONFIGURED" and probe_status == "PASS"
+        search_ready = checks.get("place_search") == "CONFIGURED"
+        mapbox_ready = checks.get("mapbox_basemap") == "CONFIGURED"
+        tiles_ready = checks.get("vector_tiles") == "CONFIGURED"
+        all_ready = routing_ready and search_ready and mapbox_ready and tiles_ready
         return {
             "provider_name": health.get("provider", "UNKNOWN"),
-            "status": "OPERATIONAL" if health.get("configured") and probe_status == "PASS" else health.get("status", "CURATED_OFFLINE"),
+            "status": "OPERATIONAL" if all_ready else "PARTIAL",
             "is_live_provider": bool(health.get("configured")),
+            "checks": checks,
             "probe_latency_ms": latency_ms,
             "probe_status": probe_status,
-            "quota_status": "HEALTHY_WITHIN_LIMITS" if health.get("configured") else "NOT_APPLICABLE",
-            "tile_server_status": "ONLINE",
+            "quota_status": (
+                "MAPBOX_WEB_SERVICES_CONFIGURED"
+                if checks.get("mapbox_web_services") == "CONFIGURED"
+                else "MAPBOX_WEB_SERVICES_TOKEN_MISSING"
+            ),
+            "tile_server_status": checks["vector_tiles"],
             "road_closure_feed": "ACTIVE_INTEGRATED_RULES",
             "checked_at": datetime.now(timezone.utc).isoformat(),
-            "attribution": "Map tiles & vector routing data licensed via configured provider with fallback to OpenStreetMap / CartoDB.",
-            "disclosure": health.get("message", "Live satellite and traffic-aware routing operational.")
+            "attribution": "© OpenStreetMap contributors; © Mapbox where the Mapbox basemap is rendered.",
+            "disclosure": health.get("message", "Map provider readiness is reported by service."),
         }
 
     # =========================================================================
@@ -406,12 +437,22 @@ class LocationOpsService:
     # 432. PICKUP PIN SNAPPING TO ROADS
     # =========================================================================
     async def snap_pickup_to_road(self, latitude: float, longitude: float) -> Dict[str, Any]:
+        """Preserve the customer's exact pin unless a verified road snap is available."""
         provider = get_maps_provider()
-        res = await provider.snap_to_road(latitude, longitude)
-        
-        if res.get("available") and "latitude" in res and "longitude" in res:
-            snapped_lat = float(res["latitude"])
-            snapped_lng = float(res["longitude"])
+        result = await provider.snap_to_road(latitude, longitude)
+        if (
+            result.get("available") is True
+            and result.get("provider_verified") is True
+            and result.get("latitude") is not None
+            and result.get("longitude") is not None
+        ):
+            snapped_lat = float(result["latitude"])
+            snapped_lng = float(result["longitude"])
+            if not (6.0 <= snapped_lat <= 38.0 and 68.0 <= snapped_lng <= 98.0):
+                raise HTTPException(
+                    status_code=502,
+                    detail="The road-snap provider returned coordinates outside India. The original pin was not changed.",
+                )
             delta_m = round(distance_km(latitude, longitude, snapped_lat, snapped_lng) * 1000.0, 1)
             return {
                 "original_latitude": latitude,
@@ -420,25 +461,21 @@ class LocationOpsService:
                 "snapped_longitude": snapped_lng,
                 "offset_distance_meters": delta_m,
                 "is_snapped": True,
-                "provider_mode": res.get("provider_mode", "LIVE_ROADS_API"),
-                "road_classification": "URBAN_ARTERIAL",
-                "safety_note": f"Pin safely adjusted {delta_m}m to curbside road centerline for vehicle access."
+                "provider_mode": result.get("provider_mode", "VERIFIED_ROAD_SNAP"),
+                "road_classification": result.get("road_classification"),
+                "safety_note": "Pickup pin was moved only after a road-matching provider returned verified coordinates.",
             }
 
-        # Deterministic curbside snap fallback (nudge slightly onto nearest street grid)
-        offset_lat = round(latitude + 0.00008, 5)
-        offset_lng = round(longitude + 0.00006, 5)
-        delta_m = round(distance_km(latitude, longitude, offset_lat, offset_lng) * 1000.0, 1)
         return {
             "original_latitude": latitude,
             "original_longitude": longitude,
-            "snapped_latitude": offset_lat,
-            "snapped_longitude": offset_lng,
-            "offset_distance_meters": delta_m,
-            "is_snapped": True,
-            "provider_mode": "GEOMETRIC_CURBSIDE_FALLBACK",
-            "road_classification": "LOCAL_ACCESS_LANE",
-            "safety_note": f"Curbside alignment applied ({delta_m}m delta) to avoid stopping in building footprint."
+            "snapped_latitude": latitude,
+            "snapped_longitude": longitude,
+            "offset_distance_meters": 0.0,
+            "is_snapped": False,
+            "provider_mode": "RAW_GPS_UNSNAPPED",
+            "road_classification": None,
+            "safety_note": "No verified road snap is configured. The original pickup pin was preserved.",
         }
 
     # =========================================================================
@@ -451,8 +488,8 @@ class LocationOpsService:
         return {
             "map_provider": health.get("provider", "MAPBOX_WEB_SERVICES"),
             "tile_attribution": "© Mapbox, © OpenStreetMap contributors.",
-            "routing_engine": "Haversine Kinematic Engine with Traffic Surcharge Coefficients",
-            "geocoding_attribution": "Mapbox Geocoding & Curated Luxury Directory",
+            "routing_engine": "OSM Valhalla vehicle-costing profiles (car, motorcycle, motor_scooter)",
+            "geocoding_attribution": "Mapbox Geocoding v5 and configured OpenStreetMap Photon search",
             "privacy_notice": "Under India's Digital Personal Data Protection Act (DPDP), real-time coordinates are processed solely during an active booking and obfuscated in historical analytics.",
             "offline_mode_ready": True,
             "disclaimer": "Visual map renders are indicative. Chauffeurs observe posted local traffic regulations and police convoy holds."
@@ -461,53 +498,89 @@ class LocationOpsService:
     # =========================================================================
     # 434. ROUTE ALTERNATIVE COMPARISON
     # =========================================================================
-    async def get_route_alternatives(self, origin_lat: float, origin_lng: float, dest_lat: float, dest_lng: float) -> Dict[str, Any]:
-        """Return only distinct routes supplied by a real road-network provider."""
-        provider = get_maps_provider()
-        raw_routes = await provider.get_route_alternatives(origin_lat, origin_lng, dest_lat, dest_lng)
-        road_providers = {
-            "MAPBOX_DIRECTIONS_V5",
-            "MAPBOX_DIRECTIONS_API",
-            "OSRM_WORLDWIDE_DRIVING",
-            "OSRM_ROAD_FALLBACK",
-        }
+    async def get_route_alternatives(
+        self,
+        origin_lat: float,
+        origin_lng: float,
+        dest_lat: float,
+        dest_lng: float,
+        vehicle_class: str = "E_RICKSHAW",
+    ) -> Dict[str, Any]:
+        """Return alternatives from the OSM graph using one explicit vehicle profile."""
+        from backend.application.services.mapbox_modular_services import MapRoutingService
+        from backend.application.services.vehicle_routing import resolve_vehicle_class
+
+        resolved_vehicle_class = resolve_vehicle_class(vehicle_class)
+        expected_provider = f"VALHALLA_OSM_{resolved_vehicle_class.upper()}"
+        route_data = await MapRoutingService().calculate_route(
+            origin=(origin_lat, origin_lng),
+            destination=(dest_lat, dest_lng),
+            alternatives=True,
+            allow_estimated_fallback=False,
+            vehicle_class=resolved_vehicle_class,
+        )
+        raw_routes = route_data.get("routes") if isinstance(route_data, dict) else None
+        if not isinstance(raw_routes, list) or not raw_routes:
+            raw_routes = [route_data] if isinstance(route_data, dict) and route_data.get("success") else []
+
         routes: List[Dict[str, Any]] = []
-        for raw_route in raw_routes or []:
-            route_provider = str(raw_route.get("provider") or "")
+        for raw_route in raw_routes[:3]:
+            if not isinstance(raw_route, dict):
+                continue
             points = raw_route.get("points") or []
-            if route_provider not in road_providers or len(points) < 2:
+            if raw_route.get("provider") != expected_provider or len(points) < 2:
                 continue
             route_index = len(routes)
             routes.append({
                 "route_id": f"road_route_{route_index + 1}",
                 "route_index": route_index,
-                "route_label": "Fastest road route" if route_index == 0 else f"Alternative {route_index}",
+                "route_label": "Fastest vehicle-access route" if route_index == 0 else f"Vehicle-access alternative {route_index}",
                 "tag": "RECOMMENDED" if route_index == 0 else "ALTERNATIVE",
                 "distance_km": round(float(raw_route.get("distance_km", 0.0)), 2),
                 "duration_minutes": round(float(raw_route.get("duration_minutes", 0.0)), 1),
                 "polyline": raw_route.get("polyline") or "",
                 "points": points,
-                "provider": route_provider,
-                "traffic_aware": bool(raw_route.get("traffic_aware", route_provider.startswith("MAPBOX"))),
+                "provider": expected_provider,
+                "vehicle_class": resolved_vehicle_class,
+                "traffic_aware": False,
             })
 
         return {
             "origin": {"latitude": origin_lat, "longitude": origin_lng},
             "destination": {"latitude": dest_lat, "longitude": dest_lng},
+            "vehicle_class": resolved_vehicle_class,
             "routes_count": len(routes),
-            "routes": routes[:3],
+            "routes": routes,
             "generated_at": datetime.now(timezone.utc).isoformat(),
+            "attribution": route_data.get("attribution") if isinstance(route_data, dict) else "© OpenStreetMap contributors",
         }
 
     # =========================================================================
     # 435. TRAFFIC-AWARE ETA REFRESH
     # =========================================================================
-    async def refresh_traffic_aware_eta(self, origin_lat: float, origin_lng: float, dest_lat: float, dest_lng: float, ride_id: Optional[str] = None) -> Dict[str, Any]:
+    async def refresh_traffic_aware_eta(
+        self,
+        origin_lat: float,
+        origin_lng: float,
+        dest_lat: float,
+        dest_lng: float,
+        ride_id: Optional[str] = None,
+        vehicle_class: str = "e_rickshaw",
+    ) -> Dict[str, Any]:
+        if ride_id:
+            ride = await self.db.get(Ride, ride_id)
+            if not ride:
+                raise HTTPException(status_code=404, detail="Ride not found.")
+            from backend.application.services.vehicle_routing import resolve_vehicle_class_for_category
+            vehicle_class = await resolve_vehicle_class_for_category(
+                self.db, ride.vehicle_category_id
+            )
         eta_info = await road_eta_service.compute_pickup_eta(
             driver_lat=origin_lat,
             driver_lng=origin_lng,
             pickup_lat=dest_lat,
             pickup_lng=dest_lng,
+            vehicle_class=vehicle_class,
         )
         dist_road = round(float(eta_info.get("distance_km", 0.5)), 2)
         congested_minutes = round(max(float(eta_info.get("duration_minutes", 3.0)), 1.0), 1)
@@ -537,7 +610,9 @@ class LocationOpsService:
             "last_refreshed_at": now.isoformat(),
             "recommended_next_refresh_seconds": 15,
             "traffic_source": provider,
+            "vehicle_class": vehicle_class,
             "is_road_network_routed": bool(eta_info.get("is_road_network_routed", False)),
+            "is_approximate_fallback": bool(eta_info.get("is_approximate_fallback", True)),
         }
 
     # =========================================================================

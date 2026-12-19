@@ -565,6 +565,63 @@
             lucide.createIcons();
         }
 
+        // Add the self-hosted OpenStreetMap transportation vector layer without
+        // replacing the existing Mapbox basemap, fleet markers, or geofence layers.
+        function installAdminOsmRoadOverlay(tileTemplate) {
+            const map = STATE.map;
+            const template = String(tileTemplate || '').trim();
+            if (!map || !template.startsWith('https://') ||
+                !template.includes('{z}') || !template.includes('{x}') || !template.includes('{y}')) {
+                return false;
+            }
+
+            const sourceId = 'vaisentra-osm-roads';
+            const layerId = 'vaisentra-osm-transportation';
+            try {
+                if (!map.getSource(sourceId)) {
+                    map.addSource(sourceId, {
+                        type: 'vector',
+                        tiles: [template],
+                        minzoom: 0,
+                        maxzoom: 14,
+                        attribution: '© OpenStreetMap contributors'
+                    });
+                }
+                if (!map.getLayer(layerId)) {
+                    const roadLayer = {
+                        id: layerId,
+                        type: 'line',
+                        source: sourceId,
+                        'source-layer': 'transportation',
+                        minzoom: 10,
+                        layout: {
+                            'line-cap': 'round',
+                            'line-join': 'round'
+                        },
+                        paint: {
+                            'line-color': '#79AFC7',
+                            'line-opacity': 0.62,
+                            'line-width': [
+                                'interpolate', ['linear'], ['zoom'],
+                                10, 0.5,
+                                14, 1.25,
+                                17, 2.0
+                            ]
+                        }
+                    };
+                    const beforeId = map.getLayer('road-label-simple')
+                        ? 'road-label-simple'
+                        : (map.getLayer('road-label') ? 'road-label' : null);
+                    if (beforeId) map.addLayer(roadLayer, beforeId);
+                    else map.addLayer(roadLayer);
+                }
+                return true;
+            } catch (error) {
+                console.warn('OSM road overlay could not be installed:', error);
+                return false;
+            }
+        }
+
         // Initialize Mapbox GL JS using the backend-provided public token.
         async function initMapboxMap() {
             const container = document.getElementById('command-map');
@@ -591,6 +648,7 @@
                 STATE.map.addControl(new mapboxgl.NavigationControl({ showCompass: true }), 'bottom-right');
                 STATE.map.on('load', () => {
                     STATE.mapReady = true;
+                    installAdminOsmRoadOverlay(config.osm_vector_tile_template);
                     // Draw district reference asynchronously; never block the live fleet map.
                     renderBiharDistrictBoundaries();
                     const loadSubdistrictReferenceAtLocalZoom = () => {

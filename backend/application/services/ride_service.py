@@ -467,8 +467,12 @@ class RideService:
 
         try:
             from backend.application.services.mapbox_modular_services import MapRoutingService
+            from backend.application.services.vehicle_routing import resolve_vehicle_class_for_category
             from backend.domain.models import RideRoute
 
+            vehicle_class = await resolve_vehicle_class_for_category(
+                self.db, ride.vehicle_category_id
+            )
             routing_service = MapRoutingService()
             route_data = await routing_service.calculate_route(
                 origin=(ride.pickup_latitude, ride.pickup_longitude),
@@ -476,6 +480,7 @@ class RideService:
                 intermediate_stops=intermediate_stops,
                 alternatives=(idx > 0),
                 allow_estimated_fallback=False,
+                vehicle_class=vehicle_class,
             )
             if not isinstance(route_data, dict) or not route_data.get("success"):
                 raise ValueError("Verified road routing is unavailable.")
@@ -496,6 +501,14 @@ class RideService:
                     detail="The selected route alternative is no longer available. Refresh route options before booking.",
                 )
 
+            from backend.application.services.vehicle_routing import (
+                add_route_profile_marker,
+                resolve_vehicle_class,
+            )
+            expected_provider = f"VALHALLA_OSM_{resolve_vehicle_class(vehicle_class).upper()}"
+            if not isinstance(chosen_data, dict) or chosen_data.get("provider") != expected_provider:
+                raise ValueError("The selected road route does not match the booked vehicle profile.")
+
             points = chosen_data.get("points") if isinstance(chosen_data, dict) else None
             if not isinstance(points, list) or len(points) < 2:
                 raise ValueError("The selected road route has no verified geometry.")
@@ -511,15 +524,14 @@ class RideService:
                 ),
                 distance_km=float(chosen_data.get("distance_km") or 0.0),
                 duration_minutes=float(chosen_data.get("duration_minutes") or 0.0),
-                traffic_aware=chosen_data.get("provider") == "MAPBOX_DIRECTIONS_API",
-                route_label=(
-                    str(chosen_data.get("route_label") or "").strip()
-                    or str(chosen_data.get("provider") or "").strip()
-                    or "Mapbox Road Route"
-                )[:64],
+                traffic_aware=False,
+                route_label=add_route_profile_marker(
+                    expected_provider,
+                    chosen_data.get("route_label") or "Verified vehicle-access route",
+                ),
             )
-            # A savepoint keeps the booking transaction intact if the optional
-            # primary-route preview fails; selected alternatives remain fail-closed.
+            # A savepoint keeps the booking transaction atomic if route persistence
+            # fails. Every new booking needs a persisted vehicle-aware road route.
             async with self.db.begin_nested():
                 self.db.add(saved)
                 await self.db.flush()
@@ -533,12 +545,13 @@ class RideService:
             raise
         except Exception as route_err:
             logger.warning("Failed to persist planned RideRoute for ride %s: %s", ride.id, route_err)
-            if idx > 0:
-                raise HTTPException(
-                    status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-                    detail="The selected route could not be persisted. The booking was not created; refresh route options and try again.",
-                ) from route_err
-            return None
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail=(
+                    "A verified road route could not be persisted for this vehicle. "
+                    "The booking was not created; retry when vehicle-aware routing is available."
+                ),
+            ) from route_err
 
     @staticmethod
     def _is_testing_env() -> bool:

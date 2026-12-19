@@ -94,8 +94,8 @@ async def test_tracking_route_preview_returns_persisted_selected_route_without_d
         polyline="encoded_alt_1",
         distance_km=19.4,
         duration_minutes=41.0,
-        route_label="Alternative 1 (NH31)",
-        traffic_aware=True,
+        route_label="[VALHALLA_OSM_CAR] Alternative 1 (NH31)",
+        traffic_aware=False,
         waypoints_json=json.dumps(waypoints),
         steps_json=json.dumps([
             {"instruction": "Turn right onto NH31", "maneuver": "turn", "modifier": "right", "distance_meters": 240.0},
@@ -112,7 +112,7 @@ async def test_tracking_route_preview_returns_persisted_selected_route_without_d
     assert preview["distance_km"] == pytest.approx(19.4)
     assert preview["estimated_minutes"] == pytest.approx(41.0)
     assert preview["polyline"] == "encoded_alt_1"
-    assert preview["traffic_aware"] is True
+    assert preview["traffic_aware"] is False
     assert len(preview["points"]) == 3
     assert preview["points"][1]["latitude"] == pytest.approx(25.6420)
     assert preview["points"][1]["longitude"] == pytest.approx(85.1710)
@@ -145,7 +145,7 @@ async def test_ride_service_persist_ride_route_selects_requested_alternative(db_
 
     routes_payload = {
         "success": True,
-        "provider": "MAPBOX_DIRECTIONS_API",
+        "provider": "VALHALLA_OSM_CAR",
         "distance_km": 14.0,
         "duration_minutes": 30.0,
         "polyline": "fast_poly",
@@ -165,7 +165,7 @@ async def test_ride_service_persist_ride_route_selects_requested_alternative(db_
                     {"latitude": 25.6850, "longitude": 85.2050},
                 ],
                 "steps": [{"instruction": "Continue on Main Road", "maneuver": "continue", "modifier": "straight", "distance_meters": 14000.0}],
-                "provider": "MAPBOX_DIRECTIONS_API",
+                "provider": "VALHALLA_OSM_CAR",
             },
             {
                 "route_index": 1,
@@ -182,7 +182,7 @@ async def test_ride_service_persist_ride_route_selects_requested_alternative(db_
                     {"instruction": "Turn right onto JP Setu", "maneuver": "turn", "modifier": "right", "distance_meters": 8500.0},
                     {"instruction": "Turn left onto NH31", "maneuver": "turn", "modifier": "left", "distance_meters": 9700.0},
                 ],
-                "provider": "MAPBOX_DIRECTIONS_API",
+                "provider": "VALHALLA_OSM_CAR",
             },
         ],
     }
@@ -196,7 +196,7 @@ async def test_ride_service_persist_ride_route_selects_requested_alternative(db_
     calc_mock.assert_awaited_once()
     assert calc_mock.await_args.kwargs["alternatives"] is True
     assert saved is not None
-    assert saved.route_label == "Alternative via JP Setu"
+    assert saved.route_label == "[VALHALLA_OSM_CAR] Alternative via JP Setu"
     assert saved.distance_km == pytest.approx(18.2)
     assert saved.duration_minutes == pytest.approx(38.0)
     assert saved.polyline == "alt_poly_1"
@@ -207,11 +207,35 @@ async def test_ride_service_persist_ride_route_selects_requested_alternative(db_
 
 
 @pytest.mark.asyncio
+async def test_ride_service_fails_booking_when_primary_vehicle_route_cannot_be_persisted(db_session):
+    suffix = uuid.uuid4().hex[:6]
+    _, ride = await _create_test_ride(db_session, suffix=f"primary_route_down_{suffix}")
+    await db_session.commit()
+
+    with patch(
+        "backend.application.services.mapbox_modular_services.MapRoutingService.calculate_route",
+        new=AsyncMock(return_value={
+            "success": False,
+            "provider": "NO_ROAD_ROUTE",
+            "vehicle_class": "car",
+            "points": [],
+            "routes": [],
+            "error": "Valhalla unavailable",
+        }),
+    ):
+        with pytest.raises(HTTPException) as exc_info:
+            await RideService(db_session).persist_ride_route(ride, selected_route_index=0)
+
+    assert exc_info.value.status_code == 503
+    assert "booking was not created" in exc_info.value.detail.lower()
+
+
+@pytest.mark.asyncio
 async def test_fare_service_uses_selected_route_alternative_from_shared_directions_source(db_session):
     fare_service = FareService(db_session)
     route_data = {
         "success": True,
-        "provider": "MAPBOX_DIRECTIONS_API",
+        "provider": "VALHALLA_OSM_CAR",
         "routes": [
             {
                 "route_index": 0,
@@ -223,7 +247,7 @@ async def test_fare_service_uses_selected_route_alternative_from_shared_directio
                     {"latitude": 25.6093, "longitude": 85.1376},
                     {"latitude": 25.6850, "longitude": 85.2050},
                 ],
-                "provider": "MAPBOX_DIRECTIONS_API",
+                "provider": "VALHALLA_OSM_CAR",
                 "steps": [],
             },
             {
@@ -237,7 +261,7 @@ async def test_fare_service_uses_selected_route_alternative_from_shared_directio
                     {"latitude": 25.6400, "longitude": 85.1500},
                     {"latitude": 25.6850, "longitude": 85.2050},
                 ],
-                "provider": "MAPBOX_DIRECTIONS_API",
+                "provider": "VALHALLA_OSM_CAR",
                 "steps": [],
             },
         ],
@@ -285,7 +309,7 @@ async def test_fare_service_rejects_selected_alternative_when_provider_returns_o
         "backend.application.services.mapbox_modular_services.MapRoutingService.calculate_route",
         new=AsyncMock(return_value={
             "success": True,
-            "provider": "MAPBOX_DIRECTIONS_API",
+            "provider": "VALHALLA_OSM_CAR",
             "routes": [{
                 "route_index": 0,
                 "distance_km": 10.0,
@@ -431,3 +455,63 @@ async def test_route_index_out_of_range_is_rejected_with_422(db_session):
             selected_route_index=5,
         )
     assert ride_exc.value.status_code == 422
+
+
+@pytest.mark.asyncio
+async def test_tracking_route_preview_recalculates_unmarked_legacy_route_for_booked_vehicle(db_session):
+    suffix = uuid.uuid4().hex[:6]
+    rider, ride = await _create_test_ride(
+        db_session,
+        suffix=f"legacy_{suffix}",
+        status="IN_PROGRESS",
+    )
+    legacy_route = RideRoute(
+        id=f"rr_legacy_{suffix}",
+        ride_id=ride.id,
+        polyline="legacy_car_polyline",
+        distance_km=17.0,
+        duration_minutes=38.0,
+        route_label="Old Mapbox road route",
+        waypoints_json=json.dumps([
+            {"latitude": 25.6093, "longitude": 85.1376},
+            {"latitude": 25.6850, "longitude": 85.2050},
+        ]),
+        steps_json=json.dumps([]),
+    )
+    db_session.add(legacy_route)
+    await db_session.flush()
+
+    recalculated = {
+        "success": True,
+        "provider": "VALHALLA_OSM_CAR",
+        "vehicle_class": "car",
+        "distance_km": 16.1,
+        "duration_minutes": 34.0,
+        "polyline": "new_vehicle_profile_polyline",
+        "route_label": "Fastest vehicle-access route",
+        "points": [
+            {"latitude": 25.6093, "longitude": 85.1376},
+            {"latitude": 25.6450, "longitude": 85.1700},
+            {"latitude": 25.6850, "longitude": 85.2050},
+        ],
+        "steps": [{"instruction": "Continue on verified road", "maneuver": "continue"}],
+        "routes": [],
+        "alternatives": [],
+        "attribution": "© OpenStreetMap contributors",
+    }
+
+    with patch(
+        "backend.application.services.mapbox_modular_services.MapRoutingService.calculate_route",
+        new=AsyncMock(return_value=recalculated),
+    ) as route_mock, patch(
+        "backend.application.services.mapbox_modular_services.MapRoutingService.save_ride_route",
+        new=AsyncMock(),
+    ) as save_mock:
+        preview = await TrackingAdvancedService(db_session).get_route_preview(ride.id, rider)
+
+    assert route_mock.await_args.kwargs["vehicle_class"] == "car"
+    save_mock.assert_awaited_once()
+    assert preview["polyline"] == "new_vehicle_profile_polyline"
+    assert preview["distance_km"] == pytest.approx(16.1)
+    assert preview["route_label"] == "Fastest vehicle-access route"
+    assert len(preview["points"]) == 3

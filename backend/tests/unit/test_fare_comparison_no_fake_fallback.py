@@ -75,7 +75,7 @@ async def test_fare_estimate_rejects_nonexistent_category_without_cross_category
     assert "not found" in exc_info.value.detail
 
 @pytest.mark.asyncio
-async def test_fare_comparison_omits_unconfigured_categories_without_fake_fares(db_session):
+async def test_fare_comparison_omits_unconfigured_categories_without_fake_fares(db_session, monkeypatch):
     """
     Verifies that compare_all_classes only includes categories that actually have
     a valid active FareRule in the database, and never injects hardcoded fake fares.
@@ -117,6 +117,33 @@ async def test_fare_comparison_omits_unconfigured_categories_without_fake_fares(
     db_session.add(rule_a)
     await db_session.commit()
 
+    async def fake_vehicle_route(
+        _routing_service,
+        origin,
+        destination,
+        intermediate_stops=None,
+        *,
+        alternatives=False,
+        allow_estimated_fallback=True,
+        vehicle_class="car",
+    ):
+        assert vehicle_class in {"car", "two_wheeler", "e_rickshaw"}
+        assert allow_estimated_fallback is False
+        route = {
+            "distance_km": 3.2,
+            "duration_minutes": 12.0,
+            "polyline": "test-road-route",
+            "provider": f"VALHALLA_OSM_{vehicle_class.upper()}",
+            "route_label": "OSM e-rickshaw test route",
+            "points": [
+                {"latitude": float(origin[0]), "longitude": float(origin[1])},
+                {"latitude": float(destination[0]), "longitude": float(destination[1])},
+            ],
+            "steps": [],
+        }
+        return {**route, "success": True, "routes": [route], "alternatives": []}
+
+    monkeypatch.setattr(MapRoutingService, "calculate_route", fake_vehicle_route)
     service = FareService(db_session)
     comparisons = await service.compare_all_classes(
         pickup_lat=28.6328,
@@ -132,7 +159,7 @@ async def test_fare_comparison_omits_unconfigured_categories_without_fake_fares(
     assert cat_unconfigured.id not in cat_ids
 
 @pytest.mark.asyncio
-async def test_price_lock_rejects_missing_data_and_calculates_dynamically(db_session):
+async def test_price_lock_rejects_missing_data_and_calculates_dynamically(db_session, monkeypatch):
     """
     Verifies that /fares/price-lock endpoint no longer returns a hardcoded ₹129.04
     when ride_id is missing, and instead validates coordinates and calculates dynamic fares.
@@ -185,6 +212,33 @@ async def test_price_lock_rejects_missing_data_and_calculates_dynamically(db_ses
     token = create_jwt_token(user_id=user.id, role="customer", session_id=sess_id)
     headers = {"Authorization": f"Bearer {token}"}
 
+    async def fake_car_route(
+        _routing_service,
+        origin,
+        destination,
+        intermediate_stops=None,
+        *,
+        alternatives=False,
+        allow_estimated_fallback=True,
+        vehicle_class="car",
+    ):
+        assert vehicle_class == "car"
+        assert allow_estimated_fallback is False
+        route = {
+            "distance_km": 4.2,
+            "duration_minutes": 15.0,
+            "polyline": "test-road-route",
+            "provider": "VALHALLA_OSM_CAR",
+            "route_label": "Mocked verified car road route",
+            "points": [
+                {"latitude": float(origin[0]), "longitude": float(origin[1])},
+                {"latitude": float(destination[0]), "longitude": float(destination[1])},
+            ],
+            "steps": [],
+        }
+        return {**route, "success": True, "routes": [route], "alternatives": []}
+
+    monkeypatch.setattr(MapRoutingService, "calculate_route", fake_car_route)
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as client:
         # 0. Unauthenticated request must fail closed
@@ -498,7 +552,7 @@ async def test_cash_collection_rejects_zero_fare(db_session):
 
 
 @pytest.mark.asyncio
-async def test_multi_city_fare_isolation_delhi_patna(db_session: AsyncSession):
+async def test_multi_city_fare_isolation_delhi_patna(db_session: AsyncSession, monkeypatch):
     """
     Test India-Wide Multi-City Pricing Isolation:
     - Independent FareRules for same vehicle category in Delhi vs Patna.
@@ -553,6 +607,34 @@ async def test_multi_city_fare_isolation_delhi_patna(db_session: AsyncSession):
     db_session.add_all([rule_delhi, rule_patna])
     await db_session.commit()
 
+    async def fake_multi_city_route(
+        _routing_service,
+        origin,
+        destination,
+        intermediate_stops=None,
+        *,
+        alternatives=False,
+        allow_estimated_fallback=True,
+        vehicle_class="car",
+    ):
+        from backend.application.services.vehicle_routing import resolve_vehicle_class
+        resolved = resolve_vehicle_class(vehicle_class)
+        assert allow_estimated_fallback is False
+        route = {
+            "distance_km": 4.0,
+            "duration_minutes": 12.0,
+            "polyline": "test-road-route",
+            "provider": f"VALHALLA_OSM_{resolved.upper()}",
+            "route_label": "Mocked OSM route",
+            "points": [
+                {"latitude": float(origin[0]), "longitude": float(origin[1])},
+                {"latitude": float(destination[0]), "longitude": float(destination[1])},
+            ],
+            "steps": [],
+        }
+        return {**route, "success": True, "routes": [route], "alternatives": []}
+
+    monkeypatch.setattr(MapRoutingService, "calculate_route", fake_multi_city_route)
     fare_service = FareService(db_session)
 
     # Patna Estimate (Patna coordinates or city_code="PATNA")
@@ -600,7 +682,7 @@ async def test_multi_city_fare_isolation_delhi_patna(db_session: AsyncSession):
 
 
 @pytest.mark.asyncio
-async def test_persisted_fare_price_lock_lifecycle_and_booking(db_session: AsyncSession):
+async def test_persisted_fare_price_lock_lifecycle_and_booking(db_session: AsyncSession, monkeypatch):
     """
     Test 24h Persisted Fare Price Lock lifecycle:
     - Persists in fare_price_locks table.
@@ -676,7 +758,35 @@ async def test_persisted_fare_price_lock_lifecycle_and_booking(db_session: Async
     db_session.add(lock)
     await db_session.commit()
 
-    # 2. Book ride using the price lock ID as estimate_id
+    # 2. Book ride using the price lock ID as estimate_id. The actual routing
+    # provider is represented by a deterministic vehicle-aware OSM response.
+    async def fake_vehicle_route(
+        _routing_service,
+        origin,
+        destination,
+        intermediate_stops=None,
+        *,
+        alternatives=False,
+        allow_estimated_fallback=True,
+        vehicle_class="car",
+    ):
+        assert vehicle_class == "e_rickshaw"
+        assert allow_estimated_fallback is False
+        route = {
+            "distance_km": 2.5,
+            "duration_minutes": 8.0,
+            "polyline": "price-lock-osm-route",
+            "provider": "VALHALLA_OSM_E_RICKSHAW",
+            "route_label": "Verified e-rickshaw route",
+            "points": [
+                {"latitude": float(origin[0]), "longitude": float(origin[1])},
+                {"latitude": float(destination[0]), "longitude": float(destination[1])},
+            ],
+            "steps": [],
+        }
+        return {**route, "success": True, "vehicle_class": "e_rickshaw", "routes": [route], "alternatives": []}
+
+    monkeypatch.setattr(MapRoutingService, "calculate_route", fake_vehicle_route)
     ride_service = RideService(db_session)
     booking = await ride_service.create_ride_request(
         customer_user_id=cust_user.id,
@@ -1647,8 +1757,8 @@ async def test_district_tariff_fallback_and_city_override_precedence(db_session)
 
 
 @pytest.mark.asyncio
-async def test_compare_all_classes_reuses_single_route_lookup_across_categories(db_session, monkeypatch):
-    """Comparing multiple vehicle categories must call maps_provider.get_route once."""
+async def test_compare_all_classes_reuses_route_lookup_per_vehicle_profile(db_session, monkeypatch):
+    """Categories sharing a vehicle profile reuse one route; distinct profiles route separately."""
     from types import SimpleNamespace
     from datetime import datetime, timezone
     import json
@@ -1719,18 +1829,18 @@ async def test_compare_all_classes_reuses_single_route_lookup_across_categories(
     db_session.add_all([cat1, cat2, zone, r1, r2])
     await db_session.commit()
 
-    route_calls = 0
+    routed_profiles = []
 
-    async def fake_route(_routing_service, origin, destination, intermediate_stops=None, *, alternatives=False, allow_estimated_fallback=True):
+    async def fake_route(_routing_service, origin, destination, intermediate_stops=None, *, alternatives=False, allow_estimated_fallback=True, vehicle_class="car"):
         assert allow_estimated_fallback is False
-        nonlocal route_calls
-        route_calls += 1
+        assert vehicle_class in {"car", "two_wheeler", "e_rickshaw"}
+        routed_profiles.append(vehicle_class)
         route = {
             "distance_km": 5.0,
             "duration_minutes": 12.0,
             "polyline": "}_cxCqxmfO??",
-            "provider": "OSRM_ROAD_FALLBACK",
-            "route_label": "Test road route",
+            "provider": f"VALHALLA_OSM_{vehicle_class.upper()}",
+            "route_label": "Test vehicle-access road route",
             "points": [
                 {"latitude": float(origin[0]), "longitude": float(origin[1])},
                 {"latitude": float(destination[0]), "longitude": float(destination[1])},
@@ -1745,5 +1855,6 @@ async def test_compare_all_classes_reuses_single_route_lookup_across_categories(
     codes = [item["code"] for item in results]
     assert cat1.code in codes
     assert cat2.code in codes
-    assert route_calls == 1
+    assert len(routed_profiles) == len(set(routed_profiles))
+    assert routed_profiles.count("car") == 1
     invalidate_route_area_index_cache()

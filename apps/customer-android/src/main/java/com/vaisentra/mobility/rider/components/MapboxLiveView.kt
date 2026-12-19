@@ -41,6 +41,13 @@ import com.mapbox.maps.extension.compose.animation.viewport.rememberMapViewportS
 import com.mapbox.maps.extension.compose.annotation.ViewAnnotation
 import com.mapbox.maps.extension.compose.annotation.generated.PolylineAnnotation
 import com.mapbox.maps.extension.compose.style.MapStyle
+import com.mapbox.maps.extension.style.layers.addLayer
+import com.mapbox.maps.extension.style.layers.addLayerBelow
+import com.mapbox.maps.extension.style.layers.generated.lineLayer
+import com.mapbox.maps.extension.style.layers.properties.generated.LineCap
+import com.mapbox.maps.extension.style.layers.properties.generated.LineJoin
+import com.mapbox.maps.extension.style.sources.addSource
+import com.mapbox.maps.extension.style.sources.generated.vectorSource
 import com.mapbox.maps.viewannotation.geometry
 import com.mapbox.maps.viewannotation.viewAnnotationOptions
 import com.vaisentra.mobility.rider.data.MapboxErrorClassification
@@ -207,8 +214,88 @@ private fun MapboxErrorOverlay(
     }
 }
 
+private const val OSM_ROAD_SOURCE_ID = "vaisentra-osm-roads"
+private const val OSM_ROAD_LAYER_ID = "vaisentra-osm-transportation"
+
+private fun installOsmRoadOverlay(mapView: com.mapbox.maps.MapView, tileTemplate: String) {
+    val template = tileTemplate.trim()
+    if (!template.startsWith("https://") ||
+        !template.contains("{z}") || !template.contains("{x}") || !template.contains("{y}")
+    ) return
+
+    mapView.mapboxMap.getStyle { style ->
+        if (!style.styleSourceExists(OSM_ROAD_SOURCE_ID)) {
+            style.addSource(
+                vectorSource(OSM_ROAD_SOURCE_ID) {
+                    tiles(listOf(template))
+                    attribution("© OpenStreetMap contributors")
+                    minzoom(0)
+                    maxzoom(14)
+                }
+            )
+        }
+        if (!style.styleLayerExists(OSM_ROAD_LAYER_ID)) {
+            val roadLayer = lineLayer(OSM_ROAD_LAYER_ID, OSM_ROAD_SOURCE_ID) {
+                sourceLayer("transportation")
+                lineCap(LineCap.ROUND)
+                lineJoin(LineJoin.ROUND)
+                lineColor(android.graphics.Color.parseColor("#79AFC7"))
+                lineOpacity(0.62)
+                lineWidth(1.05)
+                minZoom(10.0)
+            }
+            when {
+                style.styleLayerExists("road-label-simple") ->
+                    style.addLayerBelow(roadLayer, "road-label-simple")
+                style.styleLayerExists("road-label") ->
+                    style.addLayerBelow(roadLayer, "road-label")
+                else -> style.addLayer(roadLayer)
+            }
+        }
+    }
+}
+
 internal fun usableRoadRouteGeometry(points: List<Point>): List<Point> =
     points.takeIf { it.size >= 2 }.orEmpty()
+
+internal fun nearestRiderRouteProgressIndex(
+    points: List<Point>,
+    latitude: Double,
+    longitude: Double,
+    maxDistanceMeters: Double = 120.0
+): Int? {
+    if (points.size < 2 || !latitude.isFinite() || !longitude.isFinite()) return null
+    var nearestIndex = -1
+    var nearestDistanceMeters = Double.MAX_VALUE
+    points.forEachIndexed { index, point ->
+        val targetLat = point.latitude()
+        val targetLng = point.longitude()
+        val dLat = Math.toRadians(targetLat - latitude)
+        val dLng = Math.toRadians(targetLng - longitude)
+        val a = kotlin.math.sin(dLat / 2) * kotlin.math.sin(dLat / 2) +
+            kotlin.math.cos(Math.toRadians(latitude)) *
+            kotlin.math.cos(Math.toRadians(targetLat)) *
+            kotlin.math.sin(dLng / 2) * kotlin.math.sin(dLng / 2)
+        val distanceMeters = 2.0 * 6_371_000.0 *
+            kotlin.math.atan2(kotlin.math.sqrt(a), kotlin.math.sqrt(1.0 - a))
+        if (distanceMeters < nearestDistanceMeters) {
+            nearestDistanceMeters = distanceMeters
+            nearestIndex = index
+        }
+    }
+    return nearestIndex.takeIf { it >= 0 && nearestDistanceMeters <= maxDistanceMeters }
+}
+
+internal fun splitRiderRouteProgress(
+    points: List<Point>,
+    progressIndex: Int?
+): Pair<List<Point>, List<Point>> {
+    if (points.size < 2 || progressIndex == null || progressIndex <= 0) {
+        return emptyList<Point>() to points
+    }
+    val index = progressIndex.coerceIn(0, points.lastIndex)
+    return points.take(index + 1) to points.drop(index)
+}
 
 /**
  * Native Android Mapbox SDK (Kotlin + Jetpack Compose) Implementation.
@@ -250,6 +337,8 @@ fun MapboxLiveView(
     var selectedStyleUri by remember { mutableStateOf(Style.DARK) }
     var showStyleSwitcher by remember { mutableStateOf(false) }
     val sessionController = rememberMapboxSessionState(selectedStyleUri)
+    val osmVectorTileTemplate by RiderRepository.osmVectorTileTemplate.collectAsState()
+    LaunchedEffect(Unit) { RiderRepository.refreshOsmVectorTileTemplate() }
     val resolvedToken = sessionController.getResolvedToken()
     val tokenResolved = sessionController.isTokenResolved()
     val mapLoadError = sessionController.getError()
@@ -289,6 +378,32 @@ fun MapboxLiveView(
     // with a straight segment when a routing response is missing or unavailable.
     val effectivePolylinePoints = remember(routePoints) {
         usableRoadRouteGeometry(routePoints)
+    }
+    var furthestRouteProgressIndex by remember(effectivePolylinePoints) { mutableIntStateOf(0) }
+    val nearestRouteProgressIndex = remember(effectivePolylinePoints, driverLat, driverLng) {
+        if (
+            driverLat != null && driverLng != null &&
+            NativeLocationEvaluator.isValidCoordinate(driverLat, driverLng)
+        ) {
+            nearestRiderRouteProgressIndex(
+                effectivePolylinePoints,
+                driverLat,
+                driverLng
+            )
+        } else null
+    }
+    LaunchedEffect(effectivePolylinePoints, nearestRouteProgressIndex) {
+        nearestRouteProgressIndex?.let { nearest ->
+            if (nearest > furthestRouteProgressIndex) {
+                furthestRouteProgressIndex = nearest
+            }
+        }
+    }
+    val (completedRoutePoints, remainingRoutePoints) = remember(
+        effectivePolylinePoints,
+        furthestRouteProgressIndex
+    ) {
+        splitRiderRouteProgress(effectivePolylinePoints, furthestRouteProgressIndex)
     }
     val effectiveAlternativeRoutes = remember(alternativeRoutePoints) {
         alternativeRoutePoints.filter { it.size >= 2 }
@@ -353,7 +468,7 @@ fun MapboxLiveView(
                         }
                         launch {
                             mapView.mapboxMap.styleLoadedEvents.collect {
-                                // Style loaded; actual tiles verified on mapLoadedEvents below
+                                installOsmRoadOverlay(mapView, osmVectorTileTemplate)
                             }
                         }
                         launch {
@@ -361,6 +476,11 @@ fun MapboxLiveView(
                                 sessionController.onTilesLoaded()
                             }
                         }
+                    }
+
+                    // Tile configuration updates must not re-register map listeners.
+                    MapEffect(osmVectorTileTemplate) { mapView ->
+                        installOsmRoadOverlay(mapView, osmVectorTileTemplate)
                     }
 
                     // Fit bounds cleanly only when route/pickup/drop/driver coordinates update
@@ -463,10 +583,15 @@ fun MapboxLiveView(
                                 }
                             }
                         }
-                        if (effectivePolylinePoints.size >= 2) {
-                            PolylineAnnotation(
-                                points = effectivePolylinePoints
-                            ) {
+                        if (completedRoutePoints.size >= 2) {
+                            PolylineAnnotation(points = completedRoutePoints) {
+                                lineColor = Color(0xFF10B981)
+                                lineWidth = 6.0
+                                lineOpacity = 0.82
+                            }
+                        }
+                        if (remainingRoutePoints.size >= 2) {
+                            PolylineAnnotation(points = remainingRoutePoints) {
                                 lineColor = Color(0xFF00F2FE)
                                 lineWidth = 6.0
                                 lineOpacity = 1.0
@@ -847,6 +972,8 @@ fun MapboxPinPickerView(
 
     var selectedStyleUri by remember { mutableStateOf(Style.DARK) }
     val sessionController = rememberMapboxSessionState(selectedStyleUri)
+    val osmVectorTileTemplate by RiderRepository.osmVectorTileTemplate.collectAsState()
+    LaunchedEffect(Unit) { RiderRepository.refreshOsmVectorTileTemplate() }
     val resolvedToken = sessionController.getResolvedToken()
     val tokenResolved = sessionController.isTokenResolved()
     val mapLoadError = sessionController.getError()
@@ -924,6 +1051,11 @@ fun MapboxPinPickerView(
                 ) {
                     MapEffect(selectedStyleUri, retryCounter) { mapView ->
                         launch {
+                            mapView.mapboxMap.styleLoadedEvents.collect {
+                                installOsmRoadOverlay(mapView, osmVectorTileTemplate)
+                            }
+                        }
+                        launch {
                             mapView.mapboxMap.mapLoadingErrorEvents.collect { errorEvent ->
                                 sessionController.onSdkError(errorEvent.message)
                             }
@@ -949,6 +1081,9 @@ fun MapboxPinPickerView(
                                 }
                             }
                         }
+                    }
+                    MapEffect(osmVectorTileTemplate) { mapView ->
+                        installOsmRoadOverlay(mapView, osmVectorTileTemplate)
                     }
                 }
             }

@@ -27,6 +27,11 @@ async def test_part18_map_provider_and_pin_snapping(db_session):
     assert "probe_latency_ms" in health
     assert health["probe_latency_ms"] >= 0
     assert "attribution" in health
+    assert "checks" in health
+    assert health["probe_status"] in {"PASS", "UNAVAILABLE"} or health["probe_status"].startswith("FAIL:")
+    if not __import__("backend.core.config", fromlist=["settings"]).settings.VALHALLA_BASE_URL:
+        assert health["probe_status"] == "UNAVAILABLE"
+        assert health["status"] != "OPERATIONAL"
 
     # 427. Address autocomplete quality feedback
     customer = User(
@@ -59,7 +64,8 @@ async def test_part18_map_provider_and_pin_snapping(db_session):
     # Within India territory
     ver_ok = await service.verify_place_coordinates("poi_taj_palace", 18.9217, 72.8332)
     assert ver_ok["in_national_boundary"] is True
-    assert ver_ok["is_verified"] is True
+    assert ver_ok["is_verified"] is False
+    assert ver_ok["verification_tier"] == "VALIDATED_COORDINATES"
 
     # Outside territory
     ver_out = await service.verify_place_coordinates("poi_london", 51.5074, -0.1278)
@@ -68,9 +74,11 @@ async def test_part18_map_provider_and_pin_snapping(db_session):
 
     # 432. Pickup pin snapping to roads
     snapped = await service.snap_pickup_to_road(28.6139, 77.2090)
-    assert snapped["is_snapped"] is True
-    assert "snapped_latitude" in snapped
-    assert "offset_distance_meters" in snapped
+    assert snapped["is_snapped"] is False
+    assert snapped["provider_mode"] == "RAW_GPS_UNSNAPPED"
+    assert snapped["snapped_latitude"] == 28.6139
+    assert snapped["snapped_longitude"] == 77.2090
+    assert snapped["offset_distance_meters"] == 0.0
 
     # 433. Map attribution and provider disclosure
     attrib = service.get_map_attribution_disclosure()
@@ -148,31 +156,66 @@ async def test_part18_routing_eta_and_restrictions(db_session):
 
     actual_road_options = [
         {
-            "provider": "MAPBOX_DIRECTIONS_V5",
+            "route_index": 0,
+            "route_label": "Fastest vehicle-access route",
+            "provider": "VALHALLA_OSM_E_RICKSHAW",
             "distance_km": 18.2,
             "duration_minutes": 39.0,
-            "points": [{"latitude": 28.61, "longitude": 77.20}, {"latitude": 28.62, "longitude": 77.21}],
+            "points": [
+                {"latitude": 28.61, "longitude": 77.20},
+                {"latitude": 28.62, "longitude": 77.21},
+            ],
             "polyline": "28.61,77.20;28.62,77.21",
         },
         {
-            "provider": "MAPBOX_DIRECTIONS_V5",
+            "route_index": 1,
+            "route_label": "Vehicle-access alternative 1",
+            "provider": "VALHALLA_OSM_E_RICKSHAW",
             "distance_km": 19.4,
             "duration_minutes": 42.0,
-            "points": [{"latitude": 28.61, "longitude": 77.20}, {"latitude": 28.615, "longitude": 77.205}, {"latitude": 28.62, "longitude": 77.21}],
+            "points": [
+                {"latitude": 28.61, "longitude": 77.20},
+                {"latitude": 28.615, "longitude": 77.205},
+                {"latitude": 28.62, "longitude": 77.21},
+            ],
             "polyline": "28.61,77.20;28.615,77.205;28.62,77.21",
         },
     ]
-    mock_provider = MagicMock()
-    mock_provider.get_route_alternatives = AsyncMock(return_value=actual_road_options)
-    with patch("backend.application.services.location_ops_service.get_maps_provider", return_value=mock_provider):
-        routes = await service.get_route_alternatives(28.6139, 77.2090, 28.5355, 77.3910)
+    route_data = {
+        **actual_road_options[0],
+        "success": True,
+        "vehicle_class": "e_rickshaw",
+        "routes": actual_road_options,
+        "alternatives": actual_road_options[1:],
+        "attribution": "© OpenStreetMap contributors",
+    }
+    with patch(
+        "backend.application.services.mapbox_modular_services.MapRoutingService.calculate_route",
+        new=AsyncMock(return_value=route_data),
+    ) as route_mock:
+        routes = await service.get_route_alternatives(
+            28.6139, 77.2090, 28.5355, 77.3910, vehicle_class="E_RICKSHAW"
+        )
     assert routes["routes_count"] == 2
     assert [r["tag"] for r in routes["routes"]] == ["RECOMMENDED", "ALTERNATIVE"]
     assert routes["routes"][1]["distance_km"] == 19.4
+    assert routes["vehicle_class"] == "e_rickshaw"
+    assert routes["routes"][0]["provider"] == "VALHALLA_OSM_E_RICKSHAW"
+    assert route_mock.await_args.kwargs["vehicle_class"] == "e_rickshaw"
 
-    mock_provider.get_route_alternatives = AsyncMock(return_value=[])
-    with patch("backend.application.services.location_ops_service.get_maps_provider", return_value=mock_provider):
-        no_route_options = await service.get_route_alternatives(28.6139, 77.2090, 28.5355, 77.3910)
+    # A route from another vehicle profile must not be reused.
+    wrong_profile = {
+        **route_data,
+        "provider": "VALHALLA_OSM_CAR",
+        "routes": [{**actual_road_options[0], "provider": "VALHALLA_OSM_CAR"}],
+    }
+    with patch(
+        "backend.application.services.mapbox_modular_services.MapRoutingService.calculate_route",
+        new=AsyncMock(return_value=wrong_profile),
+    ):
+        no_route_options = await service.get_route_alternatives(
+            28.6139, 77.2090, 28.5355, 77.3910, vehicle_class="E_RICKSHAW"
+        )
     assert no_route_options["routes_count"] == 0
     assert no_route_options["routes"] == []
 

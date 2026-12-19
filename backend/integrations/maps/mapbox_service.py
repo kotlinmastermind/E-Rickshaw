@@ -346,35 +346,36 @@ class MapboxService:
             return {"success": False, "provider": "NO_ROAD_ROUTE", "error": "At least two coordinates are required", "points": [], "routes": []}
 
         formatted_coords = ";".join([f"{lng:.6f},{lat:.6f}" for lat, lng in coordinates])
-        osrm_url = (
-            f"https://router.project-osrm.org/route/v1/driving/{formatted_coords}"
-            f"?overview=full&geometries=geojson&steps=true&alternatives={'true' if alternatives else 'false'}"
-        )
-        headers = {"User-Agent": "RideGoMobility/2.0 (admin@ridego.in)"}
-
-        try:
-            client = await _resolve_http_client()
-            response = await client.get(osrm_url, headers=headers, timeout=8.0)
-            if response.status_code == 200:
-                routes = response.json().get("routes", [])
-                serialized = [
-                    self._serialize_directions_route(
-                        route,
-                        provider="OSRM_ROAD_FALLBACK",
-                        route_index=index,
-                        latency_ms=120.0,
-                    )
-                    for index, route in enumerate(routes[:3])
-                ]
-                if serialized and len(serialized[0]["points"]) >= 2:
-                    return {
-                        **serialized[0],
-                        "success": True,
-                        "routes": serialized,
-                        "alternatives": serialized[1:],
-                    }
-        except Exception as error:
-            logger.warning("OSRM road routing unavailable: %s", error)
+        osrm_base = (settings.OSRM_ROUTING_BASE_URL or "").strip().rstrip("/")
+        if osrm_base:
+            osrm_url = (
+                f"{osrm_base}/route/v1/driving/{formatted_coords}"
+                f"?overview=full&geometries=geojson&steps=true&alternatives={'true' if alternatives else 'false'}"
+            )
+            headers = {"User-Agent": "VaisentraMobility/1.0"}
+            try:
+                client = await _resolve_http_client()
+                response = await client.get(osrm_url, headers=headers, timeout=8.0)
+                if response.status_code == 200:
+                    routes = response.json().get("routes", [])
+                    serialized = [
+                        self._serialize_directions_route(
+                            route,
+                            provider="OSRM_ROAD_FALLBACK",
+                            route_index=index,
+                            latency_ms=120.0,
+                        )
+                        for index, route in enumerate(routes[:3])
+                    ]
+                    if serialized and len(serialized[0]["points"]) >= 2:
+                        return {
+                            **serialized[0],
+                            "success": True,
+                            "routes": serialized,
+                            "alternatives": serialized[1:],
+                        }
+            except Exception as error:
+                logger.warning("Configured OSRM road routing unavailable: %s", error)
 
         if not allow_estimated_fallback:
             return {
@@ -758,126 +759,120 @@ class MapboxService:
         self,
         query: str,
         proximity: Optional[Tuple[float, float]] = None,
-        limit: int = 8,
+        limit: int = 20,
     ) -> List[Dict[str, Any]]:
-        """Fallback geocoding via Photon Komoot and Nominatim OpenStreetMap."""
+        """Search a configured Photon instance. No public demo endpoint is assumed."""
         q = (query or "").strip()
-        if not q:
+        photon_base = (settings.OSM_PHOTON_API_URL or "").strip().rstrip("/")
+        if not q or not photon_base:
             return []
 
+        limit = max(1, min(int(limit), 20))
         has_prox = proximity is not None and proximity[0] is not None and proximity[1] is not None
+        prox_key = (
+            f"{round(float(proximity[0]), 3)}_{round(float(proximity[1]), 3)}"
+            if has_prox else "none"
+        )
+        cache_key = f"osm:photon:search:{hashlib.sha256(f'{q.casefold()}|{prox_key}|{limit}'.encode('utf-8')).hexdigest()[:24]}"
+        cached = await redis_client.get_json(cache_key)
+        if isinstance(cached, list):
+            return cached
 
-        # 1. Photon Komoot OpenStreetMap
+        params: Dict[str, Any] = {"q": q, "limit": limit, "lang": "default"}
+        if has_prox:
+            params["lat"] = float(proximity[0])
+            params["lon"] = float(proximity[1])
+        headers = {"User-Agent": "VaisentraMobility/1.0"}
+        if settings.OSM_PHOTON_API_KEY:
+            headers["Authorization"] = f"Bearer {settings.OSM_PHOTON_API_KEY}"
+
         try:
-            photon_url = f"https://photon.komoot.io/api/?q={quote(q, safe='')}&limit={limit}"
-            if has_prox:
-                photon_url += f"&lat={float(proximity[0]):.6f}&lon={float(proximity[1]):.6f}"
             client = await _resolve_http_client()
-            resp = await client.get(photon_url, headers={"User-Agent": "RideGoMobility/2.0"}, timeout=4.0)
-            if resp.status_code == 200:
-                features = resp.json().get("features", []) or []
-                results = []
-                for f in features:
-                    coords = f.get("geometry", {}).get("coordinates", [])
-                    props = f.get("properties", {}) or {}
-                    if len(coords) >= 2:
-                        lng, lat = float(coords[0]), float(coords[1])
-                        name = props.get("name") or q
-                        city = props.get("city") or props.get("town") or props.get("village")
-                        district = props.get("district") or props.get("county")
-                        state = props.get("state")
-                        postcode = props.get("postcode")
-                        parts = [p for p in [props.get("street"), city or district, state, props.get("country")] if p and p != name]
-                        full_addr = f"{name}, {', '.join(parts)}" if parts else name
-                        osm_val = props.get("osm_value")
-                        place_type = _normalize_place_type(props.get("type") or osm_val, [osm_val] if osm_val else None)
-                        dist_km = (
-                            round(_haversine_km(float(proximity[0]), float(proximity[1]), lat, lng), 2)
-                            if has_prox
-                            else None
-                        )
-                        pid = f"photon_{props.get('osm_id', len(results))}"
-                        results.append({
-                            "id": pid,
-                            "mapbox_id": pid,
-                            "name": name,
-                            "full_address": full_addr,
-                            "latitude": round(lat, 6),
-                            "longitude": round(lng, 6),
-                            "category": osm_val,
-                            "place_type": place_type,
-                            "pincode": postcode,
-                            "city": city,
-                            "district": district,
-                            "state": state,
-                            "provider": "OSM_PHOTON_FALLBACK",
-                            "is_verified": False,
-                            "requires_retrieve": False,
-                            "distance_km": dist_km,
-                        })
-                if results:
-                    return results
-        except Exception:
-            pass
-
-        # 2. Nominatim OpenStreetMap Fallback (India-biased)
-        try:
-            nom_url = (
-                f"https://nominatim.openstreetmap.org/search?q={quote(q, safe='')}"
-                f"&countrycodes=in&format=json&limit={limit}&addressdetails=1"
+            response = await client.get(
+                f"{photon_base}/api/",
+                params=params,
+                headers=headers,
+                timeout=4.5,
             )
-            client = await _resolve_http_client()
-            resp = await client.get(nom_url, headers={"User-Agent": "RideGoMobility/2.0 (admin@ridego.in)"}, timeout=4.5)
-            if resp.status_code == 200:
-                items = resp.json()
-                if isinstance(items, list) and items:
-                    results = []
-                    for idx, it in enumerate(items):
-                        lat = float(it.get("lat", 0))
-                        lng = float(it.get("lon", 0))
-                        addr = it.get("address", {}) or {}
-                        disp = it.get("display_name", q)
-                        name = it.get("name") or disp.split(",")[0]
-                        city = addr.get("city") or addr.get("town") or addr.get("village")
-                        district = addr.get("state_district") or addr.get("county")
-                        state = addr.get("state")
-                        postcode = addr.get("postcode")
-                        raw_type = it.get("type") or it.get("class")
-                        dist_km = (
-                            round(_haversine_km(float(proximity[0]), float(proximity[1]), lat, lng), 2)
-                            if has_prox
-                            else None
-                        )
-                        nid = f"nom_{it.get('place_id', idx)}"
-                        results.append({
-                            "id": nid,
-                            "mapbox_id": nid,
-                            "name": name,
-                            "full_address": disp,
-                            "latitude": round(lat, 6),
-                            "longitude": round(lng, 6),
-                            "category": raw_type,
-                            "place_type": _normalize_place_type(raw_type, [str(raw_type)] if raw_type else None),
-                            "pincode": postcode,
-                            "city": city,
-                            "district": district,
-                            "state": state,
-                            "provider": "OSM_NOMINATIM_FALLBACK",
-                            "is_verified": False,
-                            "requires_retrieve": False,
-                            "distance_km": dist_km,
-                        })
-                    if results:
-                        return results
-        except Exception:
-            pass
+            if response.status_code != 200:
+                return []
+            features = response.json().get("features", []) or []
+            results: List[Dict[str, Any]] = []
+            for feature in features:
+                geometry = feature.get("geometry") or {}
+                coords = geometry.get("coordinates") or []
+                props = feature.get("properties") or {}
+                if len(coords) < 2:
+                    continue
+                try:
+                    lng, lat = float(coords[0]), float(coords[1])
+                except (TypeError, ValueError):
+                    continue
+                if not (-90 <= lat <= 90 and -180 <= lng <= 180):
+                    continue
 
-        return []
+                name = str(props.get("name") or props.get("street") or "").strip()
+                if not name:
+                    continue
+                city = props.get("city") or props.get("town") or props.get("village")
+                district = props.get("district") or props.get("county")
+                state = props.get("state")
+                postcode = props.get("postcode")
+                country = props.get("country")
+                address_parts = [
+                    value for value in (
+                        props.get("housenumber"), props.get("street"), city or district,
+                        state, postcode, country,
+                    ) if value and str(value).casefold() != name.casefold()
+                ]
+                full_address = f"{name}, {', '.join(map(str, address_parts))}" if address_parts else name
+                osm_key = str(props.get("osm_key") or "").lower()
+                osm_value = str(props.get("osm_value") or props.get("type") or "").lower()
+                category = f"{osm_key}:{osm_value}" if osm_key else osm_value
+                place_type = _normalize_place_type(
+                    "ROAD" if osm_key == "highway" else props.get("type") or osm_value,
+                    [category] if category else None,
+                )
+                if osm_key == "highway":
+                    place_type = "ROAD"
+                osm_type = str(props.get("osm_type") or "feature").lower()
+                osm_id = props.get("osm_id")
+                place_id = f"osm_{osm_type}_{osm_id}" if osm_id is not None else (
+                    f"photon_{hashlib.sha256(f'{name}|{lat:.6f}|{lng:.6f}'.encode()).hexdigest()[:20]}"
+                )
+                distance_km = (
+                    round(_haversine_km(float(proximity[0]), float(proximity[1]), lat, lng), 2)
+                    if has_prox else None
+                )
+                results.append({
+                    "id": place_id,
+                    "mapbox_id": place_id,
+                    "name": name,
+                    "full_address": full_address,
+                    "latitude": round(lat, 6),
+                    "longitude": round(lng, 6),
+                    "category": category or None,
+                    "place_type": place_type,
+                    "pincode": str(postcode) if postcode else None,
+                    "city": city,
+                    "district": district,
+                    "state": state,
+                    "provider": "OPENSTREETMAP_PHOTON",
+                    "is_verified": False,
+                    "requires_retrieve": False,
+                    "distance_km": distance_km,
+                    "aliases": [],
+                    "source": "OPENSTREETMAP",
+                })
+            if results:
+                await redis_client.set_json(cache_key, results, ex=120)
+            return results
+        except Exception as exc:
+            logger.warning("Configured OSM Photon search failed: %s", exc)
+            return []
 
     async def geocode_reverse(self, latitude: float, longitude: float) -> str:
-        """
-        Reverse geocodes coordinates to a human-readable street address.
-        """
+        """Reverse-geocode with Mapbox first, then the configured self-hosted Photon."""
         token = self._get_active_token()
         if self.has_valid_token():
             try:
@@ -888,22 +883,51 @@ class MapboxService:
                 if resp.status_code == 200:
                     features = resp.json().get("features", [])
                     if features:
-                        return features[0].get("place_name", f"Pin ({latitude:.5f}, {longitude:.5f})")
+                        return features[0].get("place_name", f"Location ({latitude:.5f}, {longitude:.5f})")
             except Exception as e:
-                logger.warning(f"Mapbox Reverse Geocoding error: {e}")
+                logger.warning("Mapbox Reverse Geocoding error: %s", e)
 
-        # Fallback to Nominatim
-        try:
-            nom_url = f"https://nominatim.openstreetmap.org/reverse?lat={latitude}&lon={longitude}&format=json"
-            client = await _resolve_http_client()
-            resp = await client.get(nom_url, headers={"User-Agent": "RideGoMobility/2.0"}, timeout=4.0)
-            if resp.status_code == 200:
-                disp = resp.json().get("display_name")
-                if disp:
-                    parts = [p.strip() for p in disp.split(",") if p.strip()]
-                    return ", ".join(parts[:4]) if len(parts) > 4 else disp
-        except Exception:
-            pass
+        photon_base = (settings.OSM_PHOTON_API_URL or "").strip().rstrip("/")
+        if photon_base:
+            try:
+                params = {"lat": float(latitude), "lon": float(longitude), "lang": "en"}
+                headers = {"User-Agent": "VaisentraMobility/1.0"}
+                if settings.OSM_PHOTON_API_KEY:
+                    headers["Authorization"] = f"Bearer {settings.OSM_PHOTON_API_KEY}"
+                client = await _resolve_http_client()
+                resp = await client.get(
+                    f"{photon_base}/reverse",
+                    params=params,
+                    headers=headers,
+                    timeout=4.5,
+                )
+                if resp.status_code == 200:
+                    features = resp.json().get("features", [])
+                    if features:
+                        props = features[0].get("properties") or {}
+                        name = str(props.get("name") or "").strip()
+                        address_parts = [
+                            str(value).strip()
+                            for value in (
+                                props.get("street"),
+                                props.get("housenumber"),
+                                props.get("locality") or props.get("district"),
+                                props.get("city") or props.get("town") or props.get("village"),
+                                props.get("state"),
+                                props.get("postcode"),
+                                props.get("country"),
+                            )
+                            if value and str(value).strip()
+                        ]
+                        unique_parts = list(dict.fromkeys(address_parts))
+                        if name and unique_parts:
+                            return f"{name}, {', '.join(unique_parts)}"
+                        if name:
+                            return name
+                        if unique_parts:
+                            return ", ".join(unique_parts)
+            except Exception as e:
+                logger.warning("Configured Photon reverse-geocoding error: %s", e)
 
         return f"Location ({latitude:.5f}, {longitude:.5f})"
 
@@ -911,55 +935,12 @@ class MapboxService:
         self,
         origins: List[Tuple[float, float]],
         destinations: List[Tuple[float, float]],
+        vehicle_class: str = "car",
     ) -> Dict[str, Any]:
-        """
-        Calls Mapbox Matrix API for multi-origin to multi-destination distance & durations.
-        """
-        token = self._get_active_token()
-        all_points = origins + destinations
-        formatted = ";".join([f"{lng:.6f},{lat:.6f}" for lat, lng in all_points])
-        sources = ";".join([str(i) for i in range(len(origins))])
-        targets = ";".join([str(len(origins) + j) for j in range(len(destinations))])
+        from backend.integrations.maps.osm_routing_service import ValhallaRoutingService
 
-        if self.has_valid_token():
-            try:
-                url = f"{MAPBOX_BASE_URL}/directions-matrix/v1/mapbox/driving/{formatted}"
-                params = {
-                    "access_token": token,
-                    "sources": sources,
-                    "destinations": targets,
-                    "annotations": "duration,distance",
-                }
-                client = await _resolve_http_client()
-                resp = await client.get(url, params=params, timeout=7.0)
-                if resp.status_code == 200:
-                    data = resp.json()
-                    return {
-                        "success": True,
-                        "provider": "MAPBOX_MATRIX_API",
-                        "durations": data.get("durations", []),
-                        "distances": data.get("distances", []),
-                    }
-            except Exception as e:
-                logger.warning(f"Mapbox Matrix API error: {e}")
-
-        durations = []
-        distances = []
-        for o_lat, o_lng in origins:
-            row_dur = []
-            row_dist = []
-            for d_lat, d_lng in destinations:
-                d_km = _haversine_km(o_lat, o_lng, d_lat, d_lng)
-                dist_m = d_km * 1000.0 * 1.2
-                dur_s = (d_km / 22.0) * 3600.0
-                row_dist.append(round(dist_m, 1))
-                row_dur.append(round(dur_s, 1))
-            distances.append(row_dist)
-            durations.append(row_dur)
-
-        return {
-            "success": True,
-            "provider": "HAVERSINE_MATRIX_FALLBACK",
-            "durations": durations,
-            "distances": distances,
-        }
+        return await ValhallaRoutingService().get_matrix(
+            origins,
+            destinations,
+            vehicle_class=vehicle_class,
+        )

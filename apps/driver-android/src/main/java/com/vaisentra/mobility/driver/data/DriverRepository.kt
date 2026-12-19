@@ -146,6 +146,22 @@ object DriverRepository {
     private val _mapboxAccessToken = MutableStateFlow("")
     val mapboxAccessToken: StateFlow<String> = _mapboxAccessToken.asStateFlow()
 
+    private val _osmVectorTileTemplate = MutableStateFlow("")
+    val osmVectorTileTemplate: StateFlow<String> = _osmVectorTileTemplate.asStateFlow()
+
+    suspend fun refreshOsmVectorTileTemplate() {
+        try {
+            val response = DriverNetworkClient.apiService.getLocationConfig()
+            val template = response.body()?.osmVectorTileTemplate?.trim().orEmpty()
+            _osmVectorTileTemplate.value = template.takeIf {
+                it.startsWith("https://") && it.contains("{z}") &&
+                    it.contains("{x}") && it.contains("{y}")
+            }.orEmpty()
+        } catch (_: Exception) {
+            _osmVectorTileTemplate.value = ""
+        }
+    }
+
     private val _mapboxAccessState = MutableStateFlow<DriverMapboxAccessCheckResult?>(null)
     val mapboxAccessState: StateFlow<DriverMapboxAccessCheckResult?> = _mapboxAccessState.asStateFlow()
 
