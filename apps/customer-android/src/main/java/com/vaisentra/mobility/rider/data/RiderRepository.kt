@@ -36,6 +36,11 @@ import kotlin.math.sin
 import kotlin.math.sqrt
 
 private val destinationSearchSynonyms = mapOf(
+    // Hindi transliterations for frequently used Indian locality/place names.
+    "gandhi" to listOf("गांधी"),
+    "गांधी" to listOf("gandhi"),
+    "maidan" to listOf("मैदान"),
+    "मैदान" to listOf("maidan"),
     "chowk" to listOf("chauk", "chok", "चौक"),
     "chauk" to listOf("chowk", "chok", "चौक"),
     "chok" to listOf("chowk", "chauk", "चौक"),
@@ -63,20 +68,38 @@ private val destinationSearchSynonyms = mapOf(
     "दुकान" to listOf("dukan", "shop")
 )
 
-internal fun expandDestinationSearchVariants(value: String, maxVariants: Int = 8): Set<String> {
+internal fun expandDestinationSearchVariants(value: String, maxVariants: Int = 32): Set<String> {
     val normalized = normalizeDestinationSearchText(value)
     if (normalized.isBlank()) return emptySet()
-    val variants = linkedSetOf(normalized)
+
     val tokens = normalized.split(" ")
-    tokens.forEachIndexed { index, token ->
-        destinationSearchSynonyms[token].orEmpty().forEach { replacement ->
-            val candidate = tokens.toMutableList().also {
-                it[index] = normalizeDestinationSearchText(replacement)
-            }.filter { it.isNotBlank() }.joinToString(" ")
-            if (candidate.isNotBlank()) variants.add(candidate)
-            if (variants.size >= maxVariants.coerceAtLeast(1)) return variants
+    // Explore combinations of word variants, not just one word at a time. This
+    // allows a Romanized query such as "Gandhi Maidan Chok" to match the fully
+    // Hindi place name "गांधी मैदान चौक" while keeping requests bounded.
+    val tokenOptions = tokens.map { token ->
+        (destinationSearchSynonyms[token].orEmpty()
+            .map(::normalizeDestinationSearchText) + token)
+            .filter { it.isNotBlank() }
+            .distinct()
+    }
+    val limit = maxVariants.coerceAtLeast(1)
+    val variants = linkedSetOf(normalized)
+
+    fun appendCombinations(index: Int, candidate: MutableList<String>) {
+        if (variants.size >= limit) return
+        if (index == tokenOptions.size) {
+            variants.add(candidate.joinToString(" "))
+            return
+        }
+        tokenOptions[index].forEach { option ->
+            if (variants.size >= limit) return
+            candidate.add(option)
+            appendCombinations(index + 1, candidate)
+            candidate.removeAt(candidate.lastIndex)
         }
     }
+
+    appendCombinations(index = 0, candidate = mutableListOf())
     return variants
 }
 

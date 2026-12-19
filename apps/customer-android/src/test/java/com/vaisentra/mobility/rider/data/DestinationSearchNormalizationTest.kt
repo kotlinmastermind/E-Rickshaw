@@ -31,6 +31,11 @@ class DestinationSearchNormalizationTest {
         )
         assertEquals(
             true,
+            normalizeDestinationSearchText("gandhi maidan chowk") in
+                expandDestinationSearchVariants("गांधी मैदान चौक")
+        )
+        assertEquals(
+            true,
             normalizeDestinationSearchText("गांधी मैदान बाजार") in
                 expandDestinationSearchVariants("Gandhi Maidan Bazaar")
         )
