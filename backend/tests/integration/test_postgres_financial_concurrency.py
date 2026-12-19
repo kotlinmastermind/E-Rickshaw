@@ -699,7 +699,26 @@ async def test_postgres_concurrent_ride_booking_idempotency_returns_one_ride():
         headers = {"Idempotency-Key": booking_key}
 
         try:
-            with patch.object(
+            # This test validates PostgreSQL idempotency and must not depend on a
+            # separately provisioned Valhalla endpoint. Supply a verified,
+            # vehicle-matched road-route response at the routing boundary; the
+            # production booking guard remains fail-closed when no route exists.
+            with patch(
+                "backend.application.services.mapbox_modular_services.MapRoutingService.calculate_route",
+                new=AsyncMock(return_value={
+                    "success": True,
+                    "provider": "VALHALLA_OSM_E_RICKSHAW",
+                    "vehicle_class": "e_rickshaw",
+                    "distance_km": 2.0,
+                    "duration_minutes": 8.0,
+                    "polyline": "postgres-idempotency-verified-route",
+                    "points": [
+                        {"latitude": pickup_lat, "longitude": pickup_lng},
+                        {"latitude": destination_lat, "longitude": destination_lng},
+                    ],
+                    "steps": [],
+                }),
+            ), patch.object(
                 RideService,
                 "create_ride_request",
                 new=synchronize_service_entry,
