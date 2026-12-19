@@ -76,7 +76,7 @@ async def test_vehicle_categories_and_location(monkeypatch):
         assert len(formatted_addr) > 5
 
 @pytest.mark.asyncio
-async def test_full_auth_and_ride_lifecycle_with_concurrency(db_session, monkeypatch):
+async def test_full_auth_and_ride_lifecycle_with_concurrency(db_session, verified_vehicle_routing, monkeypatch):
     from unittest.mock import AsyncMock
     from backend.application.services import auth_service
 

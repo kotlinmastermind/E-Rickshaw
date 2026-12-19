@@ -322,7 +322,7 @@ async def test_postgres_concurrent_ride_creation_vs_service_area_deactivation(ve
 
 
 @pytest.mark.asyncio
-async def test_postgres_concurrent_pool_creation_vs_service_area_deactivation():
+async def test_postgres_concurrent_pool_creation_vs_service_area_deactivation(verified_vehicle_routing):
     """Verify PostgreSQL FOR SHARE / FOR UPDATE prevents write skew in BOTH orderings for PooledTrip + Ride creation."""
     engine = create_async_engine(POSTGRES_TEST_URL, echo=False, pool_size=10, max_overflow=10)
     async with engine.begin() as conn:
