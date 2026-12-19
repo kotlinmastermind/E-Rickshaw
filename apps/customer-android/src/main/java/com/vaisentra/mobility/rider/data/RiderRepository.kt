@@ -92,7 +92,7 @@ internal fun normalizeDestinationSearchText(value: String): String {
         }
         .joinToString("")
         .trim()
-        .replace(Regex("\s+"), " ")
+        .replace(Regex("\\s+"), " ")
 }
 
 object RiderRepository {
@@ -1241,7 +1241,7 @@ object RiderRepository {
 
         return Result.failure(
             IllegalStateException(
-                "We could not verify a matching place for "$cleanQuery". Choose the correct result from suggestions or refine the name with its area."
+                "We could not verify a matching place for \"$cleanQuery\". Choose the correct result from suggestions or refine the name with its area."
             )
         )
     }
