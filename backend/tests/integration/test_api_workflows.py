@@ -22,7 +22,38 @@ async def test_health_endpoints():
         assert resp_ready.json()["status"] == "READY"
 
 @pytest.mark.asyncio
-async def test_vehicle_categories_and_location():
+async def test_vehicle_categories_and_location(monkeypatch):
+    from backend.application.services.mapbox_modular_services import MapSearchService
+    from backend.api.routes import location as location_routes
+
+    async def _search_places(self, query, **kwargs):
+        if query.strip().lower() != "taj":
+            return []
+        return [{
+            "id": "test-taj-mahal",
+            "mapbox_id": "test-taj-mahal",
+            "name": "Taj Mahal",
+            "full_address": "Taj Mahal, Agra, Uttar Pradesh 282001",
+            "latitude": 27.1751,
+            "longitude": 78.0421,
+            "provider": "TEST_FIXTURE",
+            "requires_retrieve": False,
+            "is_verified": True,
+        }]
+
+    class _TestMapsProvider:
+        async def autocomplete_places(self, query, **kwargs):
+            return []
+
+        async def reverse_geocode(self, latitude, longitude):
+            return "Gateway of India, Mumbai, Maharashtra"
+
+        def provider_health(self):
+            return {"provider": "TEST_FIXTURE", "status": "OPERATIONAL"}
+
+    monkeypatch.setattr(MapSearchService, "search_places", _search_places)
+    monkeypatch.setattr(location_routes, "get_maps_provider", lambda: _TestMapsProvider())
+
     transport = ASGITransport(app=app)
     async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
         # Categories

@@ -25,7 +25,7 @@ from backend.infrastructure.cache.redis_client import redis_client
 
 
 @pytest.mark.asyncio
-async def test_complete_passenger_driver_dispatch_and_reassignment_flow(db_session):
+async def test_complete_passenger_driver_dispatch_and_reassignment_flow(db_session, verified_vehicle_routing):
     suffix = uuid.uuid4().hex[:6]
     service_area = (await db_session.execute(select(GeofenceZone).where(GeofenceZone.city_code == "DELHI_NCR", GeofenceZone.zone_type == "SERVICE_AREA"))).scalars().one()
 

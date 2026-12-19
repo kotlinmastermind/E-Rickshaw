@@ -182,7 +182,7 @@ async def _cleanup_seeded_data(session_factory, seed: dict):
 
 
 @pytest.mark.asyncio
-async def test_postgres_concurrent_ride_creation_vs_service_area_deactivation():
+async def test_postgres_concurrent_ride_creation_vs_service_area_deactivation(verified_vehicle_routing):
     """Verify PostgreSQL FOR SHARE / FOR UPDATE prevents write skew in BOTH orderings for Ride creation."""
     engine = create_async_engine(POSTGRES_TEST_URL, echo=False, pool_size=10, max_overflow=10)
     async with engine.begin() as conn:
@@ -332,7 +332,16 @@ async def test_postgres_concurrent_pool_creation_vs_service_area_deactivation():
     seed_a = await _seed_area_and_customer(session_factory, lat_base=-18.0, lng_base=118.0)
     seed_b = await _seed_area_and_customer(session_factory, lat_base=-20.0, lng_base=120.0)
 
-    async def _contained_test_route(_routing_service, origin, destination, intermediate_stops=None, *, alternatives=False, allow_estimated_fallback=True):
+    async def _contained_test_route(
+        _routing_service,
+        origin,
+        destination,
+        intermediate_stops=None,
+        *,
+        alternatives=False,
+        allow_estimated_fallback=True,
+        vehicle_class="car",
+    ):
         assert allow_estimated_fallback is False
         # This test verifies PostgreSQL row-lock ordering, not live Maps routing.
         # Keep the synthetic road path inside the test's isolated SERVICE_AREA
@@ -341,7 +350,8 @@ async def test_postgres_concurrent_pool_creation_vs_service_area_deactivation():
             "distance_km": 4.2,
             "duration_minutes": 12.0,
             "polyline": "concurrency-test-in-area-route",
-            "provider": "OSRM_ROAD_FALLBACK",
+            "provider": f"VALHALLA_OSM_{vehicle_class.upper()}",
+            "vehicle_class": vehicle_class,
             "route_label": "Concurrency test route",
             "points": [
                 {"latitude": float(origin[0]), "longitude": float(origin[1])},
@@ -349,7 +359,7 @@ async def test_postgres_concurrent_pool_creation_vs_service_area_deactivation():
             ],
             "steps": [],
         }
-        return {**route, "success": True, "routes": [route], "alternatives": []}
+        return {**route, "success": True, "routes": [route], "alternatives": [], "vehicle_class": vehicle_class}
 
     try:
         # 1. Pool booking acquires FOR SHARE first -> Admin PUT(is_active=False) blocks and fails 409

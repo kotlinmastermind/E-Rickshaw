@@ -88,7 +88,7 @@ async def test_corporate_account_registration_and_validation(db_session):
 
 
 @pytest.mark.asyncio
-async def test_corporate_ride_booking_policy_enforcement(db_session):
+async def test_corporate_ride_booking_policy_enforcement(db_session, verified_vehicle_routing):
     transport = ASGITransport(app=app)
     async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
         # Setup test entities
