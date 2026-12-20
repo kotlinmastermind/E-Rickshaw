@@ -225,6 +225,27 @@ async def lifespan(app: FastAPI):
     # Initialize database tables with retry protection
     await _seed_baseline_data()
 
+    # Explicit, temporary one-shot Production R2 credential/transport smoke test.
+    # It runs only when the Render flag is deliberately enabled and never changes
+    # the active storage backend. Failures are logged but do not block Supabase API
+    # startup because R2 is still opt-in.
+    smoke_flag = (os.getenv("R2_PRODUCTION_SMOKE_RUN_ON_START") or "").strip().lower()
+    if smoke_flag in {"1", "true", "yes"}:
+        if settings.ENVIRONMENT != "production" or settings.OBJECT_STORAGE_BACKEND != "supabase":
+            logger.error(
+                "R2_PRODUCTION_SMOKE_REFUSED environment=%s backend=%s",
+                settings.ENVIRONMENT,
+                settings.OBJECT_STORAGE_BACKEND,
+            )
+        else:
+            try:
+                from backend.integrations.storage.r2_production_smoke_test import run_production_smoke_test
+                await run_production_smoke_test()
+            except Exception:
+                logger.exception(
+                    "R2_PRODUCTION_SMOKE_FAILED; application continues on the existing Supabase backend"
+                )
+
     run_workers_env = os.getenv("RUN_BACKGROUND_WORKERS")
     if run_workers_env is not None:
         start_workers = run_workers_env.strip().lower() in ("1", "true", "yes")
