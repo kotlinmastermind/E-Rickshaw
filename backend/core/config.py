@@ -1,5 +1,6 @@
 import hmac
 import os
+import re
 from typing import Optional, List
 from pydantic import model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -51,6 +52,20 @@ class Settings(BaseSettings):
     SUPABASE_SERVICE_ROLE_KEY: str = os.getenv("SUPABASE_SERVICE_ROLE_KEY", "")
     CUSTOMER_KYC_STORAGE_BUCKET: str = os.getenv("CUSTOMER_KYC_STORAGE_BUCKET", "customer-kyc-documents")
     SUPABASE_PUBLISHABLE_KEY: str = os.getenv("SUPABASE_PUBLISHABLE_KEY", "")
+
+    # Object storage is opt-in for R2; keep Supabase as the production default
+    # until R2 credentials and end-to-end QA have been configured.
+    OBJECT_STORAGE_BACKEND: str = os.getenv("OBJECT_STORAGE_BACKEND", "supabase")
+    R2_ACCOUNT_ID: str = os.getenv("R2_ACCOUNT_ID", "")
+    R2_ACCESS_KEY_ID: str = os.getenv("R2_ACCESS_KEY_ID", "")
+    R2_SECRET_ACCESS_KEY: str = os.getenv("R2_SECRET_ACCESS_KEY", "")
+    R2_BUCKET_PUBLIC_ASSETS: str = os.getenv("R2_BUCKET_PUBLIC_ASSETS", "vaisentra-public-assets")
+    R2_BUCKET_CUSTOMER_DOCUMENTS: str = os.getenv("R2_BUCKET_CUSTOMER_DOCUMENTS", "vaisentra-customer-documents")
+    R2_BUCKET_DRIVER_DOCUMENTS: str = os.getenv("R2_BUCKET_DRIVER_DOCUMENTS", "vaisentra-driver-documents")
+    R2_BUCKET_RIDE_MEDIA: str = os.getenv("R2_BUCKET_RIDE_MEDIA", "vaisentra-ride-media")
+    R2_BUCKET_DATABASE_BACKUPS: str = os.getenv("R2_BUCKET_DATABASE_BACKUPS", "vaisentra-database-backups")
+    R2_PUBLIC_BASE_URL: str = os.getenv("R2_PUBLIC_BASE_URL", "https://cdn.vaisentratechnologies.in")
+    R2_PUBLIC_ASSETS_ENABLED: bool = os.getenv("R2_PUBLIC_ASSETS_ENABLED", "false").lower() in ("1", "true", "yes")
 
     # Security (JWT Authentication)
     SECRET_KEY: str = os.getenv("SECRET_KEY", "")
@@ -153,6 +168,32 @@ class Settings(BaseSettings):
                 f"Expected one of: {sorted(VALID_ENVIRONMENTS)}."
             )
 
+        self.OBJECT_STORAGE_BACKEND = (self.OBJECT_STORAGE_BACKEND or "supabase").strip().lower()
+        if self.OBJECT_STORAGE_BACKEND not in {"supabase", "r2"}:
+            raise ValueError("OBJECT_STORAGE_BACKEND must be either 'supabase' or 'r2'.")
+        private_bucket_names = {
+            self.R2_BUCKET_CUSTOMER_DOCUMENTS,
+            self.R2_BUCKET_DRIVER_DOCUMENTS,
+            self.R2_BUCKET_RIDE_MEDIA,
+            self.R2_BUCKET_DATABASE_BACKUPS,
+        }
+        if "" in private_bucket_names or len(private_bucket_names) != 4:
+            raise ValueError("Each private R2 bucket must have a distinct, non-empty name.")
+        if self.R2_BUCKET_PUBLIC_ASSETS in private_bucket_names:
+            raise ValueError("The public R2 assets bucket must be separate from every private bucket.")
+        if self.OBJECT_STORAGE_BACKEND == "r2" or self.R2_PUBLIC_ASSETS_ENABLED:
+            all_r2_buckets = [self.R2_BUCKET_PUBLIC_ASSETS, *private_bucket_names]
+            if any(
+                not re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{1,62})[a-z0-9]", name or "")
+                for name in all_r2_buckets
+            ):
+                raise ValueError("R2 bucket names must be 3-64 lowercase letters, digits, or hyphens, and start/end with a letter or digit.")
+        if self.R2_PUBLIC_ASSETS_ENABLED:
+            if self.OBJECT_STORAGE_BACKEND != "r2":
+                raise ValueError("R2_PUBLIC_ASSETS_ENABLED requires OBJECT_STORAGE_BACKEND=r2.")
+            if not (self.R2_PUBLIC_BASE_URL or "").strip().startswith("https://"):
+                raise ValueError("R2_PUBLIC_BASE_URL must be an HTTPS CDN hostname before public assets are enabled.")
+
         # Normalize Razorpay credentials cleanly across all environments so stray
         # whitespace/newlines from .env or Render dashboards cannot break HMAC or auth.
         for _rzp_field in (
@@ -181,6 +222,33 @@ class Settings(BaseSettings):
 
         # Strict production validation
         if self.ENVIRONMENT in {"production", "staging"}:
+            if self.OBJECT_STORAGE_BACKEND == "r2":
+                if not re.fullmatch(r"[a-fA-F0-9]{32}", (self.R2_ACCOUNT_ID or "").strip()):
+                    raise ValueError("R2_ACCOUNT_ID must be the 32-character Cloudflare account ID when R2 storage is enabled.")
+                if not (self.R2_ACCESS_KEY_ID or "").strip() or not (self.R2_SECRET_ACCESS_KEY or "").strip():
+                    raise ValueError("R2_ACCESS_KEY_ID and R2_SECRET_ACCESS_KEY are required when R2 storage is enabled.")
+                if self.ENVIRONMENT == "staging" and any(
+                    not name.endswith("-qa")
+                    for name in (
+                        self.R2_BUCKET_PUBLIC_ASSETS,
+                        self.R2_BUCKET_CUSTOMER_DOCUMENTS,
+                        self.R2_BUCKET_DRIVER_DOCUMENTS,
+                        self.R2_BUCKET_RIDE_MEDIA,
+                        self.R2_BUCKET_DATABASE_BACKUPS,
+                    )
+                ):
+                    raise ValueError("Staging R2 bucket names must all use the '-qa' suffix to prevent Production data access.")
+                if self.ENVIRONMENT == "production" and any(
+                    name.endswith("-qa")
+                    for name in (
+                        self.R2_BUCKET_PUBLIC_ASSETS,
+                        self.R2_BUCKET_CUSTOMER_DOCUMENTS,
+                        self.R2_BUCKET_DRIVER_DOCUMENTS,
+                        self.R2_BUCKET_RIDE_MEDIA,
+                        self.R2_BUCKET_DATABASE_BACKUPS,
+                    )
+                ):
+                    raise ValueError("Production R2 configuration must not point at QA buckets.")
             if self.DEBUG:
                 raise ValueError("CRITICAL CONFIGURATION ERROR: DEBUG must be False in production.")
             if self.ACCESS_TOKEN_EXPIRE_MINUTES < 1 or self.ACCESS_TOKEN_EXPIRE_MINUTES > 60:
