@@ -112,67 +112,12 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
-    bind = op.get_bind()
-    tables = set(sa.inspect(bind).get_table_names())
-    if "fare_rules" not in tables:
-        return
+    """Leave schema reversal to the original service-area migration.
 
-    columns = {item["name"] for item in sa.inspect(bind).get_columns("fare_rules")}
-    if "service_area_id" not in columns:
-        return
-
-    area_count = bind.execute(
-        sa.text("SELECT COUNT(*) FROM fare_rules WHERE service_area_id IS NOT NULL")
-    ).scalar_one()
-    city_duplicates = bind.execute(sa.text(
-        "SELECT COUNT(*) FROM (SELECT category_id, city_code FROM fare_rules "
-        "WHERE is_active = TRUE AND city_code IS NOT NULL "
-        "GROUP BY category_id, city_code HAVING COUNT(*) > 1) AS duplicates"
-    )).scalar_one()
-    district_duplicates = bind.execute(sa.text(
-        "SELECT COUNT(*) FROM (SELECT category_id, district_code FROM fare_rules "
-        "WHERE is_active = TRUE AND city_code IS NULL AND district_code IS NOT NULL "
-        "GROUP BY category_id, district_code HAVING COUNT(*) > 1) AS duplicates"
-    )).scalar_one()
-    if area_count or city_duplicates or district_duplicates:
-        raise RuntimeError(
-            "Cannot downgrade service-area fare scopes or effective-dated fare history safely."
-        )
-
-    existing_indexes = _indexes(bind)
-    for name in NEW_INDEXES + (SERVICE_AREA_INDEX,):
-        if name in existing_indexes:
-            op.drop_index(name, table_name="fare_rules")
-
-    existing_indexes = _indexes(bind)
-    if OLD_UNIQUE_INDEXES[0] not in existing_indexes:
-        op.create_index(
-            OLD_UNIQUE_INDEXES[0],
-            "fare_rules",
-            ["category_id", "city_code"],
-            unique=True,
-            postgresql_where=sa.text("is_active = TRUE"),
-            sqlite_where=sa.text("is_active = 1"),
-        )
-    if OLD_UNIQUE_INDEXES[1] not in existing_indexes:
-        op.create_index(
-            OLD_UNIQUE_INDEXES[1],
-            "fare_rules",
-            ["category_id", "district_code"],
-            unique=True,
-            postgresql_where=sa.text(
-                "is_active = TRUE AND city_code IS NULL AND district_code IS NOT NULL"
-            ),
-            sqlite_where=sa.text(
-                "is_active = 1 AND city_code IS NULL AND district_code IS NOT NULL"
-            ),
-        )
-
-    foreign_keys = sa.inspect(bind).get_foreign_keys("fare_rules")
-    if any(item.get("name") == SERVICE_AREA_FK for item in foreign_keys):
-        with op.batch_alter_table("fare_rules") as batch:
-            batch.drop_constraint(SERVICE_AREA_FK, type_="foreignkey")
-            batch.drop_column("service_area_id")
-    else:
-        with op.batch_alter_table("fare_rules") as batch:
-            batch.drop_column("service_area_id")
+    This revision only reconciles the schema after Alembic revision-ID
+    collision. The following downgrade step is the original 20261210_01
+    migration, which owns dropping service_area_id and its indexes. Reversing
+    these objects here would remove them before that migration can inspect
+    them, breaking downgrade cycles.
+    """
+    return
