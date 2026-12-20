@@ -245,6 +245,13 @@ async def lifespan(app: FastAPI):
                 logger.exception(
                     "R2_PRODUCTION_SMOKE_FAILED; application continues on the existing Supabase backend"
                 )
+            try:
+                from backend.integrations.storage.r2_production_smoke_test import audit_legacy_local_files
+                await audit_legacy_local_files()
+            except Exception:
+                logger.exception(
+                    "LEGACY_LOCAL_FILE_AUDIT_FAILED; no stored file references were modified"
+                )
 
     run_workers_env = os.getenv("RUN_BACKGROUND_WORKERS")
     if run_workers_env is not None:
