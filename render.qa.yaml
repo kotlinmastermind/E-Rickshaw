@@ -3,6 +3,7 @@
 services:
   - type: web
     name: e-rickshaw-qa-api
+    branch: feature/cloudflare-r2-private-storage
     runtime: python
     region: singapore
     plan: free
