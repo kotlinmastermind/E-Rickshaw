@@ -10,7 +10,10 @@ from __future__ import annotations
 
 import hashlib
 import logging
+import os
 import uuid
+
+from sqlalchemy import text
 
 import httpx
 
@@ -119,3 +122,67 @@ async def run_production_smoke_test(storage: R2ObjectStorage | None = None) -> N
         "R2_PRODUCTION_SMOKE_COMPLETE buckets=%s all_operations=passed",
         len(configured_buckets),
     )
+
+
+
+def summarize_legacy_local_paths(paths: list[str], storage_root: str, *, is_file=None) -> dict[str, int]:
+    """Classify absolute local references without exposing their values."""
+    file_check = is_file or os.path.isfile
+    root = os.path.abspath(storage_root)
+    present_under_root = 0
+    present_outside_root = 0
+    missing_or_unreadable = 0
+
+    for raw_path in paths:
+        if not isinstance(raw_path, str) or not os.path.isabs(raw_path):
+            missing_or_unreadable += 1
+            continue
+        path = os.path.abspath(raw_path)
+        if not file_check(path) or not os.access(path, os.R_OK):
+            missing_or_unreadable += 1
+            continue
+        try:
+            under_root = os.path.commonpath((root, path)) == root
+        except ValueError:
+            under_root = False
+        if under_root:
+            present_under_root += 1
+        else:
+            present_outside_root += 1
+
+    return {
+        "total": len(paths),
+        "present_under_storage_root": present_under_root,
+        "present_outside_storage_root": present_outside_root,
+        "missing_or_unreadable": missing_or_unreadable,
+    }
+
+
+async def audit_legacy_local_files() -> dict[str, int]:
+    """Read-only existence/permission audit for legacy driver and inspection paths."""
+    from backend.infrastructure.database.session import async_session_maker
+
+    query = text(
+        """
+        SELECT storage_path
+          FROM public.driver_documents
+         WHERE storage_path IS NOT NULL AND storage_path LIKE '/%'
+        UNION ALL
+        SELECT storage_path
+          FROM public.driver_vehicle_inspection_photos
+         WHERE storage_path IS NOT NULL AND storage_path LIKE '/%'
+        """
+    )
+    async with async_session_maker() as session:
+        result = await session.execute(query)
+        paths = list(result.scalars().all())
+
+    summary = summarize_legacy_local_paths(paths, settings.STORAGE_LOCAL_DIR)
+    logger.info(
+        "LEGACY_LOCAL_FILE_AUDIT total=%s present_under_storage_root=%s present_outside_storage_root=%s missing_or_unreadable=%s",
+        summary["total"],
+        summary["present_under_storage_root"],
+        summary["present_outside_storage_root"],
+        summary["missing_or_unreadable"],
+    )
+    return summary
