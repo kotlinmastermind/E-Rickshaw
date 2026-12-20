@@ -601,8 +601,29 @@ class UserGovernanceService:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Only JPG, PNG, or WEBP images are supported.")
 
         ext = "jpg" if is_jpeg else ("png" if is_png else "webp")
-        filename = f"avatar_{user_id}_{int(datetime.now().timestamp())}.{ext}"
+        if settings.OBJECT_STORAGE_BACKEND == "r2" and settings.R2_PUBLIC_ASSETS_ENABLED:
+            from backend.integrations.storage.r2_client import R2ObjectStorage
+            import hashlib
 
+            filename = f"avatars/{uuid.uuid4().hex}.{ext}"
+            mime_type = "image/jpeg" if is_jpeg else ("image/png" if is_png else "image/webp")
+            await R2ObjectStorage().put_public_bytes(
+                bucket=settings.R2_BUCKET_PUBLIC_ASSETS,
+                key=filename,
+                content=content,
+                content_type=mime_type,
+                sha256=hashlib.sha256(content).hexdigest(),
+            )
+            avatar_url = f"{settings.R2_PUBLIC_BASE_URL.rstrip('/')}/{filename}"
+            stmt = select(User).where(User.id == user_id)
+            res = await self.db.execute(stmt)
+            user = res.scalar_one_or_none()
+            if user:
+                user.avatar_url = avatar_url
+                await self.db.commit()
+            return {"avatar_url": avatar_url, "message": "Executive portrait updated successfully."}
+
+        filename = f"avatar_{user_id}_{int(datetime.now().timestamp())}.{ext}"
         avatar_dir = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(__file__))), "static", "avatars")
         os.makedirs(avatar_dir, exist_ok=True)
         filepath = os.path.join(avatar_dir, filename)

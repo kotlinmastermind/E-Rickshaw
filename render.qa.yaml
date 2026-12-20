@@ -3,13 +3,14 @@
 services:
   - type: web
     name: e-rickshaw-qa-api
+    branch: feature/cloudflare-r2-private-storage
     runtime: python
     region: singapore
     plan: free
     buildCommand: pip install --upgrade pip && pip install -r backend/requirements.txt
 # Free web services do not support preDeployCommand. Run migrations before serving.
     # Keep this QA service at one instance; do not scale until migrations and workers are coordinated.
-    startCommand: alembic upgrade head && uvicorn backend.main:app --host 0.0.0.0 --port $PORT
+    startCommand: python -m backend.integrations.storage.r2_smoke_test && alembic upgrade head && uvicorn backend.main:app --host 0.0.0.0 --port $PORT
     healthCheckPath: /health/live
     envVars:
       - key: PYTHON_VERSION
@@ -36,6 +37,28 @@ services:
         value: customer-kyc-documents-qa
       - key: SUPABASE_PUBLISHABLE_KEY
         sync: false
+      - key: OBJECT_STORAGE_BACKEND
+        value: r2
+      - key: R2_ACCOUNT_ID
+        sync: false
+      - key: R2_ACCESS_KEY_ID
+        sync: false
+      - key: R2_SECRET_ACCESS_KEY
+        sync: false
+      - key: R2_BUCKET_PUBLIC_ASSETS
+        value: vaisentra-public-assets-qa
+      - key: R2_BUCKET_CUSTOMER_DOCUMENTS
+        value: vaisentra-customer-documents-qa
+      - key: R2_BUCKET_DRIVER_DOCUMENTS
+        value: vaisentra-driver-documents-qa
+      - key: R2_BUCKET_RIDE_MEDIA
+        value: vaisentra-ride-media-qa
+      - key: R2_BUCKET_DATABASE_BACKUPS
+        value: vaisentra-database-backups-qa
+      - key: R2_PUBLIC_ASSETS_ENABLED
+        value: "false"
+      - key: R2_PUBLIC_BASE_URL
+        value: https://cdn-qa.vaisentratechnologies.in
       - key: REDIS_URL
         sync: false
       - key: CORS_ALLOWED_ORIGINS

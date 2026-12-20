@@ -1,6 +1,6 @@
 """
 Driver Daily Vehicle Inspection, Odometer Verification, Photo Evidence & Admin Review Service.
-Implements timezone-aware (Asia/Kolkata) daily inspection enforcement, secure Supabase storage integration,
+Implements timezone-aware (Asia/Kolkata) daily inspection enforcement, secure private object-storage integration,
 odometer discrepancy detection, and driver online availability gating.
 """
 import os
@@ -24,6 +24,7 @@ from backend.domain.models import (
     User
 )
 from backend.integrations.storage.provider import get_storage_provider
+from backend.core.config import settings
 
 logger = logging.getLogger("backend.driver_inspection")
 
@@ -270,7 +271,7 @@ class DriverInspectionService:
                 vehicle_id=insp.vehicle_id,
                 photo_category=cat_clean,
                 photo_type=cat_clean,
-                storage_bucket="driver-vehicle-inspections",
+                storage_bucket=(settings.R2_BUCKET_RIDE_MEDIA if settings.OBJECT_STORAGE_BACKEND == "r2" else "driver-vehicle-inspections"),
                 storage_path=storage_path,
                 mime_type=detected_mime,
                 file_size_bytes=file_size,
