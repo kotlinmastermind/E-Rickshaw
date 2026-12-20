@@ -13,6 +13,7 @@ from backend.domain.models import (
     AudioRecordingConsent, AudioRecordingSession, AudioRecordingSegment, AudioRecordingAuditLog
 )
 from backend.integrations.storage.provider import get_storage_provider
+from backend.core.config import settings
 
 RETENTION_DAYS_DEFAULT = 7
 
@@ -522,7 +523,7 @@ class AudioRecordingService:
                 session_id=sess.session_id,
                 ride_id=sess.ride_id,
                 segment_sequence=segment_sequence,
-                storage_bucket="ride-audio-recordings",
+                storage_bucket=(settings.R2_BUCKET_RIDE_MEDIA if settings.OBJECT_STORAGE_BACKEND == "r2" else "ride-audio-recordings"),
                 storage_object_path=storage_path,
                 file_format=file.content_type or "audio/aac",
                 encryption_nonce=encryption_nonce,
