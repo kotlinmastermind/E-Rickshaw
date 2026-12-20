@@ -60,12 +60,12 @@ async def _check_bucket(storage: R2ObjectStorage, bucket: str) -> None:
         deleted = await storage.delete_object(reference)
         if not deleted:
             raise RuntimeError("Boto3 DELETE did not confirm completion.")
-        uploaded = False
 
         stage = "VERIFY_DELETE"
         remaining = await storage.get_bytes(reference)
         if remaining is not None:
             raise RuntimeError("Object still exists after the delete operation.")
+        uploaded = False
 
         logger.info(
             "R2_PRODUCTION_SMOKE_PASS bucket=%s operations=PUT,GET,PRESIGNED_GET,DELETE,VERIFY_ABSENT",
