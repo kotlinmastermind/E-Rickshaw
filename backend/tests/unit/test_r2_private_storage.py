@@ -395,3 +395,29 @@ async def test_production_r2_smoke_refuses_public_assets_and_nonproduction_bucke
     monkeypatch.setattr(settings, "R2_BUCKET_RIDE_MEDIA", "vaisentra-ride-media-qa")
     with pytest.raises(RuntimeError, match="exact Production"):
         await run_production_smoke_test(storage=object())
+
+
+
+def test_legacy_local_path_audit_reports_only_counts(tmp_path):
+    from backend.integrations.storage.r2_production_smoke_test import summarize_legacy_local_paths
+
+    storage_root = tmp_path / "uploads" / "documents"
+    storage_root.mkdir(parents=True)
+    existing_in_root = storage_root / "driver.pdf"
+    existing_in_root.write_bytes(b"private-document")
+    existing_outside = tmp_path / "old-instance" / "inspection.jpg"
+    existing_outside.parent.mkdir(parents=True)
+    existing_outside.write_bytes(b"private-photo")
+    missing = storage_root / "missing.png"
+
+    summary = summarize_legacy_local_paths(
+        [str(existing_in_root), str(existing_outside), str(missing)],
+        str(storage_root),
+    )
+
+    assert summary == {
+        "total": 3,
+        "present_under_storage_root": 1,
+        "present_outside_storage_root": 1,
+        "missing_or_unreadable": 1,
+    }
