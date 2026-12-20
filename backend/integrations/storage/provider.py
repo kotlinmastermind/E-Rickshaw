@@ -563,6 +563,22 @@ class SupabaseCloudStorageProvider(StorageProvider):
 
 _local_storage = LocalPrivateStorageProvider(settings.STORAGE_LOCAL_DIR)
 _storage_instance = SupabaseCloudStorageProvider(_local_storage)
+_r2_storage_instance: Optional[StorageProvider] = None
 
 def get_storage_provider() -> StorageProvider:
+    """Return the configured private object-storage provider.
+
+    Supabase remains the default to preserve the currently deployed behavior.
+    R2 is activated only after credentials are explicitly configured in the
+    backend deployment environment.
+    """
+    if (getattr(settings, "OBJECT_STORAGE_BACKEND", "supabase") or "supabase").lower() == "r2":
+        global _r2_storage_instance
+        if _r2_storage_instance is None:
+            from backend.integrations.storage.r2_provider import R2StorageProvider
+            _r2_storage_instance = R2StorageProvider(
+                _local_storage,
+                legacy_provider=_storage_instance,
+            )
+        return _r2_storage_instance
     return _storage_instance
