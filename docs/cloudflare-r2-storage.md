@@ -63,3 +63,6 @@ The backend contains a guarded, temporary startup smoke test for validating the 
 The test requires the exact Production Customer Documents, Driver Documents, and Ride Media buckets. It writes one unique disposable object in each bucket, reads it back through Boto3, fetches it through a short-lived presigned URL, deletes it, and verifies that it is absent. It does not list buckets, inspect real records, or touch the Public Assets or Database Backups buckets. Failures are logged without preventing the API from starting on Supabase.
 
 Set the one-time Render flag to `true` for one deploy, verify the three `R2_PRODUCTION_SMOKE_PASS` and final `R2_PRODUCTION_SMOKE_COMPLETE` log entries, then immediately set the flag to `false` and deploy again. Do not enable the flag permanently; a future service restart would otherwise repeat the disposable writes.
+
+
+The same one-time run also emits a read-only `LEGACY_LOCAL_FILE_AUDIT` summary for absolute `storage_path` records in `driver_documents` and `driver_vehicle_inspection_photos`. It reports only counts for files present under the current local storage root, files present elsewhere, and missing/unreadable files; it never logs paths or reads file contents. This audit does not rewrite database references or migrate files.
