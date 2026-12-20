@@ -363,3 +363,35 @@ async def test_profile_avatar_uses_public_r2_only_after_public_assets_flag_is_en
     assert result["avatar_url"].startswith(settings.R2_PUBLIC_BASE_URL + "/avatars/")
     await db_session.refresh(customer_user)
     assert customer_user.avatar_url == result["avatar_url"]
+
+
+
+@pytest.mark.asyncio
+async def test_production_r2_smoke_refuses_nonproduction_and_storage_cutover(monkeypatch):
+    from backend.integrations.storage.r2_production_smoke_test import run_production_smoke_test
+
+    monkeypatch.setattr(settings, "ENVIRONMENT", "staging")
+    monkeypatch.setattr(settings, "OBJECT_STORAGE_BACKEND", "supabase")
+    with pytest.raises(RuntimeError, match="non-production"):
+        await run_production_smoke_test(storage=object())
+
+    monkeypatch.setattr(settings, "ENVIRONMENT", "production")
+    monkeypatch.setattr(settings, "OBJECT_STORAGE_BACKEND", "r2")
+    with pytest.raises(RuntimeError, match="Supabase backend"):
+        await run_production_smoke_test(storage=object())
+
+
+@pytest.mark.asyncio
+async def test_production_r2_smoke_refuses_public_assets_and_nonproduction_buckets(monkeypatch):
+    from backend.integrations.storage.r2_production_smoke_test import run_production_smoke_test
+
+    monkeypatch.setattr(settings, "ENVIRONMENT", "production")
+    monkeypatch.setattr(settings, "OBJECT_STORAGE_BACKEND", "supabase")
+    monkeypatch.setattr(settings, "R2_PUBLIC_ASSETS_ENABLED", True)
+    with pytest.raises(RuntimeError, match="public assets"):
+        await run_production_smoke_test(storage=object())
+
+    monkeypatch.setattr(settings, "R2_PUBLIC_ASSETS_ENABLED", False)
+    monkeypatch.setattr(settings, "R2_BUCKET_RIDE_MEDIA", "vaisentra-ride-media-qa")
+    with pytest.raises(RuntimeError, match="exact Production"):
+        await run_production_smoke_test(storage=object())
