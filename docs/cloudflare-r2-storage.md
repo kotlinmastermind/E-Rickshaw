@@ -54,3 +54,15 @@ The R2-mode provider remains able to read older Supabase `private://` records an
 - Static website logos, banners and other public assets need their own upload/deployment path; private upload endpoints must not be repurposed for public assets.
 - The database-backups bucket is provisioned but no automated PostgreSQL export job has been configured by this change. The admin GeoJSON import still stores its queued compressed payload in PostgreSQL and is not migrated to R2 in this change.
 - Before switching Production to R2: create a least-privilege R2 API token, configure Render secrets, create/verify QA buckets, run upload/download/delete and authorization tests, then perform a controlled deployment.
+
+
+## One-time Production connectivity smoke test
+
+The backend contains a guarded, temporary startup smoke test for validating the Production S3 credentials through the same Boto3 client used by the application. It is disabled unless Render explicitly sets `R2_PRODUCTION_SMOKE_RUN_ON_START=true`. Before enabling it, keep `OBJECT_STORAGE_BACKEND=supabase` and `R2_PUBLIC_ASSETS_ENABLED=false`.
+
+The test requires the exact Production Customer Documents, Driver Documents, and Ride Media buckets. It writes one unique disposable object in each bucket, reads it back through Boto3, fetches it through a short-lived presigned URL, deletes it, and verifies that it is absent. It does not list buckets, inspect real records, or touch the Public Assets or Database Backups buckets. Failures are logged without preventing the API from starting on Supabase.
+
+Set the one-time Render flag to `true` for one deploy, verify the three `R2_PRODUCTION_SMOKE_PASS` and final `R2_PRODUCTION_SMOKE_COMPLETE` log entries, then immediately set the flag to `false` and deploy again. Do not enable the flag permanently; a future service restart would otherwise repeat the disposable writes.
+
+
+The same one-time run also emits a read-only `LEGACY_LOCAL_FILE_AUDIT` summary for absolute `storage_path` records in `driver_documents` and `driver_vehicle_inspection_photos`. It reports only counts for files present under the current local storage root, files present elsewhere, and missing/unreadable files; it never logs paths or reads file contents. This audit does not rewrite database references or migrate files.
