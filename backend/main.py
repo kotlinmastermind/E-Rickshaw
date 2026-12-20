@@ -241,16 +241,18 @@ async def lifespan(app: FastAPI):
             try:
                 from backend.integrations.storage.r2_production_smoke_test import run_production_smoke_test
                 await run_production_smoke_test()
-            except Exception:
-                logger.exception(
-                    "R2_PRODUCTION_SMOKE_FAILED; application continues on the existing Supabase backend"
+            except Exception as exc:
+                logger.error(
+                    "R2_PRODUCTION_SMOKE_FAILED exception_type=%s; application continues on the existing Supabase backend",
+                    type(exc).__name__,
                 )
             try:
                 from backend.integrations.storage.r2_production_smoke_test import audit_legacy_local_files
                 await audit_legacy_local_files()
-            except Exception:
-                logger.exception(
-                    "LEGACY_LOCAL_FILE_AUDIT_FAILED; no stored file references were modified"
+            except Exception as exc:
+                logger.error(
+                    "LEGACY_LOCAL_FILE_AUDIT_FAILED exception_type=%s; no stored file references were modified",
+                    type(exc).__name__,
                 )
 
     run_workers_env = os.getenv("RUN_BACKGROUND_WORKERS")
