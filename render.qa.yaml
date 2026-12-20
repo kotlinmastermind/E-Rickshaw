@@ -10,7 +10,7 @@ services:
     buildCommand: pip install --upgrade pip && pip install -r backend/requirements.txt
 # Free web services do not support preDeployCommand. Run migrations before serving.
     # Keep this QA service at one instance; do not scale until migrations and workers are coordinated.
-    startCommand: alembic upgrade head && uvicorn backend.main:app --host 0.0.0.0 --port $PORT
+    startCommand: python -m backend.integrations.storage.r2_smoke_test && alembic upgrade head && uvicorn backend.main:app --host 0.0.0.0 --port $PORT
     healthCheckPath: /health/live
     envVars:
       - key: PYTHON_VERSION
@@ -38,7 +38,7 @@ services:
       - key: SUPABASE_PUBLISHABLE_KEY
         sync: false
       - key: OBJECT_STORAGE_BACKEND
-        value: supabase
+        value: r2
       - key: R2_ACCOUNT_ID
         sync: false
       - key: R2_ACCESS_KEY_ID
