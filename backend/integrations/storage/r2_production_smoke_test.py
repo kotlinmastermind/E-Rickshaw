@@ -29,6 +29,18 @@ EXPECTED_PRODUCTION_BUCKETS = (
 )
 
 
+def _emit_smoke_event(message: str) -> None:
+    """Write a structured smoke marker to stdout and the application logger.
+
+    Render's production log pipeline may suppress INFO logger records during
+    startup. Printing the same non-sensitive marker with flush=True makes the
+    one-time result observable without exposing credentials, object keys, or
+    document data.
+    """
+    print(message, flush=True)
+    logger.info(message)
+
+
 async def _check_bucket(storage: R2ObjectStorage, bucket: str) -> None:
     key = f"__production_smoke__/boto3-roundtrip-{uuid.uuid4().hex}.txt"
     reference = f"r2://{bucket}/{key}"
@@ -70,9 +82,9 @@ async def _check_bucket(storage: R2ObjectStorage, bucket: str) -> None:
             raise RuntimeError("Object still exists after the delete operation.")
         uploaded = False
 
-        logger.info(
-            "R2_PRODUCTION_SMOKE_PASS bucket=%s operations=PUT,GET,PRESIGNED_GET,DELETE,VERIFY_ABSENT",
-            bucket,
+        _emit_smoke_event(
+            f"R2_PRODUCTION_SMOKE_PASS bucket={bucket} "
+            "operations=PUT,GET,PRESIGNED_GET,DELETE,VERIFY_ABSENT"
         )
     except Exception as exc:
         logger.error(
@@ -114,15 +126,14 @@ async def run_production_smoke_test(storage: R2ObjectStorage | None = None) -> N
     if len(set(configured_buckets)) != 3:
         raise RuntimeError("Production R2 smoke test requires three distinct buckets.")
 
+    _emit_smoke_event("R2_PRODUCTION_SMOKE_START buckets=3 backend=supabase")
     client = storage or R2ObjectStorage()
     for bucket in configured_buckets:
         await _check_bucket(client, bucket)
 
-    logger.info(
-        "R2_PRODUCTION_SMOKE_COMPLETE buckets=%s all_operations=passed",
-        len(configured_buckets),
+    _emit_smoke_event(
+        f"R2_PRODUCTION_SMOKE_COMPLETE buckets={len(configured_buckets)} all_operations=passed"
     )
-
 
 
 def summarize_legacy_local_paths(paths: list[str], storage_root: str, *, is_file=None) -> dict[str, int]:
@@ -178,11 +189,11 @@ async def audit_legacy_local_files() -> dict[str, int]:
         paths = list(result.scalars().all())
 
     summary = summarize_legacy_local_paths(paths, settings.STORAGE_LOCAL_DIR)
-    logger.info(
-        "LEGACY_LOCAL_FILE_AUDIT total=%s present_under_storage_root=%s present_outside_storage_root=%s missing_or_unreadable=%s",
-        summary["total"],
-        summary["present_under_storage_root"],
-        summary["present_outside_storage_root"],
-        summary["missing_or_unreadable"],
+    _emit_smoke_event(
+        "LEGACY_LOCAL_FILE_AUDIT "
+        f"total={summary['total']} "
+        f"present_under_storage_root={summary['present_under_storage_root']} "
+        f"present_outside_storage_root={summary['present_outside_storage_root']} "
+        f"missing_or_unreadable={summary['missing_or_unreadable']}"
     )
     return summary
