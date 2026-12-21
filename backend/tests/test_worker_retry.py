@@ -8,7 +8,7 @@ from backend.infrastructure.database import worker_retry
 
 @pytest.mark.asyncio
 async def test_worker_retry_recovers_after_transient_connection_drop(monkeypatch):
-    operation = AsyncMock(side_effect=[ConnectionError("connection lost"), "ok"])
+    operation = AsyncMock(side_effect=[ConnectionError("unexpected connection_lost() call"), "ok"])
     sleep = AsyncMock()
     monkeypatch.setattr(worker_retry.asyncio, "sleep", sleep)
 
@@ -42,11 +42,11 @@ async def test_worker_retry_does_not_retry_non_connection_errors(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_worker_retry_stops_after_bounded_attempts(monkeypatch):
-    operation = AsyncMock(side_effect=ConnectionError("connection lost"))
+    operation = AsyncMock(side_effect=ConnectionError("unexpected connection_lost() call"))
     sleep = AsyncMock()
     monkeypatch.setattr(worker_retry.asyncio, "sleep", sleep)
 
-    with pytest.raises(ConnectionError, match="connection lost"):
+    with pytest.raises(ConnectionError, match="connection_lost"):
         await worker_retry.run_with_database_connection_retry(
             operation,
             worker_name="test worker",
