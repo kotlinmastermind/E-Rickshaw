@@ -12,7 +12,7 @@ _RETRY_DELAYS_SECONDS = (2, 5, 15)
 
 def is_transient_database_connection_error(exc: BaseException) -> bool:
     """Retry only transport failures or DBAPI errors SQLAlchemy marks disconnected."""
-    if isinstance(exc, (ConnectionError, TimeoutError, OSError)):
+    if isinstance(exc, ConnectionError) and "connection_lost" in str(exc).lower():
         return True
     return isinstance(exc, DBAPIError) and bool(exc.connection_invalidated)
 
