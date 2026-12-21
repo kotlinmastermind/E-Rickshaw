@@ -12,6 +12,7 @@ import logging
 from datetime import datetime, timezone, timedelta
 from sqlalchemy import select, text
 from backend.infrastructure.database.session import async_session_maker
+from backend.infrastructure.database.resilience import create_database_ready_session
 from backend.domain.models import (
     Payment,
     PaymentOrderAttempt,
@@ -304,14 +305,22 @@ _PAYMENT_RECONCILIATION_LOCK_KEY = 7_318_420_261
 async def _run_reconciliation_cycle_with_lock():
     """Run one cycle under a PostgreSQL session-level lock.
 
-    The lock connection stays checked out for the duration of the cycle. Other
-    API instances skip their cycle while this instance owns the lock. PostgreSQL
-    releases the session-level lock automatically if the process/connection dies.
+    Warm the database connection with a harmless SELECT before acquiring the
+    advisory lock. Transient TLS/connection resets are retried only during this
+    connection bootstrap; payment/refund reconciliation is never replayed by
+    the connection retry helper.
     """
-    async with async_session_maker() as lock_session:
+    lock_session = await create_database_ready_session(
+        async_session_maker,
+        logger=logger,
+        worker_name="payment-reconciliation",
+    )
+    try:
         bind = lock_session.get_bind()
         if bind.dialect.name != "postgresql":
             # SQLite-backed unit tests/local development do not provide advisory locks.
+            await lock_session.close()
+            lock_session = None
             await _run_reconciliation_cycle()
             return
 
@@ -329,12 +338,28 @@ async def _run_reconciliation_cycle_with_lock():
 
         try:
             await _run_reconciliation_cycle()
+            logger.info("Payment reconciliation cycle completed successfully.")
         finally:
-            await lock_session.execute(
-                text("SELECT pg_advisory_unlock(:lock_key)"),
-                {"lock_key": _PAYMENT_RECONCILIATION_LOCK_KEY},
-            )
-            await lock_session.commit()
+            # If the transport drops during unlock, invalidate the session so a
+            # session-level advisory lock cannot be returned to the SQLAlchemy pool.
+            try:
+                await lock_session.execute(
+                    text("SELECT pg_advisory_unlock(:lock_key)"),
+                    {"lock_key": _PAYMENT_RECONCILIATION_LOCK_KEY},
+                )
+                await lock_session.commit()
+            except Exception as release_error:
+                logger.warning(
+                    "Payment reconciliation advisory-lock release failed; invalidating connection (exception_type=%s).",
+                    type(release_error).__name__,
+                )
+                try:
+                    await lock_session.invalidate()
+                except Exception:
+                    logger.exception("Failed to invalidate the lost payment reconciliation lock connection.")
+    finally:
+        if lock_session is not None:
+            await lock_session.close()
 
 
 async def _run_reconciliation_cycle():
