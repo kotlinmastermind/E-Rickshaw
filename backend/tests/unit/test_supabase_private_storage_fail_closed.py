@@ -7,10 +7,7 @@ from fastapi import HTTPException, UploadFile
 
 from backend.core.config import settings
 from backend.integrations.storage import provider as storage_provider_module
-from backend.integrations.storage.provider import (
-    LocalPrivateStorageProvider,
-    SupabaseCloudStorageProvider,
-)
+from backend.integrations.storage.provider import SupabaseCloudStorageProvider
 
 
 class FakeLocalStorage:
@@ -77,6 +74,10 @@ def test_provider_sends_supabase_secret_key_as_apikey_without_bearer(
     monkeypatch.setattr(settings, "SUPABASE_URL", "https://project.supabase.co")
     monkeypatch.setattr(settings, "SUPABASE_SERVICE_ROLE_KEY", "sb_secret_server_only")
     monkeypatch.setattr(settings, "SUPABASE_KEY", "")
+    monkeypatch.setattr(settings, "SUPABASE_PUBLISHABLE_KEY", "sb_publishable_client_only")
+    monkeypatch.delenv("SUPABASE_SERVICE_ROLE_KEY", raising=False)
+    monkeypatch.delenv("SUPABASE_KEY", raising=False)
+    monkeypatch.delenv("SUPABASE_URL", raising=False)
     provider = SupabaseCloudStorageProvider(FakeLocalStorage(tmp_path))
 
     headers = provider._auth_headers()
