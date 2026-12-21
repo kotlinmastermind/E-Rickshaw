@@ -49,16 +49,21 @@ async def _run_sla_escalation_worker():
             logger.exception("SLA Escalation worker cycle failed")
         await asyncio.sleep(60)
 
+async def _settle_driver_incentives_once():
+    """Run one settlement cycle with a fresh database session."""
+    async with async_session_maker() as session:
+        return await DriverIncentiveService(session).settle_daily_targets()
+
+
 async def _run_driver_incentives_worker():
     """Background worker running night settlement for Driver daily targets in Asia/Kolkata."""
     while True:
         try:
-            async with async_session_maker() as session:
-                await run_with_database_connection_retry(
-                    lambda: DriverIncentiveService(session).settle_daily_targets(),
-                    worker_name="Driver incentive settlement",
-                    logger=logger,
-                )
+            await run_with_database_connection_retry(
+                _settle_driver_incentives_once,
+                worker_name="Driver incentive settlement",
+                logger=logger,
+            )
         except asyncio.CancelledError:
             raise
         except Exception:
