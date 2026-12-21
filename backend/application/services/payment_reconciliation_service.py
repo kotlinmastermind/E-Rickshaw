@@ -12,6 +12,7 @@ import logging
 from datetime import datetime, timezone, timedelta
 from sqlalchemy import select, text
 from backend.infrastructure.database.session import async_session_maker
+from backend.infrastructure.database.worker_retry import run_with_database_connection_retry
 from backend.domain.models import (
     Payment,
     PaymentOrderAttempt,
@@ -348,7 +349,11 @@ async def run_payment_reconciliation_loop():
     """Background loop executing payment, order, and refund reconciliation every 300 seconds."""
     while True:
         try:
-            await _run_reconciliation_cycle_with_lock()
+            await run_with_database_connection_retry(
+                _run_reconciliation_cycle_with_lock,
+                worker_name="Payment reconciliation",
+                logger=logger,
+            )
         except asyncio.CancelledError:
             break
         except Exception as e:
