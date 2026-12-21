@@ -142,3 +142,29 @@ async def test_payment_reconciliation_uses_warmed_session_and_releases_advisory_
     assert ("commit", None) in calls
     assert calls[-1] == ("close", None)
     reconciliation.create_database_ready_session.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_driver_incentive_worker_runs_settlement_once_after_database_warmup(monkeypatch):
+    import asyncio
+    from backend import main
+
+    session = FakeSession()
+    ready = AsyncMock(return_value=session)
+    settlement = AsyncMock(return_value={"drivers_awarded": 0})
+    service = SimpleNamespace(settle_daily_targets=settlement)
+
+    monkeypatch.setattr(main, "create_database_ready_session", ready)
+    monkeypatch.setattr(main, "DriverIncentiveService", lambda current_session: service)
+
+    async def stop_after_one_cycle(_delay):
+        raise asyncio.CancelledError
+
+    monkeypatch.setattr(main.asyncio, "sleep", stop_after_one_cycle)
+
+    with pytest.raises(asyncio.CancelledError):
+        await main._run_driver_incentives_worker()
+
+    ready.assert_awaited_once()
+    settlement.assert_awaited_once()
+    assert session.closed is True
