@@ -255,6 +255,33 @@ async def lifespan(app: FastAPI):
                     type(exc).__name__,
                 )
 
+    # One-shot real Production Supabase Storage roundtrip. Disabled by default;
+    # the flag must be explicitly enabled for a controlled verification deployment.
+    supabase_storage_smoke_flag = (
+        os.getenv("SUPABASE_STORAGE_SMOKE_RUN_ON_START") or ""
+    ).strip().lower()
+    if supabase_storage_smoke_flag in {"1", "true", "yes"}:
+        if settings.ENVIRONMENT != "production" or settings.OBJECT_STORAGE_BACKEND != "supabase":
+            message = (
+                "SUPABASE_STORAGE_SMOKE_REFUSED "
+                f"environment={settings.ENVIRONMENT} backend={settings.OBJECT_STORAGE_BACKEND}"
+            )
+            print(message, flush=True)
+            logger.error(message)
+        else:
+            try:
+                from backend.integrations.storage.supabase_production_smoke_test import (
+                    run_supabase_storage_smoke_test,
+                )
+                await run_supabase_storage_smoke_test()
+            except Exception as exc:
+                message = (
+                    "SUPABASE_STORAGE_SMOKE_FAILED "
+                    f"exception_type={type(exc).__name__}; application continues on the existing Supabase backend"
+                )
+                print(message, flush=True)
+                logger.error(message)
+
     run_workers_env = os.getenv("RUN_BACKGROUND_WORKERS")
     if run_workers_env is not None:
         start_workers = run_workers_env.strip().lower() in ("1", "true", "yes")

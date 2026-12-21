@@ -1,3 +1,4 @@
+import asyncio
 import os
 import hashlib
 import hmac
@@ -362,7 +363,13 @@ class SupabaseCloudStorageProvider(StorageProvider):
     def __init__(self, fallback: LocalPrivateStorageProvider):
         self.fallback = fallback
         self.supabase_url = os.getenv("SUPABASE_URL") or getattr(settings, "SUPABASE_URL", None)
-        self.supabase_key = os.getenv("SUPABASE_KEY") or getattr(settings, "SUPABASE_KEY", None)
+        # Storage writes must use a server-side key, never the publishable client key.
+        self.supabase_key = (
+            os.getenv("SUPABASE_SERVICE_ROLE_KEY")
+            or getattr(settings, "SUPABASE_SERVICE_ROLE_KEY", None)
+            or os.getenv("SUPABASE_KEY")
+            or getattr(settings, "SUPABASE_KEY", None)
+        )
         self.bucket = "driver-documents"
         self.inspection_bucket = "driver-vehicle-inspections"
         self.audio_bucket = "ride-audio-recordings"
@@ -378,31 +385,110 @@ class SupabaseCloudStorageProvider(StorageProvider):
             headers.update(extra)
         return headers
 
+    @staticmethod
+    def _production_requires_remote_storage() -> bool:
+        return str(getattr(settings, "ENVIRONMENT", "development")).strip().lower() in {"production", "staging"}
+
+    def _assert_remote_storage_configuration(self) -> bool:
+        configured = bool((self.supabase_url or "").strip() and (self.supabase_key or "").strip())
+        if not configured and self._production_requires_remote_storage():
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Private document storage is not configured.",
+            )
+        return configured
+
+    @staticmethod
+    def _read_staged_file(path: str) -> bytes:
+        with open(path, "rb") as stream:
+            return stream.read()
+
+    @staticmethod
+    def _remove_staged_file(path: str) -> None:
+        try:
+            os.remove(path)
+        except FileNotFoundError:
+            pass
+        except OSError:
+            # A cleanup failure must not replace the storage result/error.
+            pass
+
+    async def _upload_staged_file(
+        self,
+        *,
+        local_path: str,
+        bucket: str,
+        object_name: str,
+        mime_type: str,
+        timeout: float,
+    ) -> Optional[str]:
+        if not self.supabase_url or not self.supabase_key:
+            return None
+        try:
+            file_bytes = await asyncio.to_thread(self._read_staged_file, local_path)
+            upload_url = (
+                f"{self.supabase_url.rstrip('/')}/storage/v1/object/"
+                f"{bucket}/{object_name}"
+            )
+            headers = self._auth_headers(
+                content_type=mime_type,
+                extra={"x-upsert": "true"},
+            )
+            response = await get_http_client().post(
+                upload_url,
+                content=file_bytes,
+                headers=headers,
+                timeout=timeout,
+            )
+            if response.status_code not in {200, 201}:
+                raise RuntimeError(
+                    f"Supabase Storage upload returned HTTP {response.status_code}."
+                )
+            return f"private://{bucket}/{object_name}"
+        except Exception as exc:
+            if self._production_requires_remote_storage():
+                raise HTTPException(
+                    status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                    detail="Private document storage is temporarily unavailable.",
+                ) from exc
+            return None
+
     async def save_driver_document(self, driver_id: str, document_type: str, file: UploadFile) -> Tuple[str, str, int, str]:
-        # Perform local validation & save first
-        local_path, detected_mime, file_size, sha256_hash = await self.fallback.save_driver_document(driver_id, document_type, file)
-        
-        # If Supabase credentials are configured, persist to remote cloud bucket
-        if self.supabase_url and self.supabase_key:
-            try:
-                ext = "pdf" if detected_mime == "application/pdf" else ("png" if detected_mime == "image/png" else ("webp" if detected_mime == "image/webp" else "jpg"))
-                remote_object_name = f"{driver_id}/{document_type.lower()}_{sha256_hash[:12]}.{ext}"
-                upload_url = f"{self.supabase_url.rstrip('/')}/storage/v1/object/{self.bucket}/{remote_object_name}"
-                
-                with open(local_path, "rb") as f:
-                    file_bytes = f.read()
-                    
-                headers = self._auth_headers(content_type=detected_mime, extra={"x-upsert": "true"})
-                client = get_http_client()
-                resp = await client.post(upload_url, content=file_bytes, headers=headers, timeout=12.0)
-                if resp.status_code in [200, 201]:
-                    # Task 041: Private storage reference - NO public URL
-                    cloud_ref = f"private://{self.bucket}/{remote_object_name}"
-                    return (cloud_ref, detected_mime, file_size, sha256_hash)
-            except Exception:
-                pass # Gracefully return local path on network fallback
-                
-        return (local_path, detected_mime, file_size, sha256_hash)
+        cloud_configured = self._assert_remote_storage_configuration()
+        local_path, detected_mime, file_size, sha256_hash = await self.fallback.save_driver_document(
+            driver_id, document_type, file
+        )
+        cloud_ref: Optional[str] = None
+        try:
+            if cloud_configured:
+                ext = (
+                    "pdf" if detected_mime == "application/pdf"
+                    else "png" if detected_mime == "image/png"
+                    else "webp" if detected_mime == "image/webp"
+                    else "jpg"
+                )
+                remote_object_name = (
+                    f"{driver_id}/{document_type.lower()}_{sha256_hash[:12]}.{ext}"
+                )
+                cloud_ref = await self._upload_staged_file(
+                    local_path=local_path,
+                    bucket=self.bucket,
+                    object_name=remote_object_name,
+                    mime_type=detected_mime,
+                    timeout=12.0,
+                )
+            if cloud_ref:
+                return (cloud_ref, detected_mime, file_size, sha256_hash)
+            if self._production_requires_remote_storage():
+                # Never report a local ephemeral path as a completed Production upload.
+                raise HTTPException(
+                    status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                    detail="Private document storage is temporarily unavailable.",
+                )
+            return (local_path, detected_mime, file_size, sha256_hash)
+        finally:
+            if cloud_ref or self._production_requires_remote_storage():
+                await asyncio.to_thread(self._remove_staged_file, local_path)
 
     async def generate_signed_url(self, storage_path: str, expires_in_seconds: int = 300) -> str:
         # Task 043: Implement signed download URL using Supabase Storage API
@@ -439,29 +525,41 @@ class SupabaseCloudStorageProvider(StorageProvider):
         return await self.fallback.get_document_bytes(storage_path)
 
     async def save_inspection_photo(self, driver_id: str, vehicle_id: str, inspection_id: str, photo_category: str, file: UploadFile) -> Tuple[str, str, int, str]:
+        cloud_configured = self._assert_remote_storage_configuration()
         local_path, detected_mime, file_size, sha256_hash = await self.fallback.save_inspection_photo(
             driver_id, vehicle_id, inspection_id, photo_category, file
         )
-
-        if self.supabase_url and self.supabase_key:
-            try:
-                target_ext = "png" if detected_mime == "image/png" else ("webp" if detected_mime == "image/webp" else "jpg")
-                remote_object_name = f"{driver_id}/{vehicle_id}/{inspection_id}/{photo_category.lower()}_{sha256_hash[:12]}.{target_ext}"
-                upload_url = f"{self.supabase_url.rstrip('/')}/storage/v1/object/{self.inspection_bucket}/{remote_object_name}"
-
-                with open(local_path, "rb") as f:
-                    file_bytes = f.read()
-
-                headers = self._auth_headers(content_type=detected_mime, extra={"x-upsert": "true"})
-                client = get_http_client()
-                resp = await client.post(upload_url, content=file_bytes, headers=headers, timeout=15.0)
-                if resp.status_code in [200, 201]:
-                    cloud_ref = f"private://{self.inspection_bucket}/{remote_object_name}"
-                    return (cloud_ref, detected_mime, file_size, sha256_hash)
-            except Exception:
-                pass
-
-        return (local_path, detected_mime, file_size, sha256_hash)
+        cloud_ref: Optional[str] = None
+        try:
+            if cloud_configured:
+                target_ext = (
+                    "png" if detected_mime == "image/png"
+                    else "webp" if detected_mime == "image/webp"
+                    else "jpg"
+                )
+                remote_object_name = (
+                    f"{driver_id}/{vehicle_id}/{inspection_id}/"
+                    f"{photo_category.lower()}_{sha256_hash[:12]}.{target_ext}"
+                )
+                cloud_ref = await self._upload_staged_file(
+                    local_path=local_path,
+                    bucket=self.inspection_bucket,
+                    object_name=remote_object_name,
+                    mime_type=detected_mime,
+                    timeout=15.0,
+                )
+            if cloud_ref:
+                return (cloud_ref, detected_mime, file_size, sha256_hash)
+            if self._production_requires_remote_storage():
+                # Do not let a missing private bucket masquerade as an uploaded photo.
+                raise HTTPException(
+                    status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                    detail="Private inspection-photo storage is temporarily unavailable.",
+                )
+            return (local_path, detected_mime, file_size, sha256_hash)
+        finally:
+            if cloud_ref or self._production_requires_remote_storage():
+                await asyncio.to_thread(self._remove_staged_file, local_path)
 
     async def generate_signed_inspection_url(self, storage_path: str, expires_in_seconds: int = 900) -> str:
         if storage_path.startswith("private://") or f"{self.inspection_bucket}/" in storage_path:
