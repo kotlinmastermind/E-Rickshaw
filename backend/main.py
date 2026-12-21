@@ -14,6 +14,10 @@ from fastapi.responses import JSONResponse, HTMLResponse, FileResponse
 from fastapi.staticfiles import StaticFiles
 from backend.core.config import settings
 from backend.infrastructure.database.session import init_db, async_session_maker
+from backend.infrastructure.database.resilience import (
+    create_database_ready_session,
+    DatabaseSessionUnavailable,
+)
 from backend.infrastructure.http.client import close_http_client
 from backend.domain.models import VehicleCategory, User, AdminRole, AdminUserRole
 from backend.domain.models.extended_models import AdministrativeAuditLog
@@ -51,16 +55,43 @@ async def _run_sla_escalation_worker():
 async def _run_driver_incentives_worker():
     """Background worker running night settlement for Driver daily targets in Asia/Kolkata."""
     while True:
+        retry_after_connection_failure = False
         try:
-            async with async_session_maker() as session:
-                await DriverIncentiveService(session).settle_daily_targets()
+            # Establish and warm the DB connection before any settlement queries run.
+            # A transient TLS reset here is safe to retry; the settlement itself is
+            # executed exactly once after a usable session has been obtained.
+            session = await create_database_ready_session(
+                async_session_maker,
+                logger=logger,
+                worker_name="driver-incentives",
+            )
+            try:
+                result = await DriverIncentiveService(session).settle_daily_targets()
+            finally:
+                await session.close()
+            logger.info(
+                "Driver incentive settlement cycle completed; drivers_awarded=%s",
+                result.get("drivers_awarded", 0),
+            )
         except asyncio.CancelledError:
             raise
+        except DatabaseSessionUnavailable:
+            retry_after_connection_failure = True
+            logger.exception("Driver incentive worker could not establish a database connection after retries.")
         except Exception:
             logger.exception("Driver incentive settlement worker cycle failed")
-        await asyncio.sleep(3600) # Check hourly
+        # Keep the normal hourly schedule after a successful cycle. A connection
+        # bootstrap failure gets a short retry window rather than waiting an hour.
+        await asyncio.sleep(300 if retry_after_connection_failure else 3600)
 
 logger = logging.getLogger(__name__)
+
+async def _run_worker_after_startup_delay(worker_factory, delay_seconds: float) -> None:
+    """Spread first DB work across startup instead of opening every worker connection at once."""
+    if delay_seconds > 0:
+        await asyncio.sleep(delay_seconds)
+    await worker_factory()
+
 
 
 
@@ -304,12 +335,30 @@ async def lifespan(app: FastAPI):
 
         if is_leader:
             worker_tasks = [
-                asyncio.create_task(_dispatch_scheduled_broadcasts(), name="scheduled-in-app-broadcasts"),
-                asyncio.create_task(_run_sla_escalation_worker(), name="sla-escalations"),
-                asyncio.create_task(run_payment_reconciliation_loop(), name="payment-reconciliation"),
-                asyncio.create_task(_run_driver_incentives_worker(), name="driver-incentives"),
-                asyncio.create_task(run_dispatch_expiry_reaper_loop(), name="dispatch-expiry-reaper"),
-                asyncio.create_task(run_india_district_import_worker_loop(), name="india-district-import-worker"),
+                asyncio.create_task(
+                    _run_worker_after_startup_delay(_dispatch_scheduled_broadcasts, 0),
+                    name="scheduled-in-app-broadcasts",
+                ),
+                asyncio.create_task(
+                    _run_worker_after_startup_delay(_run_sla_escalation_worker, 3),
+                    name="sla-escalations",
+                ),
+                asyncio.create_task(
+                    _run_worker_after_startup_delay(run_payment_reconciliation_loop, 6),
+                    name="payment-reconciliation",
+                ),
+                asyncio.create_task(
+                    _run_worker_after_startup_delay(_run_driver_incentives_worker, 9),
+                    name="driver-incentives",
+                ),
+                asyncio.create_task(
+                    _run_worker_after_startup_delay(run_dispatch_expiry_reaper_loop, 12),
+                    name="dispatch-expiry-reaper",
+                ),
+                asyncio.create_task(
+                    _run_worker_after_startup_delay(run_india_district_import_worker_loop, 15),
+                    name="india-district-import-worker",
+                ),
             ]
     try:
         yield

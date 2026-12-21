@@ -186,6 +186,10 @@ async def test_reconciliation_cycle_uses_postgres_advisory_lock(monkeypatch):
         def __init__(self):
             self.statements = []
             self.committed = False
+            self.closed = False
+
+        async def close(self):
+            self.closed = True
 
         async def __aenter__(self):
             return self
@@ -211,10 +215,12 @@ async def test_reconciliation_cycle_uses_postgres_advisory_lock(monkeypatch):
     await reconciliation._run_reconciliation_cycle_with_lock()
 
     assert cycle.await_count == 1
-    assert len(fake_session.statements) == 2
-    assert "pg_try_advisory_lock" in fake_session.statements[0]
-    assert "pg_advisory_unlock" in fake_session.statements[1]
+    assert len(fake_session.statements) == 3
+    assert "SELECT 1" in fake_session.statements[0]
+    assert "pg_try_advisory_lock" in fake_session.statements[1]
+    assert "pg_advisory_unlock" in fake_session.statements[2]
     assert fake_session.committed is True
+    assert fake_session.closed is True
 
 
 @pytest.mark.asyncio
@@ -238,6 +244,9 @@ async def test_reconciliation_cycle_skips_when_another_instance_holds_lock(monke
 
         async def execute(self, statement, params=None):
             return FakeResult()
+
+        async def close(self):
+            self.closed = True
 
     monkeypatch.setattr(reconciliation, "async_session_maker", FakeSession)
     cycle = AsyncMock()
