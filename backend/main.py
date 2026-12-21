@@ -14,6 +14,7 @@ from fastapi.responses import JSONResponse, HTMLResponse, FileResponse
 from fastapi.staticfiles import StaticFiles
 from backend.core.config import settings
 from backend.infrastructure.database.session import init_db, async_session_maker
+from backend.infrastructure.database.worker_retry import run_with_database_connection_retry
 from backend.infrastructure.http.client import close_http_client
 from backend.domain.models import VehicleCategory, User, AdminRole, AdminUserRole
 from backend.domain.models.extended_models import AdministrativeAuditLog
@@ -53,7 +54,11 @@ async def _run_driver_incentives_worker():
     while True:
         try:
             async with async_session_maker() as session:
-                await DriverIncentiveService(session).settle_daily_targets()
+                await run_with_database_connection_retry(
+                    lambda: DriverIncentiveService(session).settle_daily_targets(),
+                    worker_name="Driver incentive settlement",
+                    logger=logger,
+                )
         except asyncio.CancelledError:
             raise
         except Exception:
