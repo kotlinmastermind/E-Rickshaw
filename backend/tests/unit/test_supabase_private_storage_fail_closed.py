@@ -213,3 +213,43 @@ async def test_development_keeps_local_fallback_when_supabase_is_not_configured(
     assert size > 0
     assert digest == "a" * 64
     assert (tmp_path / "driver-document.pdf").exists()
+
+
+
+@pytest.mark.asyncio
+async def test_production_supabase_storage_smoke_refuses_nonproduction(monkeypatch):
+    from backend.integrations.storage.supabase_production_smoke_test import (
+        run_supabase_storage_smoke_test,
+    )
+
+    monkeypatch.setattr(settings, "ENVIRONMENT", "staging")
+    monkeypatch.setattr(settings, "OBJECT_STORAGE_BACKEND", "supabase")
+
+    with pytest.raises(RuntimeError, match="non-production"):
+        await run_supabase_storage_smoke_test()
+
+
+@pytest.mark.asyncio
+async def test_production_supabase_storage_smoke_refuses_r2_backend(monkeypatch):
+    from backend.integrations.storage.supabase_production_smoke_test import (
+        run_supabase_storage_smoke_test,
+    )
+
+    monkeypatch.setattr(settings, "ENVIRONMENT", "production")
+    monkeypatch.setattr(settings, "OBJECT_STORAGE_BACKEND", "r2")
+
+    with pytest.raises(RuntimeError, match="OBJECT_STORAGE_BACKEND=supabase"):
+        await run_supabase_storage_smoke_test()
+
+
+@pytest.mark.asyncio
+async def test_production_supabase_storage_smoke_requires_real_supabase_provider(monkeypatch):
+    from backend.integrations.storage.supabase_production_smoke_test import (
+        run_supabase_storage_smoke_test,
+    )
+
+    monkeypatch.setattr(settings, "ENVIRONMENT", "production")
+    monkeypatch.setattr(settings, "OBJECT_STORAGE_BACKEND", "supabase")
+
+    with pytest.raises(RuntimeError, match="did not resolve the Supabase provider"):
+        await run_supabase_storage_smoke_test(storage=object())
