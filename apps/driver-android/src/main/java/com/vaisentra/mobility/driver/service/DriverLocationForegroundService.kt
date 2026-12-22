@@ -79,7 +79,7 @@ class DriverLocationForegroundService : Service() {
 
             // Verify committed backend duty on every start, including fresh on-duty transitions.
             // This also prevents a redelivered sticky intent from resuming GPS after duty was disabled.
-            restoreBackendDutyState()
+            restoreBackendDutyState(startId)
         } catch (error: SecurityException) {
             Log.e(TAG, "Location foreground service could not access device location.", error)
             stopForeground(STOP_FOREGROUND_REMOVE)
@@ -94,8 +94,10 @@ class DriverLocationForegroundService : Service() {
         return START_STICKY
     }
 
-    private fun restoreBackendDutyState() {
-        if (restoreJob?.isActive == true) return
+    private fun restoreBackendDutyState(startId: Int) {
+        // A new start command represents a newer committed duty transition. Cancel any
+        // older verification so an earlier offline result cannot stop the newer session.
+        restoreJob?.cancel()
         restoreJob = serviceScope.launch {
             repeat(10) {
                 if (DriverNetworkClient.isAuthenticated()) {
@@ -112,7 +114,7 @@ class DriverLocationForegroundService : Service() {
                         } else {
                             Log.i(TAG, "Backend duty is offline; removing the restored location service.")
                             stopForeground(STOP_FOREGROUND_REMOVE)
-                            stopSelf()
+                            stopSelfResult(startId)
                         }
                         return@launch
                     }
@@ -123,7 +125,7 @@ class DriverLocationForegroundService : Service() {
             // Do not keep an unverified location-sharing session running indefinitely.
             Log.w(TAG, "Could not verify backend duty after process recreation; stopping location service.")
             stopForeground(STOP_FOREGROUND_REMOVE)
-            stopSelf()
+            stopSelfResult(startId)
         }
     }
 
