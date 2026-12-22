@@ -33,6 +33,7 @@ class DriverLocationForegroundService : Service() {
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var restoreJob: Job? = null
+    @Volatile private var dutyVerificationGeneration = 0
 
     companion object {
         private const val TAG = "DriverLocationService"
@@ -97,11 +98,14 @@ class DriverLocationForegroundService : Service() {
     private fun restoreBackendDutyState(startId: Int) {
         // A new start command represents a newer committed duty transition. Cancel any
         // older verification so an earlier offline result cannot stop the newer session.
+        val generation = ++dutyVerificationGeneration
         restoreJob?.cancel()
         restoreJob = serviceScope.launch {
             repeat(10) {
+                if (generation != dutyVerificationGeneration) return@launch
                 if (DriverNetworkClient.isAuthenticated()) {
                     val result = DriverRepository.fetchDriverAvailability(syncLocationService = false)
+                    if (generation != dutyVerificationGeneration) return@launch
                     val availability = result.getOrNull()
                     if (availability != null) {
                         if (availability.isOnline) {
@@ -176,6 +180,7 @@ class DriverLocationForegroundService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onDestroy() {
+        dutyVerificationGeneration++
         restoreJob?.cancel()
         serviceScope.cancel()
         DriverLocationManager.onDriverOnlineStatusChanged(false)
