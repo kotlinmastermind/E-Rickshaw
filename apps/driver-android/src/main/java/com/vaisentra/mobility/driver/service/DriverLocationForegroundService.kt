@@ -76,12 +76,14 @@ class DriverLocationForegroundService : Service() {
             }
 
             DriverLocationManager.init(applicationContext)
-            DriverLocationManager.startTracking(applicationContext)
 
             // Android restarts a sticky service with a null intent after process recreation.
-            // Re-check the server's committed duty state before resuming heartbeat traffic.
+            // Do not resume GPS collection until the backend confirms duty is still online.
             if (intent == null || intent.action != ACTION_START) {
                 restoreBackendDutyState()
+            } else {
+                // ACTION_START is only sent after the availability API has committed online.
+                DriverLocationManager.startTracking(applicationContext)
             }
         } catch (error: SecurityException) {
             Log.e(TAG, "Location foreground service could not access device location.", error)
