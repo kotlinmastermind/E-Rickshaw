@@ -13,6 +13,7 @@ from datetime import datetime, timezone, timedelta
 from sqlalchemy import select, text
 from backend.infrastructure.database.session import async_session_maker
 from backend.infrastructure.database.resilience import create_database_ready_session
+from backend.core.worker_logging import worker_logger
 from backend.domain.models import (
     Payment,
     PaymentOrderAttempt,
@@ -310,9 +311,10 @@ async def _run_reconciliation_cycle_with_lock():
     connection bootstrap; payment/refund reconciliation is never replayed by
     the connection retry helper.
     """
+    worker_logger.info("PAYMENT_RECONCILIATION_CYCLE_START")
     lock_session = await create_database_ready_session(
         async_session_maker,
-        logger=logger,
+        logger=worker_logger,
         worker_name="payment-reconciliation",
     )
     try:
@@ -333,12 +335,12 @@ async def _run_reconciliation_cycle_with_lock():
             ).scalar()
         )
         if not acquired:
-            logger.debug("Payment reconciliation cycle skipped; another instance owns the worker lock.")
+            worker_logger.info("PAYMENT_RECONCILIATION_CYCLE_SKIPPED reason=advisory_lock_owned_elsewhere")
             return
 
         try:
             await _run_reconciliation_cycle()
-            logger.info("Payment reconciliation cycle completed successfully.")
+            worker_logger.info("PAYMENT_RECONCILIATION_CYCLE_COMPLETE")
         finally:
             # If the transport drops during unlock, invalidate the session so a
             # session-level advisory lock cannot be returned to the SQLAlchemy pool.
@@ -349,14 +351,14 @@ async def _run_reconciliation_cycle_with_lock():
                 )
                 await lock_session.commit()
             except Exception as release_error:
-                logger.warning(
-                    "Payment reconciliation advisory-lock release failed; invalidating connection (exception_type=%s).",
+                worker_logger.warning(
+                    "PAYMENT_RECONCILIATION_LOCK_RELEASE_FAILED invalidating_connection=true exception_type=%s",
                     type(release_error).__name__,
                 )
                 try:
                     await lock_session.invalidate()
                 except Exception:
-                    logger.exception("Failed to invalidate the lost payment reconciliation lock connection.")
+                    worker_logger.exception("PAYMENT_RECONCILIATION_LOCK_CONNECTION_INVALIDATION_FAILED")
     finally:
         if lock_session is not None:
             await lock_session.close()
@@ -371,11 +373,12 @@ async def _run_reconciliation_cycle():
 
 async def run_payment_reconciliation_loop():
     """Background loop executing payment, order, and refund reconciliation every 300 seconds."""
+    worker_logger.info("PAYMENT_RECONCILIATION_WORKER_LOOP_STARTED interval_seconds=300")
     while True:
         try:
             await _run_reconciliation_cycle_with_lock()
         except asyncio.CancelledError:
             break
-        except Exception as e:
-            logger.exception("Payment reconciliation cycle failure: %s", e)
+        except Exception:
+            worker_logger.exception("PAYMENT_RECONCILIATION_CYCLE_FAILED")
         await asyncio.sleep(300)
