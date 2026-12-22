@@ -22,6 +22,20 @@ object NativeLocationEvaluator {
     const val DEFAULT_MAX_ACCURACY_METERS = 150f
     const val HARD_MAX_ACCURACY_METERS = 500f
 
+    // Backend dispatch freshness is 60 seconds; retain a safety margin for network
+    // latency and scheduler jitter instead of refreshing it from a cached coordinate.
+    const val DISPATCH_MAX_AGE_MS = 45_000L
+
+    fun isFreshForDispatch(
+        timestampMs: Long,
+        nowMs: Long = System.currentTimeMillis(),
+        maxAgeMs: Long = DISPATCH_MAX_AGE_MS
+    ): Boolean {
+        if (timestampMs <= 0L || maxAgeMs < 0L) return false
+        val ageMs = nowMs - timestampMs
+        return ageMs in 0L..maxAgeMs
+    }
+
     fun isValidCoordinate(lat: Double, lng: Double): Boolean {
         if (!lat.isFinite() || !lng.isFinite()) return false
         if (lat < -90.0 || lat > 90.0 || lng < -180.0 || lng > 180.0) return false
