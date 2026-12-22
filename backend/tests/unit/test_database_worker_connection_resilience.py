@@ -168,3 +168,15 @@ async def test_driver_incentive_worker_runs_settlement_once_after_database_warmu
     ready.assert_awaited_once()
     settlement.assert_awaited_once()
     assert session.closed is True
+
+
+def test_worker_logger_emits_info_level_markers_to_stdout(capfd):
+    from backend.core.worker_logging import worker_logger
+
+    assert worker_logger.level == logging.INFO
+    assert worker_logger.propagate is False
+    assert any(handler.level <= logging.INFO for handler in worker_logger.handlers)
+
+    worker_logger.info("WORKER_LOGGING_SMOKE_TEST_MARKER")
+    captured = capfd.readouterr()
+    assert "WORKER_LOGGING_SMOKE_TEST_MARKER" in captured.out
