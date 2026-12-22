@@ -139,8 +139,9 @@ fun VasantraDriverHomeScreen(
     ) { perms ->
         val granted = (perms[Manifest.permission.ACCESS_FINE_LOCATION] == true) ||
                       (perms[Manifest.permission.ACCESS_COARSE_LOCATION] == true)
-        if (granted) {
-            DriverLocationManager.startTracking(context)
+        if (granted && DriverRepository.isOnline.value) {
+            com.vaisentra.mobility.driver.service.DriverLocationForegroundService.start(context)
+            DriverLocationManager.onDriverOnlineStatusChanged(true)
         }
         if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU &&
             ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
@@ -159,9 +160,7 @@ fun VasantraDriverHomeScreen(
             context, Manifest.permission.ACCESS_COARSE_LOCATION
         ) == PackageManager.PERMISSION_GRANTED
 
-        if (fineGranted || coarseGranted) {
-            DriverLocationManager.startTracking(context)
-        } else {
+        if (!fineGranted && !coarseGranted) {
             locationPermissionLauncher.launch(
                 arrayOf(
                     Manifest.permission.ACCESS_FINE_LOCATION,

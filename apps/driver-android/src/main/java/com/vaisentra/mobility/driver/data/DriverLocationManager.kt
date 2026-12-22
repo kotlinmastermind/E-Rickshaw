@@ -40,6 +40,13 @@ data class DriverLiveLocation(
 ) {
     fun hasValidCoordinates(): Boolean =
         NativeLocationEvaluator.isValidCoordinate(latitude, longitude)
+
+    fun isFreshForDispatch(
+        nowMs: Long = System.currentTimeMillis(),
+        maxAgeMs: Long = NativeLocationEvaluator.DISPATCH_MAX_AGE_MS
+    ): Boolean = isLiveGps &&
+        hasValidCoordinates() &&
+        NativeLocationEvaluator.isFreshForDispatch(lastUpdatedTimestamp, nowMs, maxAgeMs)
 }
 
 enum class LocationProviderStatus {
@@ -100,7 +107,7 @@ object DriverLocationManager {
         // Immediate location ping when going online so backend 60s freshness is satisfied right away.
         val current = _currentLocation.value
         val now = System.currentTimeMillis()
-        if (current.hasValidCoordinates()) {
+        if (current.isFreshForDispatch(now)) {
             lastBackendPingMs = now
             DriverRepository.pingLocation(
                 lat = current.latitude,
@@ -111,21 +118,11 @@ object DriverLocationManager {
                 locationSource = current.providerSource
             )
         } else {
+            // A valid coordinate is not necessarily a fresh fix. Never refresh the backend
+            // heartbeat using a cached last-known location from an earlier app session.
             appContext?.let { ctx ->
                 scope.launch(Dispatchers.Main) {
-                    refreshCurrentLocation(ctx) { refreshed ->
-                        if (refreshed.hasValidCoordinates() && DriverRepository.isOnline.value) {
-                            lastBackendPingMs = System.currentTimeMillis()
-                            DriverRepository.pingLocation(
-                                lat = refreshed.latitude,
-                                lng = refreshed.longitude,
-                                heading = refreshed.heading,
-                                speedMps = refreshed.speedKmh / 3.6,
-                                accuracyM = refreshed.accuracyMeters.toDouble(),
-                                locationSource = refreshed.providerSource
-                            )
-                        }
-                    }
+                    refreshCurrentLocation(ctx)
                 }
             }
         }
@@ -139,7 +136,7 @@ object DriverLocationManager {
                 val ts = System.currentTimeMillis()
                 if (ts - lastBackendPingMs >= 24_000L) {
                     val latest = _currentLocation.value
-                    if (latest.hasValidCoordinates()) {
+                    if (latest.isFreshForDispatch(ts)) {
                         lastBackendPingMs = ts
                         DriverRepository.pingLocation(
                             lat = latest.latitude,
@@ -433,7 +430,7 @@ object DriverLocationManager {
             longitude = longitude,
             provider = provider ?: fallbackProvider,
             accuracyMeters = if (hasAccuracy()) accuracy else 15.0f,
-            timestampMs = if (time > 0L) time else System.currentTimeMillis(),
+            timestampMs = time,
             heading = if (hasBearing()) bearing.toDouble() else _currentLocation.value.heading,
             speedMps = if (hasSpeed()) speed.toDouble() else 0.0,
             isMock = isMockFix
@@ -507,7 +504,10 @@ object DriverLocationManager {
         }
 
         // Throttled telemetry ping to backend when driver is online
-        if (DriverRepository.isOnline.value) {
+        if (
+            DriverRepository.isOnline.value &&
+            NativeLocationEvaluator.isFreshForDispatch(sample.timestampMs, now)
+        ) {
             val minPingIntervalMs = if (DriverRepository.activeRide.value != null) 5000L else 8000L
             if (now - lastBackendPingMs >= minPingIntervalMs) {
                 lastBackendPingMs = now

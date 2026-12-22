@@ -10,6 +10,8 @@ import android.util.Log
 import com.mapbox.common.MapboxOptions
 import com.vaisentra.mobility.driver.components.DriverDialogController
 import com.vaisentra.mobility.driver.components.DriverPopupType
+import com.vaisentra.mobility.driver.DriverApplication
+import com.vaisentra.mobility.driver.service.DriverLocationForegroundService
 import java.io.ByteArrayOutputStream
 import java.math.BigDecimal
 import java.math.RoundingMode
@@ -991,17 +993,25 @@ object DriverRepository {
         _rideBreakdown.value = null
         _unreadNotificationCount.value = 0
         DriverLocationManager.onDriverOnlineStatusChanged(false)
+        DriverLocationForegroundService.stop(DriverApplication.instance)
         DriverLocationManager.stopTracking()
         DriverWebSocketClient.disconnectAll()
         com.vaisentra.mobility.driver.fcm.DriverFcmManager.deactivateAndLogoutAsync()
     }
 
-    suspend fun fetchDriverAvailability(): Result<DriverAvailabilityDto> {
+    suspend fun fetchDriverAvailability(syncLocationService: Boolean = true): Result<DriverAvailabilityDto> {
         return try {
             val res = DriverNetworkClient.apiService.getAvailability()
             val body = res.body()
             if (res.isSuccessful && body != null) {
                 _isOnline.value = body.isOnline
+                if (syncLocationService) {
+                    if (body.isOnline) {
+                        DriverLocationForegroundService.start(DriverApplication.instance)
+                    } else {
+                        DriverLocationForegroundService.stop(DriverApplication.instance)
+                    }
+                }
                 if (body.isOnline) {
                     DriverWebSocketClient.connectDispatchChannel()
                     DriverLocationManager.onDriverOnlineStatusChanged(true)
@@ -1484,10 +1494,22 @@ object DriverRepository {
 
     fun setDutyStatus(online: Boolean, onResult: (Boolean, String?) -> Unit = { _, _ -> }) {
         scope.launch {
+            val appContext = DriverApplication.instance
+            if (online && !DriverLocationManager.hasLocationPermission(appContext)) {
+                withContext(Dispatchers.Main) {
+                    onResult(false, "Location permission is required before going on duty.")
+                }
+                return@launch
+            }
             try {
                 val res = DriverNetworkClient.apiService.toggleAvailability(DutyStatusUpdateRequest(isOnline = online))
                 if (res.isSuccessful) {
                     _isOnline.value = online
+                    if (online) {
+                        DriverLocationForegroundService.start(appContext)
+                    } else {
+                        DriverLocationForegroundService.stop(appContext)
+                    }
                     DriverLocationManager.onDriverOnlineStatusChanged(online)
                     if (online) {
                         DriverWebSocketClient.connectDispatchChannel()

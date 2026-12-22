@@ -116,6 +116,24 @@ class NativeLocationAndFcmTest {
     }
 
     @Test
+    fun dispatchHeartbeat_requiresARecentNativeLocationTimestamp() {
+        val now = 1_700_000_000_000L
+        val freshFix = DriverLiveLocation(
+            latitude = 25.6123,
+            longitude = 85.1412,
+            isLiveGps = true,
+            lastUpdatedTimestamp = now - 15_000L
+        )
+        assertTrue(freshFix.isFreshForDispatch(now))
+
+        // A cached last-known point must not be promoted to a new backend heartbeat.
+        assertFalse(freshFix.copy(lastUpdatedTimestamp = now - 45_001L).isFreshForDispatch(now))
+        assertFalse(freshFix.copy(lastUpdatedTimestamp = 0L).isFreshForDispatch(now))
+        assertFalse(freshFix.copy(lastUpdatedTimestamp = now + 1L).isFreshForDispatch(now))
+        assertFalse(freshFix.copy(isLiveGps = false).isFreshForDispatch(now))
+    }
+
+    @Test
     fun driverDefaults_haveNoFabricatedDelhiCoordinatesAndUseMapbox() {
         val initialLocation = DriverLiveLocation()
         assertFalse(initialLocation.hasValidCoordinates())
