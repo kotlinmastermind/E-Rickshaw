@@ -10,12 +10,22 @@ import sys
 
 WORKER_LOGGER_NAME = "vaisentra.workers"
 
+class _CurrentStdout:
+    """Resolve stdout at write time so test capture and process stream swaps work."""
+
+    def write(self, message: str) -> int:
+        return sys.stdout.write(message)
+
+    def flush(self) -> None:
+        sys.stdout.flush()
+
+
 worker_logger = logging.getLogger(WORKER_LOGGER_NAME)
 worker_logger.setLevel(logging.INFO)
 worker_logger.propagate = False
 
 if not any(getattr(handler, "_vaisentra_worker_handler", False) for handler in worker_logger.handlers):
-    handler = logging.StreamHandler(sys.stdout)
+    handler = logging.StreamHandler(_CurrentStdout())
     handler.setLevel(logging.INFO)
     handler.setFormatter(
         logging.Formatter(
