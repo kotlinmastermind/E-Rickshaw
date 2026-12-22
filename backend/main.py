@@ -13,6 +13,7 @@ from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import JSONResponse, HTMLResponse, FileResponse
 from fastapi.staticfiles import StaticFiles
 from backend.core.config import settings
+from backend.core.worker_logging import worker_logger
 from backend.infrastructure.database.session import init_db, async_session_maker
 from backend.infrastructure.database.resilience import (
     create_database_ready_session,
@@ -49,7 +50,7 @@ async def _run_sla_escalation_worker():
         except asyncio.CancelledError:
             raise
         except Exception:
-            logger.exception("SLA Escalation worker cycle failed")
+            worker_logger.exception("SLA Escalation worker cycle failed")
         await asyncio.sleep(60)
 
 async def _run_driver_incentives_worker():
@@ -62,24 +63,24 @@ async def _run_driver_incentives_worker():
             # executed exactly once after a usable session has been obtained.
             session = await create_database_ready_session(
                 async_session_maker,
-                logger=logger,
+                logger=worker_logger,
                 worker_name="driver-incentives",
             )
             try:
                 result = await DriverIncentiveService(session).settle_daily_targets()
             finally:
                 await session.close()
-            logger.info(
-                "Driver incentive settlement cycle completed; drivers_awarded=%s",
+            worker_logger.info(
+                "DRIVER_INCENTIVE_CYCLE_COMPLETE drivers_awarded=%s",
                 result.get("drivers_awarded", 0),
             )
         except asyncio.CancelledError:
             raise
         except DatabaseSessionUnavailable:
             retry_after_connection_failure = True
-            logger.exception("Driver incentive worker could not establish a database connection after retries.")
+            worker_logger.exception("DRIVER_INCENTIVE_DB_BOOTSTRAP_FAILED exhausted_retries=true")
         except Exception:
-            logger.exception("Driver incentive settlement worker cycle failed")
+            worker_logger.exception("DRIVER_INCENTIVE_CYCLE_FAILED")
         # Keep the normal hourly schedule after a successful cycle. A connection
         # bootstrap failure gets a short retry window rather than waiting an hour.
         await asyncio.sleep(300 if retry_after_connection_failure else 3600)
@@ -88,8 +89,14 @@ logger = logging.getLogger(__name__)
 
 async def _run_worker_after_startup_delay(worker_factory, delay_seconds: float) -> None:
     """Spread first DB work across startup instead of opening every worker connection at once."""
+    worker_name = getattr(worker_factory, "__name__", type(worker_factory).__name__)
     if delay_seconds > 0:
         await asyncio.sleep(delay_seconds)
+    worker_logger.info(
+        "BACKGROUND_WORKER_START worker=%s startup_delay_seconds=%.1f",
+        worker_name,
+        delay_seconds,
+    )
     await worker_factory()
 
 
@@ -321,6 +328,11 @@ async def lifespan(app: FastAPI):
 
     worker_tasks: list[asyncio.Task] = []
     if start_workers:
+        worker_logger.info(
+            "BACKGROUND_WORKERS_ENABLED environment=%s testing=%s",
+            settings.ENVIRONMENT,
+            os.getenv("TESTING", "0"),
+        )
         # In multi-worker production, acquire a soft leader lease when Redis is connected
         # so periodic sweepers don't stampede across 4 Gunicorn workers simultaneously.
         worker_leader_token = None
@@ -330,9 +342,18 @@ async def lifespan(app: FastAPI):
             if (getattr(settings, "ENVIRONMENT", "") or "").strip().lower() == "production":
                 worker_leader_token = f"workers-{os.getpid()}"
                 is_leader = await redis_client.acquire_lock("vaisentra:bg_workers:leader", worker_leader_token, timeout_seconds=120)
-        except Exception:
+        except Exception as exc:
             is_leader = True
+            worker_logger.warning(
+                "BACKGROUND_WORKER_LEADER_ELECTION_ERROR exception_type=%s; proceeding with existing single-process fallback",
+                type(exc).__name__,
+            )
 
+        worker_logger.info(
+            "BACKGROUND_WORKER_LEADER_ELECTION_RESULT is_leader=%s redis_lease_requested=%s",
+            is_leader,
+            worker_leader_token is not None,
+        )
         if is_leader:
             worker_tasks = [
                 asyncio.create_task(
@@ -360,6 +381,12 @@ async def lifespan(app: FastAPI):
                     name="india-district-import-worker",
                 ),
             ]
+        else:
+            worker_logger.info(
+                "BACKGROUND_WORKERS_SKIPPED reason=leader_lease_not_acquired"
+            )
+    else:
+        worker_logger.info("BACKGROUND_WORKERS_DISABLED")
     try:
         yield
     finally:
