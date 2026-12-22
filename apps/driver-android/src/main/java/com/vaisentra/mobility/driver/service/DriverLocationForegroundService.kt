@@ -77,14 +77,9 @@ class DriverLocationForegroundService : Service() {
 
             DriverLocationManager.init(applicationContext)
 
-            // Android restarts a sticky service with a null intent after process recreation.
-            // Do not resume GPS collection until the backend confirms duty is still online.
-            if (intent == null || intent.action != ACTION_START) {
-                restoreBackendDutyState()
-            } else {
-                // ACTION_START is only sent after the availability API has committed online.
-                DriverLocationManager.startTracking(applicationContext)
-            }
+            // Verify committed backend duty on every start, including fresh on-duty transitions.
+            // This also prevents a redelivered sticky intent from resuming GPS after duty was disabled.
+            restoreBackendDutyState()
         } catch (error: SecurityException) {
             Log.e(TAG, "Location foreground service could not access device location.", error)
             stopForeground(STOP_FOREGROUND_REMOVE)
@@ -109,7 +104,11 @@ class DriverLocationForegroundService : Service() {
                     if (availability != null) {
                         if (availability.isOnline) {
                             DriverLocationManager.startTracking(this@DriverLocationForegroundService)
-                            Log.i(TAG, "Restored on-duty location tracking after process recreation.")
+                            updateNotification(
+                                title = "Vaisentra driver duty is active",
+                                content = "Live location is shared while you are on duty for ride dispatch."
+                            )
+                            Log.i(TAG, "Backend confirmed on-duty; live location tracking started.")
                         } else {
                             Log.i(TAG, "Backend duty is offline; removing the restored location service.")
                             stopForeground(STOP_FOREGROUND_REMOVE)
@@ -142,7 +141,15 @@ class DriverLocationForegroundService : Service() {
         }
     }
 
-    private fun buildNotification(): Notification {
+    private fun updateNotification(title: String, content: String) {
+        val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        manager.notify(NOTIFICATION_ID, buildNotification(title, content))
+    }
+
+    private fun buildNotification(
+        title: String = "Verifying driver duty status",
+        content: String = "Checking server status before sharing live location."
+    ): Notification {
         val openApp = Intent(this, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
         }
@@ -153,8 +160,8 @@ class DriverLocationForegroundService : Service() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
         return NotificationCompat.Builder(this, CHANNEL_ID)
-            .setContentTitle("Vaisentra driver duty is active")
-            .setContentText("Live location is shared while you are on duty for ride dispatch.")
+            .setContentTitle(title)
+            .setContentText(content)
             .setSmallIcon(android.R.drawable.ic_menu_mylocation)
             .setContentIntent(pendingIntent)
             .setCategory(NotificationCompat.CATEGORY_SERVICE)
