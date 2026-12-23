@@ -9,7 +9,7 @@
 - OpenStreetMap attribution is returned with OSM route results.
 
 - Customer Android, Driver Android, and Admin fleet maps render OSM road names from the OpenMapTiles `transportation_name` layer. Major roads appear at city zoom; local/minor/service/track/path labels are delayed until close zoom to reduce label collisions.
-- Named suburb, quarter, neighbourhood, hamlet, and village features are rendered from the OpenMapTiles `place` layer. Explicitly mapped motorway junction names are also rendered when present.
+- Named suburb, quarter, neighbourhood, borough, hamlet, village, and isolated-dwelling features are rendered from the OpenMapTiles `place` layer. Named POIs are shown only at close street zoom (z16+) so mapped chowks, landmarks, markets, and local reference points can appear without crowding city views. Explicitly mapped motorway junction names are also rendered when present.
 - Label text prefers `name:nonlatin`, then `name`, `name:latin`, and finally `ref`, so local-script names can be displayed when they exist in the tile attributes. Labels use collision avoidance and a halo for legibility.
 
 ## Do I need an OpenStreetMap account?
