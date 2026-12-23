@@ -565,7 +565,7 @@
             lucide.createIcons();
         }
 
-        // Add the self-hosted OpenStreetMap transportation vector layer without
+        // Add the self-hosted OpenStreetMap transportation and name layers without
         // replacing the existing Mapbox basemap, fleet markers, or geofence layers.
         function installAdminOsmRoadOverlay(tileTemplate) {
             const map = STATE.map;
@@ -577,6 +577,28 @@
 
             const sourceId = 'vaisentra-osm-roads';
             const layerId = 'vaisentra-osm-transportation';
+            const roadName = [
+                'coalesce',
+                ['get', 'name:nonlatin'],
+                ['get', 'name'],
+                ['get', 'name:latin'],
+                ['get', 'ref']
+            ];
+            const fonts = ['Open Sans Regular', 'Arial Unicode MS Regular'];
+            const labelPaint = {
+                'text-color': '#F8FAFC',
+                'text-halo-color': '#172033',
+                'text-halo-width': 1.25,
+                'text-halo-blur': 0.15
+            };
+            const labelLayout = {
+                'text-field': roadName,
+                'text-font': fonts,
+                'text-allow-overlap': false,
+                'text-ignore-placement': false,
+                'text-padding': 2
+            };
+
             try {
                 if (!map.getSource(sourceId)) {
                     map.addSource(sourceId, {
@@ -615,9 +637,119 @@
                     if (beforeId) map.addLayer(roadLayer, beforeId);
                     else map.addLayer(roadLayer);
                 }
+
+                // Neighborhood, quarter and suburb names provide context around
+                // small unnamed intersections; they are intentionally zoom-gated.
+                if (!map.getLayer('vaisentra-osm-place-labels')) {
+                    map.addLayer({
+                        id: 'vaisentra-osm-place-labels',
+                        type: 'symbol',
+                        source: sourceId,
+                        'source-layer': 'place',
+                        minzoom: 12,
+                        filter: [
+                            'match', ['get', 'class'],
+                            ['suburb', 'quarter', 'neighbourhood', 'borough', 'hamlet', 'village', 'isolated_dwelling'],
+                            true, false
+                        ],
+                        layout: {
+                            ...labelLayout,
+                            'text-size': 11,
+                            'text-max-width': 10
+                        },
+                        paint: labelPaint
+                    });
+                }
+
+                // Named local POIs at street zoom can expose mapped chowks, landmarks,
+                // markets and other nearby reference points without crowding city views.
+                if (!map.getLayer('vaisentra-osm-poi-labels')) {
+                    map.addLayer({
+                        id: 'vaisentra-osm-poi-labels',
+                        type: 'symbol',
+                        source: sourceId,
+                        'source-layer': 'poi',
+                        minzoom: 16,
+                        filter: ['has', 'name'],
+                        layout: {
+                            ...labelLayout,
+                            'text-size': 9.5,
+                            'text-max-width': 9
+                        },
+                        paint: labelPaint
+                    });
+                }
+
+                // Named major roads first; labels follow the actual OSM line geometry.
+                if (!map.getLayer('vaisentra-osm-major-road-labels')) {
+                    map.addLayer({
+                        id: 'vaisentra-osm-major-road-labels',
+                        type: 'symbol',
+                        source: sourceId,
+                        'source-layer': 'transportation_name',
+                        minzoom: 11.5,
+                        filter: [
+                            'match', ['get', 'class'],
+                            ['motorway', 'trunk', 'primary', 'secondary', 'tertiary'],
+                            true, false
+                        ],
+                        layout: {
+                            ...labelLayout,
+                            'symbol-placement': 'line',
+                            'symbol-spacing': 360,
+                            'text-size': 10.5,
+                            'text-max-angle': 45,
+                            'text-keep-upright': true
+                        },
+                        paint: labelPaint
+                    });
+                }
+
+                // Residential/local streets, service roads, tracks and paths only
+                // appear at close zoom levels to avoid crowding the city overview.
+                if (!map.getLayer('vaisentra-osm-local-road-labels')) {
+                    map.addLayer({
+                        id: 'vaisentra-osm-local-road-labels',
+                        type: 'symbol',
+                        source: sourceId,
+                        'source-layer': 'transportation_name',
+                        minzoom: 14,
+                        filter: [
+                            'match', ['get', 'class'],
+                            ['minor', 'service', 'track', 'path'],
+                            true, false
+                        ],
+                        layout: {
+                            ...labelLayout,
+                            'symbol-placement': 'line',
+                            'symbol-spacing': 300,
+                            'text-size': 9.5,
+                            'text-max-angle': 45,
+                            'text-keep-upright': true
+                        },
+                        paint: labelPaint
+                    });
+                }
+
+                // Explicitly named OSM junctions (where mapped) are point labels.
+                if (!map.getLayer('vaisentra-osm-junction-labels')) {
+                    map.addLayer({
+                        id: 'vaisentra-osm-junction-labels',
+                        type: 'symbol',
+                        source: sourceId,
+                        'source-layer': 'transportation_name',
+                        minzoom: 12,
+                        filter: ['==', ['get', 'class'], 'motorway_junction'],
+                        layout: {
+                            ...labelLayout,
+                            'text-size': 10.5
+                        },
+                        paint: labelPaint
+                    });
+                }
                 return true;
             } catch (error) {
-                console.warn('OSM road overlay could not be installed:', error);
+                console.warn('OSM road and name overlay could not be installed:', error);
                 return false;
             }
         }
