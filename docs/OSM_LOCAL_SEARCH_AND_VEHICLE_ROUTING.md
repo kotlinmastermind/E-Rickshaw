@@ -8,6 +8,10 @@
 - A vehicle route is rejected when the configured OSM router cannot provide a route for that vehicle. The system does not replace a two-wheeler/E-rickshaw route with a car route or draw a straight-line shortcut.
 - OpenStreetMap attribution is returned with OSM route results.
 
+- Customer Android, Driver Android, and Admin fleet maps render OSM road names from the OpenMapTiles `transportation_name` layer. Major roads appear at city zoom; local/minor/service/track/path labels are delayed until close zoom to reduce label collisions.
+- Named suburb, quarter, neighbourhood, hamlet, and village features are rendered from the OpenMapTiles `place` layer. Explicitly mapped motorway junction names are also rendered when present.
+- Label text prefers `name:nonlatin`, then `name`, `name:latin`, and finally `ref`, so local-script names can be displayed when they exist in the tile attributes. Labels use collision avoidance and a halo for legibility.
+
 ## Do I need an OpenStreetMap account?
 
 No. Reading and using OpenStreetMap data does not require an OSM user account. The map data is available under the Open Database License (ODbL); the application must display the required attribution and comply with applicable ODbL obligations. See the [OpenStreetMap copyright page](https://www.openstreetmap.org/copyright).
