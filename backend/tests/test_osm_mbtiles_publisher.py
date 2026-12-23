@@ -28,6 +28,7 @@ class FakeR2Client:
     def delete_objects(self, **kwargs: object) -> None:
         for item in kwargs["Delete"]["Objects"]:  # type: ignore[index]
             self.objects.pop(str(item["Key"]), None)  # type: ignore[index]
+        return {"Errors": []}
 
 
 class FakePaginator:
@@ -163,3 +164,19 @@ def test_prune_removes_only_stale_objects_after_upload(tmp_path: Path) -> None:
     assert "india/2/1/3" in client.objects
     assert "india/2/1/2" not in client.objects
     assert "other/1/0/0" in client.objects
+
+
+def test_publisher_refuses_private_or_unrelated_buckets(tmp_path: Path) -> None:
+    mbtiles = tmp_path / "india.mbtiles"
+    make_mbtiles(mbtiles, [(2, 1, 0, b"\\x1f\\x8btest-tile")])
+
+    with pytest.raises(ValueError, match="dedicated OSM tile buckets"):
+        publish_mbtiles(
+            mbtiles_path=mbtiles,
+            bucket="vaisentra-customer-documents",
+            prefix="india",
+            client=FakeR2Client(),
+            apply=True,
+            workers=1,
+            batch_size=1,
+        )
