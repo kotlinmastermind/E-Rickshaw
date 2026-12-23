@@ -25,7 +25,7 @@ class FakeR2Client:
         assert name == "list_objects_v2"
         return FakePaginator(self.objects)
 
-    def delete_objects(self, **kwargs: object) -> None:
+    def delete_objects(self, **kwargs: object) -> dict[str, object]:
         for item in kwargs["Delete"]["Objects"]:  # type: ignore[index]
             self.objects.pop(str(item["Key"]), None)  # type: ignore[index]
         return {"Errors": []}
