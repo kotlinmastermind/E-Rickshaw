@@ -24,6 +24,10 @@ from botocore.config import Config
 
 TILE_CONTENT_TYPE = "application/vnd.mapbox-vector-tile"
 DEFAULT_CACHE_CONTROL = "public, max-age=3600, s-maxage=86400"
+ALLOWED_TILE_BUCKETS = {
+    "vaisentra-osm-vector-tiles",
+    "vaisentra-osm-vector-tiles-qa",
+}
 
 
 def xyz_tile_coordinates(zoom: int, column: int, tms_row: int) -> tuple[int, int, int]:
@@ -144,8 +148,14 @@ def publish_mbtiles(
     prune: bool = False,
     cache_control: str = DEFAULT_CACHE_CONTROL,
 ) -> dict[str, int]:
-    if not bucket or "/" in bucket:
-        raise ValueError("A valid target R2 bucket name is required")
+    if bucket not in ALLOWED_TILE_BUCKETS:
+        raise ValueError(
+            "Refusing to publish outside the dedicated OSM tile buckets: "
+            + ", ".join(sorted(ALLOWED_TILE_BUCKETS))
+        )
+    tile_object_key(prefix, 0, 0, 0)
+    if apply and client is None:
+        raise ValueError("An R2 client is required when --apply is enabled")
     if workers < 1 or workers > 64:
         raise ValueError("workers must be between 1 and 64")
     if batch_size < workers or batch_size > 4096:
@@ -234,17 +244,23 @@ def publish_mbtiles(
                     if exists is None:
                         delete_batch.append({"Key": key})
                     if len(delete_batch) == 1000:
-                        client.delete_objects(
+                        response = client.delete_objects(
                             Bucket=bucket,
                             Delete={"Objects": delete_batch, "Quiet": True},
                         )
+                        errors = response.get("Errors", [])
+                        if errors:
+                            raise RuntimeError(f"R2 returned {len(errors)} stale-object deletion errors")
                         pruned += len(delete_batch)
                         delete_batch = []
             if delete_batch:
-                client.delete_objects(
+                response = client.delete_objects(
                     Bucket=bucket,
                     Delete={"Objects": delete_batch, "Quiet": True},
                 )
+                errors = response.get("Errors", [])
+                if errors:
+                    raise RuntimeError(f"R2 returned {len(errors)} stale-object deletion errors")
                 pruned += len(delete_batch)
 
         return {"source_tiles": total_tiles, "uploaded": uploaded, "pruned": pruned}
