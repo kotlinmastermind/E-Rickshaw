@@ -168,7 +168,7 @@ def test_prune_removes_only_stale_objects_after_upload(tmp_path: Path) -> None:
 
 def test_publisher_refuses_private_or_unrelated_buckets(tmp_path: Path) -> None:
     mbtiles = tmp_path / "india.mbtiles"
-    make_mbtiles(mbtiles, [(2, 1, 0, b"\\x1f\\x8btest-tile")])
+    make_mbtiles(mbtiles, [(2, 1, 0, b"\x1f\x8btest-tile")])
 
     with pytest.raises(ValueError, match="dedicated OSM tile buckets"):
         publish_mbtiles(
