@@ -16,7 +16,7 @@ import sys
 import tempfile
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
-from typing import Any, Iterable
+from typing import Any
 
 import boto3
 from botocore.config import Config
@@ -124,17 +124,6 @@ def create_r2_client() -> Any:
     )
 
 
-def _chunks(items: Iterable[str], size: int) -> Iterable[list[str]]:
-    batch: list[str] = []
-    for item in items:
-        batch.append(item)
-        if len(batch) >= size:
-            yield batch
-            batch = []
-    if batch:
-        yield batch
-
-
 def publish_mbtiles(
     *,
     mbtiles_path: Path,
@@ -171,6 +160,8 @@ def publish_mbtiles(
     pruned = 0
     try:
         total_tiles = int(connection.execute("SELECT COUNT(*) FROM tiles").fetchone()[0])
+        if total_tiles < 1:
+            raise ValueError("MBTiles archive contains no tiles; refusing an empty publish")
         selected_tiles = min(total_tiles, limit) if limit is not None else total_tiles
         print(
             f"MBTiles: format={metadata.get('format')}, "
