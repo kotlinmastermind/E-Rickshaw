@@ -44,6 +44,9 @@ import com.mapbox.maps.coroutine.mapLoadingErrorEvents
 import com.mapbox.maps.extension.style.layers.addLayer
 import com.mapbox.maps.extension.style.layers.addLayerBelow
 import com.mapbox.maps.extension.style.layers.generated.lineLayer
+import com.mapbox.maps.extension.style.expressions.generated.Expression
+import com.mapbox.maps.extension.style.layers.generated.symbolLayer
+import com.mapbox.maps.extension.style.layers.properties.generated.SymbolPlacement
 import com.mapbox.maps.extension.style.layers.properties.generated.LineCap
 import com.mapbox.maps.extension.style.layers.properties.generated.LineJoin
 import com.mapbox.maps.extension.style.sources.addSource
@@ -205,6 +208,107 @@ private fun installDriverOsmRoadOverlay(mapView: com.mapbox.maps.MapView, tileTe
                     style.addLayerBelow(roadLayer, "road-label")
                 else -> style.addLayer(roadLayer)
             }
+        }
+
+        // OpenMapTiles names are separate from the transportation geometry layer.
+        // Keep local street labels zoom-gated so residential lanes remain legible.
+        val osmNameExpression = Expression.fromRaw(
+            """["coalesce",["get","name:nonlatin"],["get","name"],["get","name:latin"],["get","ref"]]"""
+        )
+        val osmLabelFonts = listOf("Open Sans Regular", "Arial Unicode MS Regular")
+
+        if (!style.styleLayerExists("vaisentra-osm-place-labels")) {
+            style.addLayer(
+                symbolLayer("vaisentra-osm-place-labels", DRIVER_OSM_ROAD_SOURCE_ID) {
+                    sourceLayer("place")
+                    filter(
+                        Expression.fromRaw(
+                            """["match",["get","class"],["suburb","quarter","neighbourhood","hamlet","village"],true,false]"""
+                        )
+                    )
+                    textField(osmNameExpression)
+                    textFont(osmLabelFonts)
+                    textSize(11.0)
+                    textColor("#263746")
+                    textHaloColor("#FFFFFF")
+                    textHaloWidth(1.25)
+                    textAllowOverlap(false)
+                    textIgnorePlacement(false)
+                    minZoom(12.0)
+                }
+            )
+        }
+
+        if (!style.styleLayerExists("vaisentra-osm-major-road-labels")) {
+            style.addLayer(
+                symbolLayer("vaisentra-osm-major-road-labels", DRIVER_OSM_ROAD_SOURCE_ID) {
+                    sourceLayer("transportation_name")
+                    filter(
+                        Expression.fromRaw(
+                            """["match",["get","class"],["motorway","trunk","primary","secondary","tertiary"],true,false]"""
+                        )
+                    )
+                    textField(osmNameExpression)
+                    textFont(osmLabelFonts)
+                    textSize(10.5)
+                    textColor("#263746")
+                    textHaloColor("#FFFFFF")
+                    textHaloWidth(1.25)
+                    symbolPlacement(SymbolPlacement.LINE)
+                    symbolSpacing(360.0)
+                    textMaxAngle(45.0)
+                    textAllowOverlap(false)
+                    textIgnorePlacement(false)
+                    minZoom(11.5)
+                }
+            )
+        }
+
+        if (!style.styleLayerExists("vaisentra-osm-local-road-labels")) {
+            style.addLayer(
+                symbolLayer("vaisentra-osm-local-road-labels", DRIVER_OSM_ROAD_SOURCE_ID) {
+                    sourceLayer("transportation_name")
+                    filter(
+                        Expression.fromRaw(
+                            """["match",["get","class"],["minor","service","track","path"],true,false]"""
+                        )
+                    )
+                    textField(osmNameExpression)
+                    textFont(osmLabelFonts)
+                    textSize(9.5)
+                    textColor("#263746")
+                    textHaloColor("#FFFFFF")
+                    textHaloWidth(1.2)
+                    symbolPlacement(SymbolPlacement.LINE)
+                    symbolSpacing(300.0)
+                    textMaxAngle(45.0)
+                    textAllowOverlap(false)
+                    textIgnorePlacement(false)
+                    minZoom(14.0)
+                }
+            )
+        }
+
+        if (!style.styleLayerExists("vaisentra-osm-junction-labels")) {
+            style.addLayer(
+                symbolLayer("vaisentra-osm-junction-labels", DRIVER_OSM_ROAD_SOURCE_ID) {
+                    sourceLayer("transportation_name")
+                    filter(
+                        Expression.fromRaw(
+                            """["==",["get","class"],"motorway_junction"]"""
+                        )
+                    )
+                    textField(osmNameExpression)
+                    textFont(osmLabelFonts)
+                    textSize(10.5)
+                    textColor("#263746")
+                    textHaloColor("#FFFFFF")
+                    textHaloWidth(1.3)
+                    textAllowOverlap(false)
+                    textIgnorePlacement(false)
+                    minZoom(12.0)
+                }
+            )
         }
     }
 }
