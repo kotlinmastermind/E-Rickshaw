@@ -649,13 +649,32 @@
                         minzoom: 12,
                         filter: [
                             'match', ['get', 'class'],
-                            ['suburb', 'quarter', 'neighbourhood', 'hamlet', 'village'],
+                            ['suburb', 'quarter', 'neighbourhood', 'borough', 'hamlet', 'village', 'isolated_dwelling'],
                             true, false
                         ],
                         layout: {
                             ...labelLayout,
                             'text-size': 11,
                             'text-max-width': 10
+                        },
+                        paint: labelPaint
+                    });
+                }
+
+                // Named local POIs at street zoom can expose mapped chowks, landmarks,
+                // markets and other nearby reference points without crowding city views.
+                if (!map.getLayer('vaisentra-osm-poi-labels')) {
+                    map.addLayer({
+                        id: 'vaisentra-osm-poi-labels',
+                        type: 'symbol',
+                        source: sourceId,
+                        'source-layer': 'poi',
+                        minzoom: 16,
+                        filter: ['has', 'name'],
+                        layout: {
+                            ...labelLayout,
+                            'text-size': 9.5,
+                            'text-max-width': 9
                         },
                         paint: labelPaint
                     });
