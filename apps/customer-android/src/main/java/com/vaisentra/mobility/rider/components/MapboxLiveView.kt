@@ -269,7 +269,7 @@ private fun installOsmRoadOverlay(mapView: com.mapbox.maps.MapView, tileTemplate
                     sourceLayer("place")
                     filter(
                         Expression.fromRaw(
-                            """["match",["get","class"],["suburb","quarter","neighbourhood","hamlet","village"],true,false]"""
+                            """["match",["get","class"],["suburb","quarter","neighbourhood","borough","hamlet","village","isolated_dwelling"],true,false]"""
                         )
                     )
                     textField(osmNameExpression)
@@ -281,6 +281,24 @@ private fun installOsmRoadOverlay(mapView: com.mapbox.maps.MapView, tileTemplate
                     textAllowOverlap(false)
                     textIgnorePlacement(false)
                     minZoom(12.0)
+                }
+            )
+        }
+
+        if (!style.styleLayerExists("vaisentra-osm-poi-labels")) {
+            style.addLayer(
+                symbolLayer("vaisentra-osm-poi-labels", OSM_ROAD_SOURCE_ID) {
+                    sourceLayer("poi")
+                    filter(Expression.fromRaw("""["has","name"]"""))
+                    textField(osmNameExpression)
+                    textFont(osmLabelFonts)
+                    textSize(9.5)
+                    textColor("#263746")
+                    textHaloColor("#FFFFFF")
+                    textHaloWidth(1.2)
+                    textAllowOverlap(false)
+                    textIgnorePlacement(false)
+                    minZoom(16.0)
                 }
             )
         }
