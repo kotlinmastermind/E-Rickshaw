@@ -251,6 +251,34 @@ jobs:
               ;;
           esac
 
+      - name: Configure optional production release signing
+        env:
+          RELEASE_KEYSTORE_BASE64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
+          RELEASE_STORE_PASSWORD: ${{ secrets.RELEASE_STORE_PASSWORD }}
+          RELEASE_KEY_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS }}
+          RELEASE_KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [ -z "$RELEASE_KEYSTORE_BASE64" ] && [ -z "$RELEASE_STORE_PASSWORD" ] && [ -z "$RELEASE_KEY_ALIAS" ] && [ -z "$RELEASE_KEY_PASSWORD" ]; then
+            echo "::notice::Production release signing secrets are not configured; prodRelease APKs will remain unsigned."
+            echo "RELEASE_STORE_FILE=" >> "$GITHUB_ENV"
+            echo "RELEASE_SIGNING_CONFIGURED=false" >> "$GITHUB_ENV"
+            exit 0
+          fi
+
+          for name in RELEASE_KEYSTORE_BASE64 RELEASE_STORE_PASSWORD RELEASE_KEY_ALIAS RELEASE_KEY_PASSWORD; do
+            if [ -z "${!name}" ]; then
+              echo "::error::Incomplete release signing configuration: $name is missing."
+              exit 1
+            fi
+          done
+
+          keystore_path="$RUNNER_TEMP/vaisentra-release.keystore"
+          printf '%s' "$RELEASE_KEYSTORE_BASE64" | base64 --decode > "$keystore_path"
+          test -s "$keystore_path"
+          echo "RELEASE_STORE_FILE=$keystore_path" >> "$GITHUB_ENV"
+          echo "RELEASE_SIGNING_CONFIGURED=true" >> "$GITHUB_ENV"
+
       - name: Materialize google-services.json for Android builds
         env:
           CUSTOMER_GOOGLE_SERVICES_JSON: ${{ secrets.CUSTOMER_GOOGLE_SERVICES_JSON }}
@@ -275,6 +303,9 @@ jobs:
         env:
           MAPBOX_DOWNLOADS_TOKEN: ${{ secrets.MAPBOX_DOWNLOADS_TOKEN }}
           MAPBOX_PUBLIC_TOKEN: ${{ secrets.MAPBOX_PUBLIC_TOKEN }}
+          RELEASE_STORE_PASSWORD: ${{ secrets.RELEASE_STORE_PASSWORD }}
+          RELEASE_KEY_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS }}
+          RELEASE_KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
         run: |
           ./gradlew \
             :apps:customer-android:assembleDevDebug \
@@ -317,6 +348,72 @@ jobs:
             cat /tmp/release-apk-sizes.txt
             echo '---'
           } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Verify, checksum, and inspect Android APK signatures
+        run: |
+          set -euo pipefail
+          apksigner="$(find "$ANDROID_HOME/build-tools" -type f -name apksigner | sort -V | tail -n1)"
+          test -x "$apksigner"
+
+          mkdir -p artifacts/android-release artifacts/android-dev-debug
+          : > artifacts/android-release/PRODUCTION-SIGNATURE-STATUS.txt
+          for app in customer-android driver-android; do
+            prod_dir="apps/$app/build/outputs/apk/prod/release"
+            debug_dir="apps/$app/build/outputs/apk/dev/debug"
+            test -n "$(find "$prod_dir" -maxdepth 1 -type f -name '*.apk' -print -quit)" || {
+              echo "::error::No production release APK found for $app"
+              exit 1
+            }
+            test -n "$(find "$debug_dir" -maxdepth 1 -type f -name '*.apk' -print -quit)" || {
+              echo "::error::No Dev Debug APK found for $app"
+              exit 1
+            }
+            for apk in "$prod_dir"/*.apk; do
+              if "$apksigner" verify "$apk" >/dev/null 2>&1; then
+                printf '%s: SIGNED\n' "$apk" | tee -a artifacts/android-release/PRODUCTION-SIGNATURE-STATUS.txt
+              else
+                printf '%s: UNSIGNED - not directly installable\n' "$apk" | tee -a artifacts/android-release/PRODUCTION-SIGNATURE-STATUS.txt
+              fi
+            done
+            for apk in "$debug_dir"/*.apk; do
+              "$apksigner" verify "$apk" >/dev/null
+            done
+          done
+
+          find apps/customer-android/build/outputs/apk/prod/release apps/driver-android/build/outputs/apk/prod/release \
+            -maxdepth 1 -type f -name '*.apk' -print0 | sort -z | xargs -0 sha256sum \
+            > artifacts/android-release/PRODUCTION-SHA256SUMS
+          find apps/customer-android/build/outputs/apk/dev/debug apps/driver-android/build/outputs/apk/dev/debug \
+            -maxdepth 1 -type f -name '*.apk' -print0 | sort -z | xargs -0 sha256sum \
+            > artifacts/android-dev-debug/SHA256SUMS
+
+          cat artifacts/android-release/PRODUCTION-SIGNATURE-STATUS.txt
+          cat artifacts/android-release/PRODUCTION-SHA256SUMS
+          cat artifacts/android-dev-debug/SHA256SUMS
+
+      - name: Upload Customer and Driver installable Dev Debug APKs
+        uses: actions/upload-artifact@v7
+        with:
+          name: android-dev-debug-installable-apks
+          path: |
+            apps/customer-android/build/outputs/apk/dev/debug/*.apk
+            apps/driver-android/build/outputs/apk/dev/debug/*.apk
+            artifacts/android-dev-debug/SHA256SUMS
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Upload Customer and Driver production release APKs with signature status
+        uses: actions/upload-artifact@v7
+        with:
+          name: android-production-release-apks
+          path: |
+            apps/customer-android/build/outputs/apk/prod/release/*.apk
+            apps/driver-android/build/outputs/apk/prod/release/*.apk
+            artifacts/android-release/PRODUCTION-SIGNATURE-STATUS.txt
+            artifacts/android-release/PRODUCTION-SHA256SUMS
+            /tmp/release-apk-sizes.txt
+          if-no-files-found: error
+          retention-days: 14
 
   android-ui-instrumentation-tests:
     # GitHub-hosted Ubuntu runners support KVM; enable it explicitly to avoid slow TCG emulation.
