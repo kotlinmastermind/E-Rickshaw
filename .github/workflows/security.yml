@@ -33,13 +33,16 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           python -m pip install -r backend/requirements.txt
+          python -m pip install -r infra/backup/requirements.txt
           python -m pip install bandit pip-audit
 
       - name: Run Bandit high-severity, high-confidence SAST
-        run: bandit -r backend -ll -ii -f screen
+        run: bandit -r backend infra/backup -ll -ii -f screen
 
       - name: Audit resolved Python runtime dependencies
-        run: pip-audit -r backend/requirements.txt --progress-spinner off
+        run: |
+          pip-audit -r backend/requirements.txt --progress-spinner off
+          pip-audit -r infra/backup/requirements.txt --progress-spinner off
 
   codeql:
     name: CodeQL analysis (${{ matrix.language }})

@@ -2173,14 +2173,10 @@
                         <i data-lucide="shield-check" class="w-6 h-6 text-cyan-glow"></i>
                         Administrative Audit Trail, Security Watchdog & Disaster Recovery
                     </h2>
-                    <p class="text-xs text-slate-400">Tamper-proof before/after state diffs, operator forensic logging &
-                        on-demand snapshots</p>
+                    <p class="text-xs text-slate-400">Tamper-proof before/after state diffs, operator forensic logging & security audit.
+                        Encrypted off-site database recovery is managed by the dedicated PostgreSQL backup worker.</p>
                 </div>
                 <div class="flex items-center gap-2">
-                    <button onclick="triggerDatabaseBackup()"
-                        class="px-3.5 py-1.5 rounded-xl bg-cyan-glow text-black font-extrabold text-xs hover:opacity-90 flex items-center gap-1.5 transition-all shadow-lg shadow-cyan-glow/20">
-                        <i data-lucide="database" class="w-3.5 h-3.5"></i> Trigger Cloud Backup
-                    </button>
                     <button onclick="loadAuditLogsData(); loadSystemHealth();"
                         class="px-3 py-1.5 rounded-xl bg-card border border-border text-xs text-slate-300 hover:text-cyan-glow flex items-center gap-1.5 transition-all">
                         <i data-lucide="refresh-cw" class="w-3.5 h-3.5"></i> Refresh Audit
@@ -2207,9 +2203,9 @@
                     <p id="sys-payment-activity" class="text-[10px] text-slate-500 mt-0.5">Reconciliation: --</p>
                 </div>
                 <div class="glass-card p-4 rounded-2xl border-l-4 border-l-purple-500">
-                    <p class="text-xs text-slate-400 font-medium">Last Point-in-Time Backup</p>
-                    <p id="sys-backup-time" class="text-lg font-bold font-mono text-purple-400 mt-1">Checking...</p>
-                    <p id="sys-backup-meta" class="text-[10px] text-slate-500 mt-0.5">Verifying latest snapshot...</p>
+                    <p class="text-xs text-slate-400 font-medium">Encrypted Backup Worker</p>
+                    <p id="sys-backup-time" class="text-lg font-bold font-mono text-purple-400 mt-1">QA VALIDATION PENDING</p>
+                    <p id="sys-backup-meta" class="text-[10px] text-slate-500 mt-0.5">Verified R2 recovery-point status is not exposed by this Admin panel.</p>
                 </div>
             </div>
 

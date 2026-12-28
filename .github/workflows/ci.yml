@@ -61,6 +61,12 @@ jobs:
         run: |
           python scripts/validate_bihar_district_boundaries.py --check
 
+      - name: Build isolated PostgreSQL backup worker image
+        run: docker build --file infra/backup/Dockerfile --tag vaisentra-backup-worker:ci .
+
+      - name: Exercise real PostgreSQL 18 backup restore in an isolated cluster
+        run: docker run --rm --entrypoint python3 vaisentra-backup-worker:ci /app/self_test_restore.py
+
       - name: Verify PostgreSQL 18 and Redis services
         env:
           DATABASE_URL: "postgresql+asyncpg://erickshaw_test:erickshaw_test_password@127.0.0.1:5432/erickshaw_test_db"
@@ -90,7 +96,7 @@ jobs:
 
       - name: Static security and Google FCM-only checks
         run: |
-          python -m compileall -q backend database
+          python -m compileall -q backend database infra/backup
           python -c "
           import pathlib, sys
           bad = []
