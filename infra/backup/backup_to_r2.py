@@ -230,11 +230,31 @@ def validate_archive_restore(archive_path: Path, work_dir: Path) -> dict[str, in
         if required_result.returncode != 0:
             raise RuntimeError("Isolated restore core-table verification failed.")
         core_table_count = int(required_result.stdout.strip() or "0")
+        policy_result = subprocess.run(
+            [
+                "psql", "-v", "ON_ERROR_STOP=1", "-At", "-d", restore_url,
+                "-c",
+                "SELECT count(*) FROM pg_policies "
+                "WHERE schemaname='public' AND tablename='users' "
+                "AND policyname='users_authenticated_read'",
+            ],
+            env=local_env,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            timeout=60,
+            check=False,
+        )
+        if policy_result.returncode != 0:
+            raise RuntimeError("Isolated restore RLS-policy verification failed.")
+        policy_count = int(policy_result.stdout.strip() or "0")
         if table_count <= 0 or core_table_count != 2:
             raise RuntimeError("Isolated restore did not recreate both required application tables.")
         return {
             "restored_public_tables": table_count,
             "verified_core_tables": ["users", "rides"],
+            "verified_rls_policies": policy_count,
         }
     finally:
         subprocess.run(
