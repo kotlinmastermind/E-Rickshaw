@@ -51,15 +51,17 @@ def safe_subprocess_env() -> dict[str, str]:
 
 def validate_backup_target(environment: str, bucket: str) -> None:
     env = environment.strip().lower()
-    name = bucket.strip().lower()
+    name = bucket.strip()
     if env not in {"qa", "production"}:
         raise ValueError("BACKUP_ENVIRONMENT must be exactly 'qa' or 'production'.")
-    if not name:
-        raise ValueError("R2 backup bucket is required.")
-    if env == "qa" and not name.endswith("-qa"):
-        raise ValueError("QA backups must use a dedicated bucket ending in '-qa'.")
-    if env == "production" and name.endswith("-qa"):
-        raise ValueError("Production backups must never write into a QA bucket.")
+    expected_bucket = {
+        "qa": "vaisentra-database-backups-qa",
+        "production": "vaisentra-database-backups",
+    }[env]
+    if name != expected_bucket:
+        raise ValueError(
+            f"{env.upper()} backups must use the dedicated database-backup bucket."
+        )
 
 
 def parse_database_connection(database_url: str) -> tuple[list[str], dict[str, str]]:
@@ -276,6 +278,7 @@ def validate_archive_restore(archive_path: Path, work_dir: Path) -> dict[str, in
     finally:
         subprocess.run(
             ["pg_ctl", "-D", str(data_dir), "-m", "immediate", "-w", "stop"],
+            env=safe_subprocess_env(),
             stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
