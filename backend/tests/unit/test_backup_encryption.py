@@ -96,14 +96,14 @@ def test_database_url_password_stays_out_of_command_arguments():
     from infra.backup.backup_to_r2 import parse_database_connection
 
     command, env = parse_database_connection(
-        "postgresql+psycopg2://backup_user:p%40ss%3Aword@db.example:6543/erickshaw?sslmode=verify-full"
+        "postgresql+psycopg2://backup_user:p%40ss%3Aword@db.example:5432/erickshaw?sslmode=verify-full"
     )
 
     assert "p@ss:word" not in " ".join(command)
     assert env["PGPASSWORD"] == "p@ss:word"
     assert env["PGSSLMODE"] == "verify-full"
     assert command[command.index("--host") + 1] == "db.example"
-    assert command[command.index("--port") + 1] == "6543"
+    assert command[command.index("--port") + 1] == "5432"
     assert command[command.index("--dbname") + 1] == "erickshaw"
 
 
