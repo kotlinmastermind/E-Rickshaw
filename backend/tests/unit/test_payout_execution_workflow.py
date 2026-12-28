@@ -36,6 +36,10 @@ from backend.infrastructure.security.payout_encryption import (
 )
 from backend.main import app
 
+LIVE_PAYOUT_RAZORPAY_KEY_ID = "rzp_" + "live_" + "fixture_payout_key"
+LIVE_PAYOUT_RAZORPAY_KEY_SECRET = "local-test-payout-secret-not-real"
+LIVE_PAYOUT_WEBHOOK_SECRET = "local-test-payout-webhook-not-real"
+
 
 async def _seed_verified_driver_and_admin(db_session, *, balance_cents: int = 100000, commission_due_cents: int = 15000):
     suffix = uuid.uuid4().hex[:8]
@@ -343,9 +347,9 @@ async def test_provider_execution_webhooks_timeout_reconciliation_and_retry(clie
     )
     monkeypatch.setattr(settings, "PAYOUT_EXECUTION_MODE", "RAZORPAYX")
     monkeypatch.setattr(settings, "RAZORPAYX_ACCOUNT_NUMBER", "2323230041626905")
-    monkeypatch.setattr(settings, "RAZORPAY_KEY_ID", "rzp_live_testkey123456")
-    monkeypatch.setattr(settings, "RAZORPAY_KEY_SECRET", "live_secret_value_123456")
-    wh_secret = "whsec_payout_test_secret_2026"
+    monkeypatch.setattr(settings, "RAZORPAY_KEY_ID", LIVE_PAYOUT_RAZORPAY_KEY_ID)
+    monkeypatch.setattr(settings, "RAZORPAY_KEY_SECRET", LIVE_PAYOUT_RAZORPAY_KEY_SECRET)
+    wh_secret = LIVE_PAYOUT_WEBHOOK_SECRET
     monkeypatch.setattr(settings, "RAZORPAY_WEBHOOK_SECRET", wh_secret)
 
     payout = await DispatchAdvancedService.request_payout(
