@@ -15,6 +15,10 @@ services:
         value: production
       - key: DEBUG
         value: "False"
+      - key: REQUIRE_EDGE_ORIGIN_AUTH
+        value: "true"
+      - key: EDGE_ORIGIN_AUTH_TOKEN
+        sync: false
       - key: PROJECT_NAME
         value: "VAISENTRA MOBILITY"
       - key: API_V1_STR
