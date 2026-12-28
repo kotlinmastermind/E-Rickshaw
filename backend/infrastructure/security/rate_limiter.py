@@ -6,14 +6,43 @@ from typing import Dict, Optional
 from fastapi import Request, HTTPException, status
 from backend.infrastructure.cache.redis_client import redis_client
 from backend.integrations.sms.provider import normalize_e164_phone
+from backend.infrastructure.security.edge_auth import edge_auth_required, is_trusted_edge_request
+
+
+# Cloudflare's published proxied-traffic source ranges. Keep this list aligned
+# with https://www.cloudflare.com/ips/; custom deployments may override it with
+# an explicit comma-separated TRUSTED_PROXY_IPS list.
+_CLOUDFLARE_PROXY_CIDRS = (
+    "103.21.244.0/22",
+    "103.22.200.0/22",
+    "103.31.4.0/22",
+    "104.16.0.0/13",
+    "104.24.0.0/14",
+    "108.162.192.0/18",
+    "131.0.72.0/22",
+    "141.101.64.0/18",
+    "162.158.0.0/15",
+    "172.64.0.0/13",
+    "173.245.48.0/20",
+    "188.114.96.0/20",
+    "190.93.240.0/20",
+    "197.234.240.0/22",
+    "198.41.128.0/17",
+    "2400:cb00::/32",
+    "2405:8100::/32",
+    "2405:b500::/32",
+    "2606:4700::/32",
+    "2803:f800::/32",
+    "2a06:98c0::/29",
+    "2c0f:f248::/32",
+)
 
 
 def _parse_trusted_proxies() -> list[ipaddress._BaseNetwork]:
     raw = os.getenv("TRUSTED_PROXY_IPS", "").strip()
-    if not raw or raw == "*":
-        return []
+    candidates = raw.split(",") if raw else _CLOUDFLARE_PROXY_CIDRS
     networks = []
-    for item in raw.split(","):
+    for item in candidates:
         candidate = item.strip()
         if not candidate:
             continue
@@ -25,9 +54,7 @@ def _parse_trusted_proxies() -> list[ipaddress._BaseNetwork]:
 
 
 def _is_trusted_proxy_ip(ip_str: str) -> bool:
-    raw_setting = os.getenv("TRUSTED_PROXY_IPS", "").strip()
-    if raw_setting == "*":
-        return True
+    # Never treat a wildcard as proof that a request came from a trusted proxy.
     try:
         addr = ipaddress.ip_address(ip_str)
     except ValueError:
@@ -48,6 +75,27 @@ def extract_client_ip(request: Request) -> str:
     client = getattr(request, "client", None)
     direct_ip = getattr(client, "host", None) or "127.0.0.1"
     headers = getattr(request, "headers", None) or {}
+    # On Render, the immediate TCP peer can be Render's own ingress proxy rather
+    # than a Cloudflare edge address. In production, a valid Cloudflare-injected
+    # origin secret is stronger proof of provenance than the peer IP alone.
+    if edge_auth_required() and is_trusted_edge_request(headers):
+        cf_connecting_ip = headers.get("cf-connecting-ip") or headers.get("CF-Connecting-IP")
+        if cf_connecting_ip:
+            try:
+                return str(ipaddress.ip_address(cf_connecting_ip.strip()))
+            except ValueError:
+                pass
+
+    if _is_trusted_proxy_ip(direct_ip):
+        # Cloudflare overwrites CF-Connecting-IP at its edge. Trust it only when
+        # the TCP peer itself belongs to a published Cloudflare proxy range.
+        cf_connecting_ip = headers.get("cf-connecting-ip") or headers.get("CF-Connecting-IP")
+        if cf_connecting_ip:
+            try:
+                return str(ipaddress.ip_address(cf_connecting_ip.strip()))
+            except ValueError:
+                pass
+
     forwarded_for = headers.get("x-forwarded-for") or headers.get("X-Forwarded-For")
     if forwarded_for and _is_trusted_proxy_ip(direct_ip):
         parts = [p.strip() for p in forwarded_for.split(",") if p.strip()]
