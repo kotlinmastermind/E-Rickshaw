@@ -153,7 +153,6 @@ class Settings(BaseSettings):
         "http://10.0.2.2:8000",  # Android Emulator Host
         "https://e-rickshaw-admin.onrender.com",
         "https://e-rickshaw-api.onrender.com",
-        "https://e-rickshaw-z32z.onrender.com",
         "https://vaisentra.github.io"
     ]
 
