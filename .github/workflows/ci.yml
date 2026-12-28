@@ -64,6 +64,9 @@ jobs:
       - name: Build isolated PostgreSQL backup worker image
         run: docker build --file infra/backup/Dockerfile --tag vaisentra-backup-worker:ci .
 
+      - name: Exercise real PostgreSQL 18 backup restore in an isolated cluster
+        run: docker run --rm --entrypoint python3 vaisentra-backup-worker:ci /app/self_test_restore.py
+
       - name: Verify PostgreSQL 18 and Redis services
         env:
           DATABASE_URL: "postgresql+asyncpg://erickshaw_test:erickshaw_test_password@127.0.0.1:5432/erickshaw_test_db"
