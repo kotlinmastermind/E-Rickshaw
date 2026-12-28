@@ -176,8 +176,9 @@ def validate_archive_restore(archive_path: Path, work_dir: Path) -> dict[str, in
         restore_url = f"postgresql://postgres@127.0.0.1:{RESTORE_PORT}/{RESTORE_DATABASE}"
         run_checked(
             [
-                "pg_restore", "--exit-on-error", "--no-owner", "--no-privileges",
-                "--single-transaction", "--dbname", restore_url, str(archive_path),
+                "pg_restore", "--exit-on-error", "--clean", "--if-exists",
+                "--no-owner", "--no-privileges", "--single-transaction",
+                "--dbname", restore_url, str(archive_path),
             ],
             env=local_env,
             timeout=7200,
