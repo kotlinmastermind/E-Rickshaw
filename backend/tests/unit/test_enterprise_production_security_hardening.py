@@ -338,7 +338,7 @@ async def test_webhook_merchant_account_isolation_rejects_foreign_or_conflicting
 
 @pytest.mark.asyncio
 async def test_webhook_rejects_raw_byte_tampering_and_exposes_refund_failed_and_live_flag(monkeypatch):
-    monkeypatch.setattr(settings, "RAZORPAY_KEY_ID", SYNTHETIC_LIVE_RAZORPAY_KEY_ID)
+    monkeypatch.setattr(settings, "RAZORPAY_KEY_ID", SYNTHETIC_TEST_RAZORPAY_KEY_ID)
     monkeypatch.setattr(settings, "RAZORPAY_WEBHOOK_SECRET", SYNTHETIC_RAZORPAY_WEBHOOK_SECRET)
     monkeypatch.setattr(settings, "RAZORPAY_MERCHANT_ACCOUNT_ID", None)
 
