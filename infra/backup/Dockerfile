@@ -16,6 +16,7 @@ RUN python3 -m venv /opt/backup-venv \
 
 COPY infra/backup/encryption.py /app/encryption.py
 COPY infra/backup/backup_to_r2.py /app/backup_to_r2.py
+COPY infra/backup/self_test_restore.py /app/self_test_restore.py
 
 ENV PATH="/opt/backup-venv/bin:/usr/lib/postgresql/18/bin:/usr/bin:/bin" \
     PYTHONUNBUFFERED=1 \
