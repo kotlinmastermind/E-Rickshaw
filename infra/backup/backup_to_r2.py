@@ -41,6 +41,14 @@ def required_env(name: str) -> str:
     return value
 
 
+def safe_subprocess_env() -> dict[str, str]:
+    """Pass only non-secret runtime settings to PostgreSQL child processes."""
+    allowed = ("PATH", "LANG", "LC_ALL", "TMPDIR")
+    environment = {name: os.environ[name] for name in allowed if name in os.environ}
+    environment.setdefault("PATH", os.defpath)
+    return environment
+
+
 def validate_backup_target(environment: str, bucket: str) -> None:
     env = environment.strip().lower()
     name = bucket.strip().lower()
@@ -86,7 +94,7 @@ def parse_database_connection(database_url: str) -> tuple[list[str], dict[str, s
         "--username", unquote(parsed.username),
         "--dbname", unquote(parsed.path.lstrip("/")),
     ]
-    env = os.environ.copy()
+    env = safe_subprocess_env()
     if parsed.password is not None:
         env["PGPASSWORD"] = unquote(parsed.password)
     env["PGSSLMODE"] = sslmode
@@ -95,9 +103,12 @@ def parse_database_connection(database_url: str) -> tuple[list[str], dict[str, s
 
 
 def run_checked(command: list[str], *, env: dict[str, str] | None = None, timeout: int = 7200, stage: str) -> None:
+    process_env = safe_subprocess_env()
+    if env is not None:
+        process_env.update(env)
     result = subprocess.run(
         command,
-        env=env,
+        env=process_env,
         stdin=subprocess.DEVNULL,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
@@ -155,7 +166,7 @@ def validate_archive_restore(archive_path: Path, work_dir: Path) -> dict[str, in
         END
         $roles$;
         """
-        local_env = os.environ.copy()
+        local_env = safe_subprocess_env()
         local_env["PGHOST"] = "127.0.0.1"
         local_env["PGPORT"] = RESTORE_PORT
         local_env["PGUSER"] = "postgres"
