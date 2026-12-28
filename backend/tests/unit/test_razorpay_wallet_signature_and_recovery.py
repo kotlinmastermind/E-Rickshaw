@@ -197,8 +197,8 @@ async def test_test_live_mismatch_and_stale_credential_refresh(db_session, monke
     # Whitespace in env vars is stripped cleanly in Settings & provider refresh
     monkeypatch.setenv("TESTING", "0")
     monkeypatch.setenv("ENVIRONMENT", "development")
-    monkeypatch.setenv("RAZORPAY_KEY_ID", "  rzp_live_FreshKey123456  \n")
-    monkeypatch.setenv("RAZORPAY_KEY_SECRET", "  live_secret_clean_123456  \n")
+    monkeypatch.setenv("RAZORPAY_KEY_ID", f"  {LIVE_RAZORPAY_KEY_ID}  ")
+    monkeypatch.setenv("RAZORPAY_KEY_SECRET", f"  {LIVE_RAZORPAY_KEY_SECRET}  ")
     cfg = Settings(_env_file=None)
     assert cfg.RAZORPAY_KEY_ID == LIVE_RAZORPAY_KEY_ID
     assert cfg.RAZORPAY_KEY_SECRET == LIVE_RAZORPAY_KEY_SECRET
