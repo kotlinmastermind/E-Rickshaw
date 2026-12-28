@@ -63,9 +63,11 @@ def parse_database_connection(database_url: str) -> tuple[list[str], dict[str, s
             break
     parsed = urlsplit(normalised)
     if parsed.scheme not in {"postgresql", "postgres"}:
-        raise ValueError("DATABASE_URL_SYNC must be a PostgreSQL connection URL.")
+        raise ValueError("BACKUP_DATABASE_URL must be a PostgreSQL connection URL.")
     if not parsed.hostname or not parsed.username or not parsed.path.strip("/"):
-        raise ValueError("DATABASE_URL_SYNC is missing host, username, or database name.")
+        raise ValueError("BACKUP_DATABASE_URL is missing host, username, or database name.")
+    if parsed.port == 6543:
+        raise ValueError("BACKUP_DATABASE_URL must not use the Supabase transaction-mode pooler on port 6543.")
 
     query = parse_qs(parsed.query)
     sslmode = (query.get("sslmode") or ["require"])[0].lower()
