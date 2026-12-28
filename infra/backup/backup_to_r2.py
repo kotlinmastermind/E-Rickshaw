@@ -22,7 +22,10 @@ from urllib.parse import parse_qs, unquote, urlsplit
 import boto3
 from botocore.config import Config
 
-from encryption import decrypt_file, encrypt_file, load_backup_keys, parse_backup_key
+try:
+    from .encryption import decrypt_file, encrypt_file, load_backup_keys, parse_backup_key
+except ImportError:  # Running as the standalone Docker entrypoint.
+    from encryption import decrypt_file, encrypt_file, load_backup_keys, parse_backup_key
 
 RESTORE_PORT = "55432"
 RESTORE_DATABASE = "vaisentra_backup_restore_test"
@@ -149,6 +152,10 @@ def validate_archive_restore(archive_path: Path, work_dir: Path) -> dict[str, in
         CREATE OR REPLACE FUNCTION auth.uid() RETURNS uuid LANGUAGE sql STABLE AS 'SELECT NULL::uuid';
         CREATE OR REPLACE FUNCTION auth.role() RETURNS text LANGUAGE sql STABLE AS 'SELECT NULL::text';
         CREATE OR REPLACE FUNCTION auth.jwt() RETURNS jsonb LANGUAGE sql STABLE AS 'SELECT ''{}''::jsonb';
+        -- pg_restore must not fail on the default public schema in a fresh database.
+        DROP SCHEMA IF EXISTS public CASCADE;
+        CREATE SCHEMA public;
+        GRANT ALL ON SCHEMA public TO postgres;
         """
         local_env = os.environ.copy()
         local_env["PGHOST"] = "127.0.0.1"
@@ -194,9 +201,31 @@ def validate_archive_restore(archive_path: Path, work_dir: Path) -> dict[str, in
         if count_result.returncode != 0:
             raise RuntimeError("Isolated restore table verification failed.")
         table_count = int(count_result.stdout.strip() or "0")
-        if table_count <= 0:
-            raise RuntimeError("Isolated restore created no application tables.")
-        return {"restored_public_tables": table_count}
+        required_result = subprocess.run(
+            [
+                "psql", "-v", "ON_ERROR_STOP=1", "-At", "-d", restore_url,
+                "-c",
+                "SELECT count(*) FROM information_schema.tables "
+                "WHERE table_schema='public' AND table_type='BASE TABLE' "
+                "AND table_name IN ('users', 'rides')",
+            ],
+            env=local_env,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            timeout=60,
+            check=False,
+        )
+        if required_result.returncode != 0:
+            raise RuntimeError("Isolated restore core-table verification failed.")
+        core_table_count = int(required_result.stdout.strip() or "0")
+        if table_count <= 0 or core_table_count != 2:
+            raise RuntimeError("Isolated restore did not recreate both required application tables.")
+        return {
+            "restored_public_tables": table_count,
+            "verified_core_tables": ["users", "rides"],
+        }
     finally:
         subprocess.run(
             ["pg_ctl", "-D", str(data_dir), "-m", "immediate", "-w", "stop"],
