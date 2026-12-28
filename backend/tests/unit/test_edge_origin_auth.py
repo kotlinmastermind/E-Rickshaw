@@ -56,7 +56,8 @@ async def test_production_origin_rejects_direct_http_but_keeps_health_check(monk
 
 
 @pytest.mark.asyncio
-async def test_websocket_handshake_rejects_direct_origin(monkeypatch):
+async def test_websocket_handshake_rejects_direct_origin(monkeypatch, caplog):
+    import logging
     from types import SimpleNamespace
     from backend.api.routes.ws import _reject_untrusted_edge
 
@@ -73,9 +74,13 @@ async def test_websocket_handshake_rejects_direct_origin(monkeypatch):
             self.close_code = code
 
     websocket = FakeWebSocket()
-    rejected = await _reject_untrusted_edge(websocket)
+    websocket.url.path = "/ws/" + ("x" * 200) + "\r\nFORGED security event"
+    with caplog.at_level(logging.WARNING, logger="backend.ws"):
+        rejected = await _reject_untrusted_edge(websocket)
     assert rejected is True
     assert websocket.close_code == 1008
+    assert "FORGED security event" not in caplog.text
+    assert "path=" not in caplog.text
 
 
 @pytest.mark.asyncio
