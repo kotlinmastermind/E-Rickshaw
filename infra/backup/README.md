@@ -15,7 +15,8 @@ application schema can be restored before a backup is marked verified.
 - Publishes the object under `vaisentra-backups/{environment}/verified/` only
   after the remote round-trip and restore check pass.
 - Applies a 35-day retention policy to the verified prefix only. Staging objects
-  are removed on successful verification or best-effort cleanup after failure.
+  are removed on successful verification, and stale staging objects older than
+  one day are pruned on the next successful run. Failure cleanup is best-effort.
 
 The worker does **not** dump Supabase-managed internal schemas such as `auth`,
 `storage`, `realtime`, or `extensions`, nor does it back up objects in other
@@ -44,10 +45,16 @@ writes to a bucket ending in `-qa`. Use separate encryption keys for QA and
 Production. Never reuse the Production database URL or backup key in QA.
 
 `BACKUP_DATABASE_URL` must use a direct PostgreSQL endpoint or a **session-mode**
-pooler endpoint suitable for `pg_dump` (not a transaction-mode pooler). Use a
-read-only backup database role with access to all required application tables,
-sequences, policies, and schema objects; the role must be able to create a
-consistent `pg_dump` snapshot. Keep the password in the Render secret value only.
+pooler endpoint suitable for `pg_dump` (not a transaction-mode pooler). Use a dedicated backup database role with access to every required application
+table, sequence, and schema object, and with permission to read rows protected by
+RLS (for example, `BYPASSRLS` where supported, or the database-owner account).
+A role that sees only RLS-filtered rows is not a valid full-backup identity.
+Keep the password in the Render secret value only.
+
+
+Use an R2 API token scoped only to the matching environment's database-backup
+bucket with Object Read, Object Write, Object List, and Object Delete permissions.
+Do not enable public access or attach a CDN domain to this private backup bucket.
 
 The key file format records a non-secret key identifier. During key rotation,
 keep the previous key in `BACKUP_ENCRYPTION_KEY_PREVIOUS` until all backups
