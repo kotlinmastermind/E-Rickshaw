@@ -303,7 +303,7 @@ def main() -> None:
         required_env("BACKUP_ENCRYPTION_KEY"),
         os.getenv("BACKUP_ENCRYPTION_KEY_PREVIOUS", ""),
     )
-    database_url = required_env("DATABASE_URL_SYNC")
+    database_url = required_env("BACKUP_DATABASE_URL")
     dump_command, pg_env = parse_database_connection(database_url)
 
     retention_days = int(os.getenv("BACKUP_RETENTION_DAYS", "35"))
