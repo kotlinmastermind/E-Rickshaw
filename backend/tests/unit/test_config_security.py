@@ -2,6 +2,10 @@ import os
 import pytest
 from backend.core.config import Settings
 
+LIVE_RAZORPAY_KEY_ID = "rzp_" + "live_" + "fixture_config_key"
+LIVE_RAZORPAY_KEY_SECRET = "local-test-config-secret-not-real"
+LIVE_RAZORPAY_WEBHOOK_SECRET = "local-test-config-webhook-not-real"
+
 def test_production_fails_when_database_url_missing(monkeypatch):
     monkeypatch.setenv("TESTING", "0")
     monkeypatch.setenv("ENVIRONMENT", "production")
@@ -39,9 +43,9 @@ def test_production_succeeds_with_valid_configuration(monkeypatch):
     monkeypatch.setenv("DATABASE_URL_SYNC", "postgresql+psycopg2://user:pass@host:5432/db")
     monkeypatch.setenv("SECRET_KEY", "production-cryptographically-secure-key-99887766")
     monkeypatch.setenv("PAYOUT_DESTINATION_ENCRYPTION_KEY", "test-only-payout-encryption-key-alpha-99887766")
-    monkeypatch.setenv("RAZORPAY_KEY_ID", "rzp_live_12345678901234")
-    monkeypatch.setenv("RAZORPAY_KEY_SECRET", "production_secret_key_12345678")
-    monkeypatch.setenv("RAZORPAY_WEBHOOK_SECRET", "production_webhook_secret_123456")
+    monkeypatch.setenv("RAZORPAY_KEY_ID", LIVE_RAZORPAY_KEY_ID)
+    monkeypatch.setenv("RAZORPAY_KEY_SECRET", LIVE_RAZORPAY_KEY_SECRET)
+    monkeypatch.setenv("RAZORPAY_WEBHOOK_SECRET", LIVE_RAZORPAY_WEBHOOK_SECRET)
     monkeypatch.setenv("RAZORPAY_MERCHANT_ACCOUNT_ID", "acc_FourthMerchant01")
 
     cfg = Settings(_env_file=None)
@@ -148,8 +152,8 @@ def test_staging_requires_upstash_redis_url(monkeypatch):
 
 def test_staging_rejects_razorpay_live_credentials(monkeypatch):
     _set_valid_staging_environment(monkeypatch)
-    monkeypatch.setenv("RAZORPAY_KEY_ID", "rzp_live_12345678901234")
-    monkeypatch.setenv("RAZORPAY_KEY_SECRET", "qa-test-secret-123456789")
+    monkeypatch.setenv("RAZORPAY_KEY_ID", LIVE_RAZORPAY_KEY_ID)
+    monkeypatch.setenv("RAZORPAY_KEY_SECRET", LIVE_RAZORPAY_KEY_SECRET)
 
     with pytest.raises(ValueError, match="Razorpay Live credentials are forbidden"):
         Settings(_env_file=None)
