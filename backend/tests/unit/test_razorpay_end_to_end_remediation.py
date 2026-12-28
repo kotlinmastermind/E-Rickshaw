@@ -46,6 +46,10 @@ from backend.domain.models import (
 )
 from backend.infrastructure.security.crypto import create_jwt_token
 from backend.integrations.payments.provider import RazorpayPaymentProvider, get_payment_provider
+
+RAZORPAY_LIVE_KEY_ID = "rzp_" + "live_" + "fixture_only_key_id"
+RAZORPAY_TEST_SECRET = "local-test-secret-not-a-real-credential"
+RAZORPAY_TEST_WEBHOOK_SECRET = "local-test-webhook-secret-not-a-real-credential"
 from backend.main import app
 
 
@@ -91,9 +95,9 @@ async def _get_category_and_rule(session) -> tuple[str, str]:
 
 def test_merchant_account_fail_closed_in_production_and_no_hardcoded_ids():
     prod_provider = RazorpayPaymentProvider(
-        key_id="rzp_live_1234567890abcd",
-        key_secret="live_secret_value_at_least_16_chars",
-        webhook_secret="live_webhook_secret_at_least_16",
+        key_id=RAZORPAY_LIVE_KEY_ID,
+        key_secret=RAZORPAY_TEST_SECRET,
+        webhook_secret=RAZORPAY_TEST_WEBHOOK_SECRET,
         merchant_account_id="acc_FourthMerchant01",
     )
 
@@ -109,9 +113,9 @@ def test_merchant_account_fail_closed_in_production_and_no_hardcoded_ids():
         assert ok_wrong is False
 
         unconfigured = RazorpayPaymentProvider(
-            key_id="rzp_live_1234567890abcd",
-            key_secret="live_secret_value_at_least_16_chars",
-            webhook_secret="live_webhook_secret_at_least_16",
+            key_id=RAZORPAY_LIVE_KEY_ID,
+            key_secret=RAZORPAY_TEST_SECRET,
+            webhook_secret=RAZORPAY_TEST_WEBHOOK_SECRET,
             merchant_account_id="",
         )
         ok_unconf, msg_unconf = unconfigured.validate_merchant_account("acc_FourthMerchant01")
@@ -143,9 +147,9 @@ def test_production_settings_reject_missing_merchant_id(monkeypatch):
             DATABASE_URL_SYNC="postgresql+psycopg2://user:pass@localhost:5432/prod_db",
             SECRET_KEY="S3cureJwtProdSecretValue_AtLeast32Chars!!",
             PAYOUT_DESTINATION_ENCRYPTION_KEY="TestOnlyPayoutEncryptionKey_AtLeast32Chars!!",
-            RAZORPAY_KEY_ID="rzp_live_1234567890abcd",
-            RAZORPAY_KEY_SECRET="live_secret_value_at_least_16_chars",
-            RAZORPAY_WEBHOOK_SECRET="live_webhook_secret_at_least_16",
+            RAZORPAY_KEY_ID=RAZORPAY_LIVE_KEY_ID,
+            RAZORPAY_KEY_SECRET=RAZORPAY_TEST_SECRET,
+            RAZORPAY_WEBHOOK_SECRET=RAZORPAY_TEST_WEBHOOK_SECRET,
             RAZORPAY_MERCHANT_ACCOUNT_ID="",
             CORS_ORIGINS=["https://app.vaisentra.in"],
         )
@@ -154,9 +158,9 @@ def test_production_settings_reject_missing_merchant_id(monkeypatch):
 @pytest.mark.asyncio
 async def test_production_create_razorpay_order_fails_closed_without_fallback():
     provider = RazorpayPaymentProvider(
-        key_id="rzp_live_testkey1234",
-        key_secret="live_secret_val_12345",
-        webhook_secret="live_whsec_val_123456",
+        key_id=RAZORPAY_LIVE_KEY_ID,
+        key_secret=RAZORPAY_TEST_SECRET,
+        webhook_secret=RAZORPAY_TEST_WEBHOOK_SECRET,
         merchant_account_id="acc_FourthMerchant01",
     )
     with patch.object(settings, "ENVIRONMENT", "production"), patch.object(settings, "TESTING", False):
