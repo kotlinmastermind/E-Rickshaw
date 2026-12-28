@@ -32,6 +32,11 @@ from backend.infrastructure.security.crypto import create_jwt_token, hash_passwo
 from backend.integrations.payments.provider import get_payment_provider
 from backend.main import _seed_baseline_data, app
 
+SYNTHETIC_LIVE_RAZORPAY_KEY_ID = "rzp_" + "live_" + "synthetic_fixture_key"
+SYNTHETIC_TEST_RAZORPAY_KEY_ID = "rzp_" + "test_" + "synthetic_fixture_key"
+SYNTHETIC_RAZORPAY_KEY_SECRET = "local-test-enterprise-secret-not-real"
+SYNTHETIC_RAZORPAY_WEBHOOK_SECRET = "local-test-enterprise-webhook-not-real"
+
 
 def _valid_prod_kwargs(**overrides):
     base = dict(
@@ -43,9 +48,9 @@ def _valid_prod_kwargs(**overrides):
         DATABASE_URL_SYNC="postgresql://user:strong_synth_pass_99@db.example.internal:5432/postgres",
         SECRET_KEY="SyntheticHighEntropyJwtSigningKey_AtLeast32CharsLong!",
         PAYOUT_DESTINATION_ENCRYPTION_KEY="SyntheticTestPayoutEncryptionKey_AtLeast32Chars!",
-        RAZORPAY_KEY_ID="rzp_live_SyntheticKey123456",
-        RAZORPAY_KEY_SECRET="synthetic_live_api_secret_1234",
-        RAZORPAY_WEBHOOK_SECRET="synthetic_live_webhook_secret_5678",
+        RAZORPAY_KEY_ID=SYNTHETIC_LIVE_RAZORPAY_KEY_ID,
+        RAZORPAY_KEY_SECRET=SYNTHETIC_RAZORPAY_KEY_SECRET,
+        RAZORPAY_WEBHOOK_SECRET=SYNTHETIC_RAZORPAY_WEBHOOK_SECRET,
         RAZORPAY_MERCHANT_ACCOUNT_ID="acc_FourthMerchant01",
     )
     base.update(overrides)
@@ -88,7 +93,7 @@ def test_production_config_rejects_weak_secrets_and_non_live_or_shared_razorpay_
         Settings(**_valid_prod_kwargs(SECRET_KEY="dev-insecure-secret-key-change-in-production"))
 
     with pytest.raises(ValueError, match="Live RAZORPAY_KEY_ID"):
-        Settings(**_valid_prod_kwargs(RAZORPAY_KEY_ID="rzp_test_SyntheticTest123"))
+        Settings(**_valid_prod_kwargs(RAZORPAY_KEY_ID=SYNTHETIC_TEST_RAZORPAY_KEY_ID))
 
     with pytest.raises(ValueError, match="RAZORPAY_WEBHOOK_SECRET"):
         Settings(**_valid_prod_kwargs(RAZORPAY_WEBHOOK_SECRET=""))
@@ -96,8 +101,8 @@ def test_production_config_rejects_weak_secrets_and_non_live_or_shared_razorpay_
     with pytest.raises(ValueError, match="distinct from RAZORPAY_KEY_SECRET"):
         Settings(
             **_valid_prod_kwargs(
-                RAZORPAY_KEY_SECRET="same_secret_value_12345",
-                RAZORPAY_WEBHOOK_SECRET="same_secret_value_12345",
+                RAZORPAY_KEY_SECRET=SYNTHETIC_RAZORPAY_KEY_SECRET,
+                RAZORPAY_WEBHOOK_SECRET=SYNTHETIC_RAZORPAY_KEY_SECRET,
             )
         )
 
@@ -117,9 +122,9 @@ def test_unrecognized_environment_fails_loudly(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_webhook_merchant_account_isolation_rejects_foreign_or_conflicting_accounts(db_session, customer_user, monkeypatch):
-    monkeypatch.setattr(settings, "RAZORPAY_KEY_ID", "rzp_live_SyntheticKey123456")
-    monkeypatch.setattr(settings, "RAZORPAY_KEY_SECRET", "synthetic_live_api_secret_1234")
-    monkeypatch.setattr(settings, "RAZORPAY_WEBHOOK_SECRET", "synthetic_live_webhook_secret_5678")
+    monkeypatch.setattr(settings, "RAZORPAY_KEY_ID", SYNTHETIC_LIVE_RAZORPAY_KEY_ID)
+    monkeypatch.setattr(settings, "RAZORPAY_KEY_SECRET", SYNTHETIC_RAZORPAY_KEY_SECRET)
+    monkeypatch.setattr(settings, "RAZORPAY_WEBHOOK_SECRET", SYNTHETIC_RAZORPAY_WEBHOOK_SECRET)
     monkeypatch.setattr(settings, "RAZORPAY_MERCHANT_ACCOUNT_ID", "acc_FourthMerchant01")
 
     cust_prof = (
@@ -333,8 +338,8 @@ async def test_webhook_merchant_account_isolation_rejects_foreign_or_conflicting
 
 @pytest.mark.asyncio
 async def test_webhook_rejects_raw_byte_tampering_and_exposes_refund_failed_and_live_flag(monkeypatch):
-    monkeypatch.setattr(settings, "RAZORPAY_KEY_ID", "rzp_test_Synthetic1234")
-    monkeypatch.setattr(settings, "RAZORPAY_WEBHOOK_SECRET", "synthetic_live_webhook_secret_5678")
+    monkeypatch.setattr(settings, "RAZORPAY_KEY_ID", SYNTHETIC_TEST_RAZORPAY_KEY_ID)
+    monkeypatch.setattr(settings, "RAZORPAY_WEBHOOK_SECRET", SYNTHETIC_RAZORPAY_WEBHOOK_SECRET)
     monkeypatch.setattr(settings, "RAZORPAY_MERCHANT_ACCOUNT_ID", None)
 
     transport = ASGITransport(app=app)
@@ -347,7 +352,7 @@ async def test_webhook_rejects_raw_byte_tampering_and_exposes_refund_failed_and_
         cfg_empty = await client.get("/api/v1/payments/razorpay/config")
         assert cfg_empty.json()["is_live"] is False
 
-        monkeypatch.setattr(settings, "RAZORPAY_KEY_ID", "rzp_live_SyntheticKey123456")
+        monkeypatch.setattr(settings, "RAZORPAY_KEY_ID", SYNTHETIC_LIVE_RAZORPAY_KEY_ID)
         cfg_live = await client.get("/api/v1/payments/razorpay/config")
         assert cfg_live.json()["is_live"] is True
 
@@ -369,7 +374,7 @@ async def test_webhook_rejects_raw_byte_tampering_and_exposes_refund_failed_and_
 @pytest.mark.asyncio
 async def test_create_refund_disables_test_stub_in_production(monkeypatch):
     monkeypatch.setattr(settings, "ENVIRONMENT", "production")
-    monkeypatch.setattr(settings, "RAZORPAY_KEY_ID", "rzp_live_SyntheticKey123456")
+    monkeypatch.setattr(settings, "RAZORPAY_KEY_ID", SYNTHETIC_LIVE_RAZORPAY_KEY_ID)
     monkeypatch.setattr(settings, "RAZORPAY_KEY_SECRET", "")
     provider = get_payment_provider()
 

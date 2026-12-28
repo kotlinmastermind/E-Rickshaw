@@ -1,0 +1,215 @@
+name: Security Scans
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  schedule:
+    - cron: "17 3 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  python-security:
+    name: Python SAST and dependency audit
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout full history
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Set up pinned Python runtime
+        uses: actions/setup-python@v7
+        with:
+          python-version-file: .python-version
+          cache: pip
+
+      - name: Install runtime and security scanners
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r backend/requirements.txt
+          python -m pip install bandit pip-audit
+
+      - name: Run Bandit high-severity, high-confidence SAST
+        run: bandit -r backend -ll -ii -f screen
+
+      - name: Audit resolved Python runtime dependencies
+        run: pip-audit -r backend/requirements.txt --progress-spinner off
+
+  codeql:
+    name: CodeQL analysis (${{ matrix.language }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      actions: read
+      contents: read
+      security-events: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - language: python
+            build-mode: none
+          - language: java-kotlin
+            build-mode: manual
+          - language: javascript-typescript
+            build-mode: none
+          - language: actions
+            build-mode: none
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Set up JDK 17 for Kotlin extraction
+        if: matrix.language == 'java-kotlin'
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: "17"
+          cache: gradle
+
+      - name: Grant Gradle wrapper execute permission
+        if: matrix.language == 'java-kotlin'
+        run: chmod +x gradlew
+
+      - name: Verify Android build credentials
+        if: matrix.language == 'java-kotlin'
+        env:
+          MAPBOX_DOWNLOADS_TOKEN: ${{ secrets.MAPBOX_DOWNLOADS_TOKEN }}
+          MAPBOX_PUBLIC_TOKEN: ${{ secrets.MAPBOX_PUBLIC_TOKEN }}
+        run: |
+          test -n "$MAPBOX_DOWNLOADS_TOKEN" || { echo "::error::MAPBOX_DOWNLOADS_TOKEN is required for Kotlin dependency resolution."; exit 1; }
+          case "$MAPBOX_PUBLIC_TOKEN" in
+            pk.*) ;;
+            *) echo "::error::MAPBOX_PUBLIC_TOKEN must be a public pk. token."; exit 1 ;;
+          esac
+
+      - name: Materialize non-production Firebase build config
+        if: matrix.language == 'java-kotlin'
+        env:
+          CUSTOMER_GOOGLE_SERVICES_JSON: ${{ secrets.CUSTOMER_GOOGLE_SERVICES_JSON }}
+          DRIVER_GOOGLE_SERVICES_JSON: ${{ secrets.DRIVER_GOOGLE_SERVICES_JSON }}
+        run: |
+          if [ ! -f apps/customer-android/google-services.json ]; then
+            if [ -n "$CUSTOMER_GOOGLE_SERVICES_JSON" ]; then
+              printf '%s' "$CUSTOMER_GOOGLE_SERVICES_JSON" > apps/customer-android/google-services.json
+            else
+              cp apps/customer-android/google-services.json.example apps/customer-android/google-services.json
+            fi
+          fi
+          if [ ! -f apps/driver-android/google-services.json ]; then
+            if [ -n "$DRIVER_GOOGLE_SERVICES_JSON" ]; then
+              printf '%s' "$DRIVER_GOOGLE_SERVICES_JSON" > apps/driver-android/google-services.json
+            else
+              cp apps/driver-android/google-services.json.example apps/driver-android/google-services.json
+            fi
+          fi
+
+      - name: Initialize CodeQL
+        uses: github/codeql-action/init@v4
+        with:
+          languages: ${{ matrix.language }}
+          build-mode: ${{ matrix.build-mode }}
+          queries: security-extended
+
+      - name: Build Android modules for Kotlin CodeQL extraction
+        if: matrix.language == 'java-kotlin'
+        env:
+          MAPBOX_DOWNLOADS_TOKEN: ${{ secrets.MAPBOX_DOWNLOADS_TOKEN }}
+          MAPBOX_PUBLIC_TOKEN: ${{ secrets.MAPBOX_PUBLIC_TOKEN }}
+        run: |
+          ./gradlew \
+            :apps:customer-android:assembleDevDebug \
+            :apps:driver-android:assembleDevDebug \
+            --no-daemon
+
+      - name: Analyze repository
+        uses: github/codeql-action/analyze@v4
+        with:
+          category: "/language:${{ matrix.language }}"
+
+  secret-scanning:
+    name: Scan newly introduced commits for secrets
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - name: Checkout full history
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Scan only commits introduced by this change
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_REF: ${{ github.base_ref }}
+          EVENT_BEFORE: ${{ github.event.before }}
+        run: |
+          if [ "$EVENT_NAME" = "pull_request" ]; then
+            range="origin/$BASE_REF..HEAD"
+          elif [ -n "$EVENT_BEFORE" ] && [ "$EVENT_BEFORE" != "0000000000000000000000000000000000000000" ]; then
+            range="$EVENT_BEFORE..HEAD"
+          else
+            range="HEAD^..HEAD"
+          fi
+          docker run --rm \
+            -v "$PWD:/repo" \
+            ghcr.io/gitleaks/gitleaks@sha256:c00b6bd0aeb3071cbcb79009cb16a60dd9e0a7c60e2be9ab65d25e6bc8abbb7f \
+            git --redact --no-banner \
+              --log-opts="$range" \
+              --report-format json \
+              --report-path /repo/gitleaks-new-commits.json \
+              /repo
+
+      - name: Upload redacted new-commit report
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: gitleaks-new-commits
+          path: gitleaks-new-commits.json
+          if-no-files-found: warn
+          retention-days: 14
+
+  historical-secret-inventory:
+    name: Full Git history secret inventory
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout full history
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Scan all Git history without exposing secret values
+        run: |
+          docker run --rm \
+            -v "$PWD:/repo" \
+            ghcr.io/gitleaks/gitleaks@sha256:c00b6bd0aeb3071cbcb79009cb16a60dd9e0a7c60e2be9ab65d25e6bc8abbb7f \
+            git --redact --no-banner --verbose \
+              --report-format json \
+              --report-path /repo/gitleaks-history.json \
+              /repo
+
+      - name: Upload redacted full-history inventory
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: gitleaks-full-history-inventory
+          path: gitleaks-history.json
+          if-no-files-found: warn
+          retention-days: 30
+
+  # Dependabot updates pip, Gradle and Actions weekly. The GitHub
+  # Dependency Review API is unavailable while this repository's
+  # Dependency Graph feature is disabled; pip-audit remains enforced above.

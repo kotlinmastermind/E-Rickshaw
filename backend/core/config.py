@@ -136,6 +136,11 @@ class Settings(BaseSettings):
     STORAGE_LOCAL_DIR: str = "./uploads/documents"
     STORAGE_MAX_FILE_SIZE_BYTES: int = 5 * 1024 * 1024  # 5 MB
 
+    # Require a Cloudflare-injected secret header before serving production traffic.
+    # Health checks remain exempt; HTTP and WebSocket routes share this policy.
+    REQUIRE_EDGE_ORIGIN_AUTH: bool = os.getenv("REQUIRE_EDGE_ORIGIN_AUTH", "false").lower() in ("1", "true", "yes")
+    EDGE_ORIGIN_AUTH_TOKEN: Optional[str] = os.getenv("EDGE_ORIGIN_AUTH_TOKEN", None)
+
     # Staging CORS: comma-separated exact HTTPS origins; never use wildcard domains.
     CORS_ALLOWED_ORIGINS: Optional[str] = None
 
@@ -148,7 +153,6 @@ class Settings(BaseSettings):
         "http://10.0.2.2:8000",  # Android Emulator Host
         "https://e-rickshaw-admin.onrender.com",
         "https://e-rickshaw-api.onrender.com",
-        "https://e-rickshaw-z32z.onrender.com",
         "https://vaisentra.github.io"
     ]
 
@@ -251,6 +255,10 @@ class Settings(BaseSettings):
                     raise ValueError("Production R2 configuration must not point at QA buckets.")
             if self.DEBUG:
                 raise ValueError("CRITICAL CONFIGURATION ERROR: DEBUG must be False in production.")
+            if self.REQUIRE_EDGE_ORIGIN_AUTH and len((self.EDGE_ORIGIN_AUTH_TOKEN or "").strip()) < 64:
+                raise ValueError(
+                    "CRITICAL CONFIGURATION ERROR: EDGE_ORIGIN_AUTH_TOKEN must contain at least 64 characters when edge origin authentication is enabled."
+                )
             if self.ACCESS_TOKEN_EXPIRE_MINUTES < 1 or self.ACCESS_TOKEN_EXPIRE_MINUTES > 60:
                 raise ValueError(
                     "CRITICAL CONFIGURATION ERROR: ACCESS_TOKEN_EXPIRE_MINUTES must be between 1 and 60 in production."

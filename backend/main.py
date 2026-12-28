@@ -443,6 +443,16 @@ def _is_sensitive_file_path(path: str) -> bool:
 async def reject_sensitive_file_paths(request: Request, call_next):
     """Never let an unknown-path SPA fallback turn a secret-file probe into HTTP 200."""
     if _is_sensitive_file_path(request.url.path):
+        try:
+            from backend.infrastructure.security.security_events import emit_security_event
+
+            emit_security_event(
+                request,
+                event_type="sensitive_path_probe",
+                status_code=404,
+            )
+        except Exception:
+            logger.exception("Failed to emit sensitive-path security event")
         return JSONResponse(
             status_code=404,
             content={"detail": "Not Found"},
@@ -486,11 +496,33 @@ ADMIN_CSP_HEADER = (
 def _apply_security_headers(request: Request, response) -> None:
     response.headers.setdefault("X-Content-Type-Options", "nosniff")
     response.headers.setdefault("X-Frame-Options", "DENY")
+    response.headers.setdefault("X-Permitted-Cross-Domain-Policies", "none")
     response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
+
+    # HSTS is emitted only in managed environments. Browsers ignore it over
+    # plain HTTP; one year is used without includeSubDomains until every
+    # subdomain has been independently verified for HTTPS.
+    if settings.ENVIRONMENT in {"production", "staging"}:
+        response.headers.setdefault(
+            "Strict-Transport-Security", "max-age=31536000"
+        )
+
     path = request.url.path
     content_type = (response.headers.get("content-type") or "").lower()
     if "text/html" in content_type and not path.startswith(("/docs", "/redoc", "/track/share")):
         response.headers.setdefault("Content-Security-Policy", ADMIN_CSP_HEADER)
+
+    # Authentication, administration, KYC, document and payment responses
+    # contain account or personal data and must never be stored by shared caches.
+    sensitive_path = (
+        path.startswith(("/api/v1/auth", "/api/v1/admin", "/api/v1/payments"))
+        or "/kyc" in path
+        or "/documents" in path
+    )
+    if sensitive_path:
+        response.headers.setdefault("Cache-Control", "no-store, private")
+        response.headers.setdefault("Pragma", "no-cache")
+
     rl_headers = getattr(request.state, "rate_limit_headers", None)
     if isinstance(rl_headers, dict):
         for k, v in rl_headers.items():
@@ -499,8 +531,52 @@ def _apply_security_headers(request: Request, response) -> None:
 # Feature 455 & 467: Request correlation ID & route latency tracking middleware
 @app.middleware("http")
 async def correlation_and_telemetry_middleware(request: Request, call_next):
-    correlation_id = request.headers.get("X-Correlation-ID") or request.headers.get("X-Request-ID") or f"corr-{uuid.uuid4().hex[:12]}"
+    supplied_correlation_id = (
+        request.headers.get("X-Correlation-ID")
+        or request.headers.get("X-Request-ID")
+        or ""
+    ).strip()
+    # Never reflect unbounded or control-character-bearing client values into logs.
+    correlation_id = (
+        supplied_correlation_id
+        if 1 <= len(supplied_correlation_id) <= 64
+        and supplied_correlation_id.isascii()
+        and all(ch.isalnum() or ch in "-_." for ch in supplied_correlation_id)
+        else f"corr-{uuid.uuid4().hex[:12]}"
+    )
+    request.state.correlation_id = correlation_id
     start_time = time.perf_counter()
+
+    from backend.infrastructure.security.edge_auth import (
+        EDGE_AUTH_HEALTH_PATHS,
+        is_trusted_edge_request,
+    )
+    if (
+        request.url.path not in EDGE_AUTH_HEALTH_PATHS
+        and not is_trusted_edge_request(request.headers)
+    ):
+        try:
+            from backend.infrastructure.security.security_events import emit_security_event
+
+            emit_security_event(
+                request,
+                event_type="untrusted_origin_request",
+                status_code=403,
+                severity="high",
+            )
+        except Exception:
+            logger.exception("Failed to emit untrusted-origin security event")
+        denied_response = JSONResponse(
+            status_code=403,
+            content={"detail": "Request must pass through the trusted edge."},
+            headers={
+                "X-Correlation-ID": correlation_id,
+                "Cache-Control": "no-store",
+            },
+        )
+        _apply_security_headers(request, denied_response)
+        return denied_response
+
     try:
         response = await call_next(request)
     except Exception as exc:
@@ -514,7 +590,7 @@ async def correlation_and_telemetry_middleware(request: Request, call_next):
             )
         except Exception:
             pass
-        return JSONResponse(
+        error_response = JSONResponse(
             status_code=500,
             content={
                 "error": {
@@ -531,6 +607,26 @@ async def correlation_and_telemetry_middleware(request: Request, call_next):
                 "X-Content-Type-Options": "nosniff",
             }
         )
+        _apply_security_headers(request, error_response)
+        return error_response
+    if response.status_code in {401, 403, 429}:
+        try:
+            from backend.infrastructure.security.security_events import emit_security_event
+
+            event_type = {
+                401: "authentication_failure",
+                403: "authorization_denied",
+                429: "rate_limit_exceeded",
+            }[response.status_code]
+            emit_security_event(
+                request,
+                event_type=event_type,
+                status_code=response.status_code,
+            )
+        except Exception:
+            # Security telemetry must not make the application unavailable.
+            logger.exception("Failed to emit security event (corr=%s)", correlation_id)
+
     duration_ms = (time.perf_counter() - start_time) * 1000.0
     response.headers["X-Correlation-ID"] = correlation_id
     response.headers["X-Response-Time-Ms"] = f"{duration_ms:.2f}"

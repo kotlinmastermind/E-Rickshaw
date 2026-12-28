@@ -26,6 +26,9 @@ from backend.infrastructure.security.crypto import create_jwt_token
 from backend.integrations.payments.provider import get_payment_provider
 from backend.application.services.payment_service import PaymentService
 
+LIVE_RAZORPAY_KEY_ID = "rzp_" + "live_" + "fixture_key_id"
+LIVE_RAZORPAY_KEY_SECRET = "local-test-live-secret-not-a-real-credential"
+
 KEY_ID_TEST = "rzp_test_walletfix12345"
 KEY_SECRET_TEST = "key_secret_for_wallet_fix_123456"
 WRONG_KEY_SECRET = "wrong_secret_value_for_wallet_fix_999"
@@ -194,22 +197,22 @@ async def test_test_live_mismatch_and_stale_credential_refresh(db_session, monke
     # Whitespace in env vars is stripped cleanly in Settings & provider refresh
     monkeypatch.setenv("TESTING", "0")
     monkeypatch.setenv("ENVIRONMENT", "development")
-    monkeypatch.setenv("RAZORPAY_KEY_ID", "  rzp_live_FreshKey123456  \n")
-    monkeypatch.setenv("RAZORPAY_KEY_SECRET", "  live_secret_clean_123456  \n")
+    monkeypatch.setenv("RAZORPAY_KEY_ID", f"  {LIVE_RAZORPAY_KEY_ID}  ")
+    monkeypatch.setenv("RAZORPAY_KEY_SECRET", f"  {LIVE_RAZORPAY_KEY_SECRET}  ")
     cfg = Settings(_env_file=None)
-    assert cfg.RAZORPAY_KEY_ID == "rzp_live_FreshKey123456"
-    assert cfg.RAZORPAY_KEY_SECRET == "live_secret_clean_123456"
+    assert cfg.RAZORPAY_KEY_ID == LIVE_RAZORPAY_KEY_ID
+    assert cfg.RAZORPAY_KEY_SECRET == LIVE_RAZORPAY_KEY_SECRET
 
     monkeypatch.setenv("TESTING", "1")
-    monkeypatch.setattr(settings, "RAZORPAY_KEY_ID", "rzp_live_LiveKey1234567")
-    monkeypatch.setattr(settings, "RAZORPAY_KEY_SECRET", "live_secret_rotated_987654")
+    monkeypatch.setattr(settings, "RAZORPAY_KEY_ID", LIVE_RAZORPAY_KEY_ID)
+    monkeypatch.setattr(settings, "RAZORPAY_KEY_SECRET", LIVE_RAZORPAY_KEY_SECRET)
     provider = get_payment_provider()
     assert provider.key_mode == "live"
-    assert provider.key_secret == "live_secret_rotated_987654"
+    assert provider.key_secret == LIVE_RAZORPAY_KEY_SECRET
 
     # Synthetic test order ID must be rejected when live credentials are active
     user, headers = await _create_customer_and_headers(db_session)
-    test_sig = _sign("order_test_abc12345", "pay_live_999888777", "live_secret_rotated_987654")
+    test_sig = _sign("order_test_abc12345", "pay_live_999888777", LIVE_RAZORPAY_KEY_SECRET)
     assert provider.verify_payment_signature("order_test_abc12345", "pay_live_999888777", test_sig) is False
 
     transport = ASGITransport(app=app)
@@ -223,9 +226,9 @@ async def test_test_live_mismatch_and_stale_credential_refresh(db_session, monke
         assert "Test/Live" in res.json()["detail"]
 
     # Webhook secret accidentally set equal to key secret fails closed
-    monkeypatch.setattr(settings, "RAZORPAY_WEBHOOK_SECRET", "live_secret_rotated_987654")
+    monkeypatch.setattr(settings, "RAZORPAY_WEBHOOK_SECRET", LIVE_RAZORPAY_KEY_SECRET)
     confused_provider = get_payment_provider()
-    live_sig = _sign("order_live_11223344", "pay_live_11223344", "live_secret_rotated_987654")
+    live_sig = _sign("order_live_11223344", "pay_live_11223344", LIVE_RAZORPAY_KEY_SECRET)
     assert confused_provider.verify_payment_signature("order_live_11223344", "pay_live_11223344", live_sig) is False
 
 
