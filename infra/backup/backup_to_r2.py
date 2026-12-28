@@ -235,13 +235,14 @@ def validate_archive_restore(archive_path: Path, work_dir: Path) -> dict[str, in
         if required_result.returncode != 0:
             raise RuntimeError("Isolated restore core-table verification failed.")
         core_table_count = int(required_result.stdout.strip() or "0")
-        policy_result = subprocess.run(
+        rls_result = subprocess.run(
             [
                 "psql", "-v", "ON_ERROR_STOP=1", "-At", "-d", restore_url,
                 "-c",
-                "SELECT count(*) FROM pg_policies "
-                "WHERE schemaname='public' AND tablename='users' "
-                "AND policyname='users_authenticated_read'",
+                "SELECT count(*) FROM pg_class AS c "
+                "JOIN pg_namespace AS n ON n.oid = c.relnamespace "
+                "WHERE n.nspname='public' AND c.relname IN ('users', 'rides') "
+                "AND c.relkind IN ('r', 'p') AND c.relrowsecurity",
             ],
             env=local_env,
             stdin=subprocess.DEVNULL,
@@ -251,15 +252,15 @@ def validate_archive_restore(archive_path: Path, work_dir: Path) -> dict[str, in
             timeout=60,
             check=False,
         )
-        if policy_result.returncode != 0:
-            raise RuntimeError("Isolated restore RLS-policy verification failed.")
-        policy_count = int(policy_result.stdout.strip() or "0")
-        if table_count <= 0 or core_table_count != 2:
-            raise RuntimeError("Isolated restore did not recreate both required application tables.")
+        if rls_result.returncode != 0:
+            raise RuntimeError("Isolated restore RLS verification failed.")
+        rls_table_count = int(rls_result.stdout.strip() or "0")
+        if table_count <= 0 or core_table_count != 2 or rls_table_count != 2:
+            raise RuntimeError("Isolated restore did not recreate both core tables with RLS enabled.")
         return {
             "restored_public_tables": table_count,
             "verified_core_tables": ["users", "rides"],
-            "verified_rls_policies": policy_count,
+            "verified_rls_tables": ["users", "rides"],
         }
     finally:
         subprocess.run(
