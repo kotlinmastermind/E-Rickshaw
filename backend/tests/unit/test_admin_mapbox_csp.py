@@ -100,3 +100,53 @@ async def test_admin_application_assets_are_served_as_same_origin_static_files()
     assert script_response.status_code == 200
     assert "window.switchTab = switchTab;" in script_response.text
     assert style_response.status_code == 200
+
+
+def test_managed_environment_security_headers_and_sensitive_cache_policy(monkeypatch):
+    from starlette.requests import Request
+    from starlette.responses import Response
+    from backend.main import _apply_security_headers
+
+    monkeypatch.setattr(settings, "ENVIRONMENT", "production")
+    scope = {
+        "type": "http",
+        "http_version": "1.1",
+        "method": "GET",
+        "scheme": "https",
+        "path": "/api/v1/admin/audit-logs",
+        "raw_path": b"/api/v1/admin/audit-logs",
+        "query_string": b"",
+        "headers": [],
+        "client": ("127.0.0.1", 1234),
+        "server": ("api.example.test", 443),
+    }
+    response = Response(content="{}", media_type="application/json")
+    _apply_security_headers(Request(scope), response)
+
+    assert response.headers["strict-transport-security"] == "max-age=31536000"
+    assert response.headers["x-permitted-cross-domain-policies"] == "none"
+    assert response.headers["cache-control"] == "no-store, private"
+    assert response.headers["pragma"] == "no-cache"
+
+
+def test_development_environment_does_not_emit_hsts(monkeypatch):
+    from starlette.requests import Request
+    from starlette.responses import Response
+    from backend.main import _apply_security_headers
+
+    monkeypatch.setattr(settings, "ENVIRONMENT", "development")
+    scope = {
+        "type": "http",
+        "http_version": "1.1",
+        "method": "GET",
+        "scheme": "http",
+        "path": "/health/live",
+        "raw_path": b"/health/live",
+        "query_string": b"",
+        "headers": [],
+        "client": ("127.0.0.1", 1234),
+        "server": ("testserver", 80),
+    }
+    response = Response(content="{}", media_type="application/json")
+    _apply_security_headers(Request(scope), response)
+    assert "strict-transport-security" not in response.headers
