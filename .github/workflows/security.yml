@@ -65,7 +65,7 @@ jobs:
           category: "/language:python"
 
   secret-scanning:
-    name: Secret leak detection
+    name: Scan newly introduced commits for secrets
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -77,24 +77,66 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Scan full Git history with Gitleaks CLI
+      - name: Scan only commits introduced by this change
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          if [ "$EVENT_NAME" = "pull_request" ]; then
+            range="origin/$BASE_REF..HEAD"
+          else
+            range="HEAD^..HEAD"
+          fi
+          docker run --rm \
+            -v "$PWD:/repo" \
+            ghcr.io/gitleaks/gitleaks:latest \
+            git --redact --no-banner \
+              --log-opts="$range" \
+              --report-format json \
+              --report-path /repo/gitleaks-new-commits.json \
+              /repo
+
+      - name: Upload redacted new-commit report
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: gitleaks-new-commits
+          path: gitleaks-new-commits.json
+          if-no-files-found: warn
+          retention-days: 14
+
+  historical-secret-inventory:
+    name: Full Git history secret inventory
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout full history
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Scan all Git history without exposing secret values
         run: |
           docker run --rm \
             -v "$PWD:/repo" \
             ghcr.io/gitleaks/gitleaks:latest \
             git --redact --no-banner --verbose \
               --report-format json \
-              --report-path /repo/gitleaks-report.json \
+              --report-path /repo/gitleaks-history.json \
               /repo
 
-      - name: Upload redacted Gitleaks report
+      - name: Upload redacted full-history inventory
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: gitleaks-redacted-report
-          path: gitleaks-report.json
+          name: gitleaks-full-history-inventory
+          path: gitleaks-history.json
           if-no-files-found: warn
-          retention-days: 7
+          retention-days: 30
 
   # Dependabot updates pip, Gradle and Actions weekly. The GitHub
   # Dependency Review API is unavailable while this repository's
