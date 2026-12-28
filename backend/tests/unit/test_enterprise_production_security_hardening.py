@@ -102,7 +102,7 @@ def test_production_config_rejects_weak_secrets_and_non_live_or_shared_razorpay_
         Settings(
             **_valid_prod_kwargs(
                 RAZORPAY_KEY_SECRET=SYNTHETIC_RAZORPAY_KEY_SECRET,
-                RAZORPAY_WEBHOOK_SECRET=SYNTHETIC_RAZORPAY_WEBHOOK_SECRET,
+                RAZORPAY_WEBHOOK_SECRET=SYNTHETIC_RAZORPAY_KEY_SECRET,
             )
         )
 
