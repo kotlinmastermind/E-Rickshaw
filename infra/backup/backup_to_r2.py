@@ -68,6 +68,9 @@ def parse_database_connection(database_url: str) -> tuple[list[str], dict[str, s
         raise ValueError("DATABASE_URL_SYNC is missing host, username, or database name.")
 
     query = parse_qs(parsed.query)
+    sslmode = (query.get("sslmode") or ["require"])[0].lower()
+    if sslmode not in {"require", "verify-ca", "verify-full"}:
+        raise ValueError("BACKUP_DATABASE_URL must enforce TLS with sslmode=require, verify-ca, or verify-full.")
     command = [
         "pg_dump",
         "--no-password",
@@ -84,7 +87,7 @@ def parse_database_connection(database_url: str) -> tuple[list[str], dict[str, s
     env = os.environ.copy()
     if parsed.password is not None:
         env["PGPASSWORD"] = unquote(parsed.password)
-    env["PGSSLMODE"] = (query.get("sslmode") or ["require"])[0]
+    env["PGSSLMODE"] = sslmode
     env["PGAPPNAME"] = "vaisentra-offsite-backup"
     return command, env
 
