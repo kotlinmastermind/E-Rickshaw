@@ -20,6 +20,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlsplit
 
 import boto3
+from boto3.s3.transfer import TransferConfig
 from botocore.config import Config
 
 try:
@@ -378,14 +379,22 @@ def main() -> None:
             remote_restore_result = validate_archive_restore(decrypted_path, work_dir)
 
             CURRENT_STAGE = "publish verified R2 backup"
-            client.copy_object(
-                Bucket=bucket,
-                Key=final_key,
-                CopySource={"Bucket": bucket, "Key": staging_key},
-                MetadataDirective="REPLACE",
-                Metadata={**extra_args["Metadata"], "restore_validation": "passed"},
-                ContentType=extra_args["ContentType"],
-                CacheControl=extra_args["CacheControl"],
+            client.copy(
+                {"Bucket": bucket, "Key": staging_key},
+                bucket,
+                final_key,
+                ExtraArgs={
+                    "MetadataDirective": "REPLACE",
+                    "Metadata": {**extra_args["Metadata"], "restore_validation": "passed"},
+                    "ContentType": extra_args["ContentType"],
+                    "CacheControl": extra_args["CacheControl"],
+                },
+                Config=TransferConfig(
+                    multipart_threshold=64 * 1024 * 1024,
+                    multipart_chunksize=64 * 1024 * 1024,
+                    max_concurrency=2,
+                    use_threads=True,
+                ),
             )
             client.delete_object(Bucket=bucket, Key=staging_key)
         except Exception:
@@ -399,8 +408,10 @@ def main() -> None:
         cleanup_status = "passed"
         try:
             deleted = prune_expired_backups(client, bucket, final_prefix, retention_days)
+            stale_staging_deleted = prune_expired_backups(client, bucket, staging_prefix, 1)
         except Exception:
             deleted = 0
+            stale_staging_deleted = 0
             cleanup_status = "warning"
 
         print(json.dumps({
@@ -417,6 +428,7 @@ def main() -> None:
             "r2_round_trip": "passed",
             "retention_cleanup": cleanup_status,
             "expired_objects_deleted": deleted,
+            "stale_staging_objects_deleted": stale_staging_deleted,
             "retention_days": retention_days,
         }, sort_keys=True))
 
