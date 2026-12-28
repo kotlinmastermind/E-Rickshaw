@@ -84,11 +84,15 @@ def test_backup_target_environment_isolated_from_other_environment():
     validate_backup_target("qa", "vaisentra-database-backups-qa")
     validate_backup_target("production", "vaisentra-database-backups")
 
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="dedicated database-backup bucket"):
         validate_backup_target("qa", "vaisentra-database-backups")
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="dedicated database-backup bucket"):
+        validate_backup_target("qa", "other-database-backups-qa")
+    with pytest.raises(ValueError, match="dedicated database-backup bucket"):
         validate_backup_target("production", "vaisentra-database-backups-qa")
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="dedicated database-backup bucket"):
+        validate_backup_target("production", "vaisentra-public-assets")
+    with pytest.raises(ValueError, match="BACKUP_ENVIRONMENT"):
         validate_backup_target("development", "vaisentra-database-backups-dev")
 
 
