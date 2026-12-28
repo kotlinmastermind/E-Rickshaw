@@ -56,13 +56,11 @@ jobs:
       - name: Initialize CodeQL
         uses: github/codeql-action/init@v4
         with:
-          languages: python
+          languages: python, java-kotlin, javascript-typescript, actions
           queries: security-extended
 
       - name: Analyze repository
         uses: github/codeql-action/analyze@v4
-        with:
-          category: "/language:python"
 
   secret-scanning:
     name: Scan newly introduced commits for secrets
@@ -82,15 +80,18 @@ jobs:
         env:
           EVENT_NAME: ${{ github.event_name }}
           BASE_REF: ${{ github.base_ref }}
+          EVENT_BEFORE: ${{ github.event.before }}
         run: |
           if [ "$EVENT_NAME" = "pull_request" ]; then
             range="origin/$BASE_REF..HEAD"
+          elif [ -n "$EVENT_BEFORE" ] && [ "$EVENT_BEFORE" != "0000000000000000000000000000000000000000" ]; then
+            range="$EVENT_BEFORE..HEAD"
           else
             range="HEAD^..HEAD"
           fi
           docker run --rm \
             -v "$PWD:/repo" \
-            ghcr.io/gitleaks/gitleaks:latest \
+            ghcr.io/gitleaks/gitleaks@sha256:c00b6bd0aeb3071cbcb79009cb16a60dd9e0a7c60e2be9ab65d25e6bc8abbb7f \
             git --redact --no-banner \
               --log-opts="$range" \
               --report-format json \
@@ -123,7 +124,7 @@ jobs:
         run: |
           docker run --rm \
             -v "$PWD:/repo" \
-            ghcr.io/gitleaks/gitleaks:latest \
+            ghcr.io/gitleaks/gitleaks@sha256:c00b6bd0aeb3071cbcb79009cb16a60dd9e0a7c60e2be9ab65d25e6bc8abbb7f \
             git --redact --no-banner --verbose \
               --report-format json \
               --report-path /repo/gitleaks-history.json \
