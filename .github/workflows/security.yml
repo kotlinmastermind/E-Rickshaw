@@ -42,18 +42,31 @@ jobs:
         run: pip-audit -r backend/requirements.txt --progress-spinner off
 
   codeql:
-    name: CodeQL multi-language analysis
+    name: CodeQL analysis (${{ matrix.language }})
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     permissions:
       actions: read
       contents: read
       security-events: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - language: python
+            build-mode: none
+          - language: java-kotlin
+            build-mode: manual
+          - language: javascript-typescript
+            build-mode: none
+          - language: actions
+            build-mode: none
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
 
       - name: Set up JDK 17 for Kotlin extraction
+        if: matrix.language == 'java-kotlin'
         uses: actions/setup-java@v5
         with:
           distribution: temurin
@@ -61,9 +74,11 @@ jobs:
           cache: gradle
 
       - name: Grant Gradle wrapper execute permission
+        if: matrix.language == 'java-kotlin'
         run: chmod +x gradlew
 
       - name: Verify Android build credentials
+        if: matrix.language == 'java-kotlin'
         env:
           MAPBOX_DOWNLOADS_TOKEN: ${{ secrets.MAPBOX_DOWNLOADS_TOKEN }}
           MAPBOX_PUBLIC_TOKEN: ${{ secrets.MAPBOX_PUBLIC_TOKEN }}
@@ -75,6 +90,7 @@ jobs:
           esac
 
       - name: Materialize non-production Firebase build config
+        if: matrix.language == 'java-kotlin'
         env:
           CUSTOMER_GOOGLE_SERVICES_JSON: ${{ secrets.CUSTOMER_GOOGLE_SERVICES_JSON }}
           DRIVER_GOOGLE_SERVICES_JSON: ${{ secrets.DRIVER_GOOGLE_SERVICES_JSON }}
@@ -97,11 +113,12 @@ jobs:
       - name: Initialize CodeQL
         uses: github/codeql-action/init@v4
         with:
-          languages: python, java-kotlin, javascript-typescript, actions
-          build-mode: manual
+          languages: ${{ matrix.language }}
+          build-mode: ${{ matrix.build-mode }}
           queries: security-extended
 
       - name: Build Android modules for Kotlin CodeQL extraction
+        if: matrix.language == 'java-kotlin'
         env:
           MAPBOX_DOWNLOADS_TOKEN: ${{ secrets.MAPBOX_DOWNLOADS_TOKEN }}
           MAPBOX_PUBLIC_TOKEN: ${{ secrets.MAPBOX_PUBLIC_TOKEN }}
@@ -113,6 +130,8 @@ jobs:
 
       - name: Analyze repository
         uses: github/codeql-action/analyze@v4
+        with:
+          category: "/language:${{ matrix.language }}"
 
   secret-scanning:
     name: Scan newly introduced commits for secrets
