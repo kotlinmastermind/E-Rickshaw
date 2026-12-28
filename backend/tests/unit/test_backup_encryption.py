@@ -76,3 +76,39 @@ def test_backup_authentication_detects_tampering(tmp_path):
 def test_key_rotation_list_rejects_duplicates_and_accepts_previous():
     keys = load_backup_keys("05" * 32, "05" * 32 + "," + "06" * 32)
     assert len(keys) == 2
+
+
+def test_backup_target_environment_isolated_from_other_environment():
+    from infra.backup.backup_to_r2 import validate_backup_target
+
+    validate_backup_target("qa", "vaisentra-database-backups-qa")
+    validate_backup_target("production", "vaisentra-database-backups")
+
+    with pytest.raises(ValueError):
+        validate_backup_target("qa", "vaisentra-database-backups")
+    with pytest.raises(ValueError):
+        validate_backup_target("production", "vaisentra-database-backups-qa")
+    with pytest.raises(ValueError):
+        validate_backup_target("development", "vaisentra-database-backups-dev")
+
+
+def test_database_url_password_stays_out_of_command_arguments():
+    from infra.backup.backup_to_r2 import parse_database_connection
+
+    command, env = parse_database_connection(
+        "postgresql+psycopg2://backup_user:p%40ss%3Aword@db.example:6543/erickshaw?sslmode=verify-full"
+    )
+
+    assert "p@ss:word" not in " ".join(command)
+    assert env["PGPASSWORD"] == "p@ss:word"
+    assert env["PGSSLMODE"] == "verify-full"
+    assert command[command.index("--host") + 1] == "db.example"
+    assert command[command.index("--port") + 1] == "6543"
+    assert command[command.index("--dbname") + 1] == "erickshaw"
+
+
+def test_database_url_rejects_non_postgresql_scheme():
+    from infra.backup.backup_to_r2 import parse_database_connection
+
+    with pytest.raises(ValueError):
+        parse_database_connection("sqlite:///not-a-postgres-database.db")
