@@ -82,7 +82,19 @@ jobs:
           docker run --rm \
             -v "$PWD:/repo" \
             ghcr.io/gitleaks/gitleaks:latest \
-            git --redact --no-banner /repo
+            git --redact --no-banner --verbose \
+              --report-format json \
+              --report-path /repo/gitleaks-report.json \
+              /repo
+
+      - name: Upload redacted Gitleaks report
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: gitleaks-redacted-report
+          path: gitleaks-report.json
+          if-no-files-found: warn
+          retention-days: 7
 
   # Dependabot updates pip, Gradle and Actions weekly. The GitHub
   # Dependency Review API is unavailable while this repository's
