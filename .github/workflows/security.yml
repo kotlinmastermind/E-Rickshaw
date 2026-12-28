@@ -42,7 +42,7 @@ jobs:
         run: pip-audit -r backend/requirements.txt --progress-spinner off
 
   codeql:
-    name: CodeQL Python analysis
+    name: CodeQL multi-language analysis
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
