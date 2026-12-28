@@ -95,3 +95,8 @@ async def test_websocket_handshake_accepts_valid_edge_token(monkeypatch):
             raise AssertionError("valid origin token must not close the websocket")
 
     assert await _reject_untrusted_edge(FakeWebSocket()) is False
+
+
+def test_retired_render_api_origin_is_not_cors_allowed():
+    assert "https://e-rickshaw-z32z.onrender.com" not in settings.BACKEND_CORS_ORIGINS
+    assert "https://e-rickshaw-qa-api-5gdv.onrender.com" not in settings.BACKEND_CORS_ORIGINS
