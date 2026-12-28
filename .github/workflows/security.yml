@@ -77,11 +77,12 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Scan for committed credentials and tokens
-        uses: gitleaks/gitleaks-action@v3
-        env:
-          GITHUB_TOKEN: \${{ secrets.GITHUB_TOKEN }}
-          GITLEAKS_ENABLE_COMMENTS: "false"
+      - name: Scan full Git history with Gitleaks CLI
+        run: |
+          docker run --rm \
+            -v "$PWD:/repo" \
+            ghcr.io/gitleaks/gitleaks:latest \
+            git --redact --no-banner /repo
 
   # Dependabot updates pip, Gradle and Actions weekly. The GitHub
   # Dependency Review API is unavailable while this repository's
