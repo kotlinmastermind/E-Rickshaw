@@ -1,6 +1,6 @@
 # Production runtime dependencies only. Test and GIS tooling live in requirements-dev.txt.
 fastapi>=0.110.0
-uvicorn[standard]>=0.28.0
+uvicorn[standard]>=0.58.0
 pydantic>=2.6.0
 pydantic-settings>=2.2.0
 sqlalchemy[asyncio]>=2.0.28
