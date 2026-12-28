@@ -6,8 +6,9 @@ Admin SPA, FastAPI backend, PostgreSQL/Supabase, Redis, Cloudflare and Render.
 ## Applied controls
 
 - Cloudflare zone vaisentratechnologies.in is configured for Full (Strict) TLS.
-- Cloudflare Always Use HTTPS is enabled. All seven DNS records observed during the
-  2026-12-28 security change were proxied through Cloudflare.
+- Cloudflare Always Use HTTPS is enabled. The production apex, www and api DNS records
+  are proxied through Cloudflare. The zone minimum TLS version is 1.2, TLS 1.3 is
+  enabled, and the SSL mode is Full (Strict).
 - The zone-level http_request_firewall_managed entry point now executes the
   Cloudflare Managed Free Ruleset on incoming requests. This is the Free-plan managed
   ruleset, not the full paid Cloudflare Managed Ruleset or an on-premises network IPS.
@@ -29,15 +30,18 @@ Admin SPA, FastAPI backend, PostgreSQL/Supabase, Redis, Cloudflare and Render.
   This permits accurate IP-scoped Redis limits behind Render's ingress without allowing
   direct-origin callers to spoof forwarded-client-IP headers.
 - The existing Cloudflare-managed L7 DDoS ruleset is present on the zone.
-- FastAPI now emits HSTS in production/staging, disables caching for authentication,
-  admin, payment, KYC and document responses, and records structured security events
-  for 401, 403 and 429 responses.
+- Cloudflare edge HSTS is enabled for one year with includeSubDomains and preload
+  disabled; X-Content-Type-Options nosniff is enabled. FastAPI also emits HSTS in
+  production/staging, disables caching for authentication, admin, payment, KYC and
+  document responses, and records structured security events for 401, 403 and 429.
 - The existing application already has JWT-backed active-session checks and revocation,
   role/permission enforcement, TOTP administrator MFA enrollment, Redis rate limiting,
   sensitive-field encryption helpers, PII redaction, private R2 document storage and
   RLS migration checks. These controls still require deployment and end-to-end verification.
-- GitHub Actions now runs Python Bandit SAST, pip-audit, CodeQL, Gitleaks and PR dependency
-  review. Dependabot checks Python, Gradle and Actions dependencies weekly.
+- GitHub Actions blocks on Python Bandit SAST, pip-audit, CodeQL and Gitleaks scans of
+  newly introduced commits. A separate scheduled/manual Gitleaks job inventories the
+  full history. GitHub Dependency Review is unavailable until the repository Dependency
+  Graph is enabled; Dependabot checks Python, Gradle and Actions dependencies weekly.
 - A manual OWASP ZAP baseline workflow is provided for the exact QA API host only. It
   performs passive baseline checks; it is not an active penetration test.
 
