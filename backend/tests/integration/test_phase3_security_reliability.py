@@ -10,7 +10,6 @@ from backend.infrastructure.security.encryption import (
     redact_sensitive_dict
 )
 from backend.infrastructure.telemetry.crash_reporter import crash_reporter
-from backend.application.services.backup_service import DatabaseBackupService
 
 @pytest.mark.asyncio
 async def test_data_encryption_and_pii_redaction():
@@ -172,22 +171,6 @@ async def test_telemetry_crash_reporting_and_test_crash_endpoint():
         app.dependency_overrides.pop(get_current_admin, None)
 
 @pytest.mark.asyncio
-async def test_database_backup_and_isolated_restore_verification():
-    service = DatabaseBackupService()
-    snapshot = service.generate_snapshot(trigger_source="AUTOMATED_TEST")
-
-    assert snapshot["filename"].startswith(("sqlite_snapshot_", "pg_snapshot_"))
-    assert snapshot["size_bytes"] > 0
-    assert len(snapshot["sha256_checksum"]) == 64
-    assert snapshot["test_restore_passed"] is True
-    assert snapshot["validation_report"]["sandbox_test_status"] == "PASSED"
-
-    # List backups
-    backups = service.list_backups()
-    assert len(backups) >= 1
-    assert backups[0]["status"] == "VERIFIED_VALID"
-
-@pytest.mark.asyncio
 async def test_admin_reports_and_audit_logs(db_session):
     transport = ASGITransport(app=app)
 
@@ -243,13 +226,12 @@ async def test_admin_reports_and_audit_logs(db_session):
             assert "total_count" in audit_data
             assert "logs" in audit_data
 
-            # 3. Admin Backups API
+            # 3. Legacy API-local backup endpoints are retired; they must not claim local files are verified.
             backups_resp = await client.get("/api/v1/admin/backups", headers=admin_headers)
-            assert backups_resp.status_code == 200
-            assert len(backups_resp.json()) >= 1
+            assert backups_resp.status_code == 410
+            assert "dedicated PostgreSQL 18 worker" in backups_resp.json()["detail"]
 
             trigger_resp = await client.post("/api/v1/admin/backups/trigger", headers=admin_headers)
-            assert trigger_resp.status_code == 200
-            assert trigger_resp.json()["test_restore_passed"] is True
+            assert trigger_resp.status_code == 410
         finally:
             app.dependency_overrides.pop(get_current_admin, None)
