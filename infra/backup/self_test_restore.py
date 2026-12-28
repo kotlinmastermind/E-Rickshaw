@@ -57,15 +57,12 @@ def main() -> None:
         env["PGUSER"] = "postgres"
         try:
             schema_sql = """
-            CREATE ROLE authenticated NOLOGIN;
-            CREATE SCHEMA auth;
-            CREATE FUNCTION auth.uid() RETURNS uuid LANGUAGE sql STABLE AS 'SELECT NULL::uuid';
             CREATE TABLE public.users (id text PRIMARY KEY);
             CREATE TABLE public.rides (id text PRIMARY KEY);
+            -- The production public schema is backend-only and policy-free:
+            -- enabling RLS with no policies intentionally denies client-role access.
             ALTER TABLE public.users ENABLE ROW LEVEL SECURITY;
-            CREATE POLICY users_authenticated_read
-              ON public.users FOR SELECT TO authenticated
-              USING (auth.uid() IS NULL);
+            ALTER TABLE public.rides ENABLE ROW LEVEL SECURITY;
             INSERT INTO public.users (id) VALUES ('self-test-user');
             INSERT INTO public.rides (id) VALUES ('self-test-ride');
             """
@@ -86,13 +83,13 @@ def main() -> None:
             result = validate_archive_restore(archive_path, work_dir)
             if result.get("verified_core_tables") != ["users", "rides"]:
                 raise RuntimeError("Self-test restore did not verify both core tables.")
-            if result.get("verified_rls_policies") != 1:
-                raise RuntimeError("Self-test restore did not recreate the RLS policy.")
+            if result.get("verified_rls_tables") != ["users", "rides"]:
+                raise RuntimeError("Self-test restore did not recreate RLS on both core tables.")
             print(json.dumps({
                 "status": "passed",
                 "restored_public_tables": result["restored_public_tables"],
                 "verified_core_tables": result["verified_core_tables"],
-                "verified_rls_policies": result["verified_rls_policies"],
+                "verified_rls_tables": result["verified_rls_tables"],
             }, sort_keys=True))
         finally:
             subprocess.run(
