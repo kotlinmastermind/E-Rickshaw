@@ -2,6 +2,8 @@
 # This worker never runs inside the customer-facing API process.
 FROM postgres:18-bookworm
 
+USER root
+
 RUN apt-get update \
     && apt-get install -y --no-install-recommends python3 python3-venv postgresql-contrib-18 ca-certificates \
     && rm -rf /var/lib/apt/lists/*
