@@ -140,3 +140,10 @@ leave or a device is lost.
 - [ ] OWASP ZAP passive scan run against QA; findings triaged.
 - [ ] Off-host encrypted backups and isolated PostgreSQL restore drill verified.
 - [ ] Incident response owner, escalation contacts and recovery operators assigned.
+## Git secret-scan scope and historical triage
+
+- Pull requests and pushes run blocking Gitleaks scans only over commits introduced by that change (`base..HEAD` for PRs). This prevents unrelated historical findings from masking a newly introduced credential.
+- A separate scheduled/manual job scans the complete repository history and uploads a redacted inventory. Historical matches are not silently allowlisted or removed from the report.
+- The first full-history inventory on 2026-12-28 reported 52 candidate findings across commits dated 2026-10-26 through 2026-12-03: 10 matched the GCP API-key detector and 42 matched the generic API-key detector. None originated in the layered-hardening PR commits. Gitleaks redacted every Secret field in the artifact.
+- These are candidates, not yet confirmed active credentials. An owner must validate each candidate in its provider console without copying values into chat, issues, or logs. Revoke/rotate confirmed live backend, payment, Mapbox secret, or service-account credentials; restrict Google/Firebase client keys by API and Android package/SHA, and restrict Mapbox public tokens by scope/origin. Test fixtures and intentionally public client identifiers should be documented as reviewed findings, not used to dismiss unrelated keys.
+- Do not add a broad Gitleaks allowlist or baseline until each finding is classified and any exposed active credential has been rotated. Gitleaks reports are temporary (7–30 day artifact retention); never upload unredacted reports.
