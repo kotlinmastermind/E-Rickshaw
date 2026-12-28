@@ -30,7 +30,7 @@ Each deployment must use its own values and bucket:
 | Variable | QA | Production |
 |---|---|---|
 | `BACKUP_ENVIRONMENT` | `qa` | `production` |
-| `DATABASE_URL_SYNC` | QA PostgreSQL URL | Production PostgreSQL URL |
+| `BACKUP_DATABASE_URL` | QA direct/session-pooler PostgreSQL URL | Production direct/session-pooler PostgreSQL URL |
 | `R2_ACCOUNT_ID` | Cloudflare account ID | Cloudflare account ID |
 | `R2_ACCESS_KEY_ID` | QA-scoped R2 key | Production-scoped R2 key |
 | `R2_SECRET_ACCESS_KEY` | QA secret | Production secret |
@@ -42,6 +42,12 @@ Each deployment must use its own values and bucket:
 The worker refuses QA writes to a non-`-qa` bucket and refuses Production
 writes to a bucket ending in `-qa`. Use separate encryption keys for QA and
 Production. Never reuse the Production database URL or backup key in QA.
+
+`BACKUP_DATABASE_URL` must use a direct PostgreSQL endpoint or a **session-mode**
+pooler endpoint suitable for `pg_dump` (not a transaction-mode pooler). Use a
+read-only backup database role with access to all required application tables,
+sequences, policies, and schema objects; the role must be able to create a
+consistent `pg_dump` snapshot. Keep the password in the Render secret value only.
 
 The key file format records a non-secret key identifier. During key rotation,
 keep the previous key in `BACKUP_ENCRYPTION_KEY_PREVIOUS` until all backups
