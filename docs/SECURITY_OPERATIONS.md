@@ -1,0 +1,142 @@
+# Vaisentra Security Operations
+
+This document records layered controls for the Customer Android app, Driver Android app,
+Admin SPA, FastAPI backend, PostgreSQL/Supabase, Redis, Cloudflare and Render.
+
+## Applied controls
+
+- Cloudflare zone vaisentratechnologies.in is configured for Full (Strict) TLS.
+- Cloudflare Always Use HTTPS is enabled. All seven DNS records observed during the
+  2026-12-28 security change were proxied through Cloudflare.
+- The zone-level http_request_firewall_managed entry point now executes the
+  Cloudflare Managed Free Ruleset on incoming requests. This is the Free-plan managed
+  ruleset, not the full paid Cloudflare Managed Ruleset or an on-premises network IPS.
+- A request-header transform rule now injects a high-entropy origin-authentication
+  header for the proxied production apex, www and api hostnames. The matching secret
+  and enforcement flag are stored in the Production Render environment with deploy
+  disabled; the next production deployment of this code activates enforcement. Once
+  active, direct Render-origin HTTP and WebSocket requests are rejected, except the
+  minimal /health/live platform check. The edge header value is never placed in source
+  control or ordinary application logs.
+- A custom Cloudflare firewall rule blocks common secret-file, VCS, WordPress and
+  framework-exploit probe paths (for example .env/.git, phpMyAdmin, wp-login/xmlrpc,
+  PHPUnit and actuator/env paths) before they reach the origin. The expression passed
+  Cloudflare validate-only/dry-run before it was enabled.
+- Backend client-IP resolution trusts Cloudflare CF-Connecting-IP only when the direct
+  peer is inside Cloudflare's published IPv4/IPv6 proxy ranges, or when the per-request
+  origin-authentication secret has already verified that Cloudflare injected the request.
+  A custom TRUSTED_PROXY_IPS list overrides the ranges; wildcard trust is rejected.
+  This permits accurate IP-scoped Redis limits behind Render's ingress without allowing
+  direct-origin callers to spoof forwarded-client-IP headers.
+- The existing Cloudflare-managed L7 DDoS ruleset is present on the zone.
+- FastAPI now emits HSTS in production/staging, disables caching for authentication,
+  admin, payment, KYC and document responses, and records structured security events
+  for 401, 403 and 429 responses.
+- The existing application already has JWT-backed active-session checks and revocation,
+  role/permission enforcement, TOTP administrator MFA enrollment, Redis rate limiting,
+  sensitive-field encryption helpers, PII redaction, private R2 document storage and
+  RLS migration checks. These controls still require deployment and end-to-end verification.
+- GitHub Actions now runs Python Bandit SAST, pip-audit, CodeQL, Gitleaks and PR dependency
+  review. Dependabot checks Python, Gradle and Actions dependencies weekly.
+- A manual OWASP ZAP baseline workflow is provided for the exact QA API host only. It
+  performs passive baseline checks; it is not an active penetration test.
+
+## Security event schema
+
+The backend writes one-line JSON records prefixed with SECURITY_EVENT. Events include
+event_type, severity, timestamp, response status, HTTP method, path (without query
+string), client IP, user ID when already authenticated, user agent and correlation ID.
+
+The event logger intentionally excludes request bodies, authorization headers, cookies,
+OTP values, tokens and query parameters. Configure a Render log drain and Cloudflare
+Logpush/Security Events export to forward these records to a separately managed SIEM.
+Central SIEM ingestion, retention, alert routing and on-call acknowledgement are not
+automatically enabled by this repository change.
+
+Recommended alerts:
+- repeated authentication_failure from the same IP or account;
+- repeated authorization_denied against Admin, KYC, finance or document endpoints;
+- spikes in rate_limit_exceeded;
+- changes to administrator roles, MFA configuration, payment credentials or backup settings;
+- Cloudflare WAF blocks and DDoS mitigations.
+
+## Endpoint and corporate-device controls
+
+Render is a managed application platform. Do not attempt to install a desktop EDR agent
+inside its managed runtime. Install and centrally manage EDR on every company-owned
+developer, administrator and finance workstation (for example Microsoft Defender for
+Endpoint), enable disk encryption (BitLocker on Windows), automatic OS/browser updates,
+screen lock and least-privilege local accounts. Revoke devices and sessions when staff
+leave or a device is lost.
+
+## Live Render configuration findings (2026-12-28)
+
+- The QA and main E-Rickshaw web services both expose an inbound Render allowlist of
+  0.0.0.0/0. Render IP allowlisting has not been changed. Production bypass protection
+  is instead staged with the Cloudflare-injected secret header and application guard;
+  it becomes effective only after the next production deploy. QA remains separately
+  reachable at its Render hostname until the same control is enabled for the QA branch.
+- The Cloudflare DNS snapshot showed api.vaisentratechnologies.in, the apex and www
+  pointing at e-rickshaw-z32z.onrender.com. Render identifies that URL as the main-branch
+  E-Rickshaw service; the separate QA service is e-rickshaw-qa-api-5gdv.onrender.com.
+  Do not change the CNAME or disable the Render subdomain until the custom-domain
+  attachment and production traffic target have been verified.
+- Render environment-variable name inspection (values were not read) found
+  DATA_ENCRYPTION_KEY present on the main E-Rickshaw service but absent on the QA
+  service. Do not create/rotate the QA key blindly: existing QA ciphertext may be using
+  the previous SECRET_KEY-derived fallback. Migrate/re-encrypt QA data before switching.
+
+## Required production configuration checks
+
+1. Confirm the production DATA_ENCRYPTION_KEY is at least 32 strong, non-placeholder
+   characters. Provision a different dedicated key for QA only after a migration plan.
+   Preserve existing keys during rotation; re-encrypt data before retiring an old key.
+   The current helper falls back to SECRET_KEY when the dedicated key is absent, so
+   verify the configured key before declaring field encryption production-ready.
+2. Verify each KYC/driver document object is in a private bucket and is retrievable only
+   after API authorization via short-lived signed URLs. Public CDN hostnames must never
+   serve private KYC, driver, ride or backup objects.
+3. Keep QA and Production database, Redis, R2 buckets, API credentials and encryption keys
+   separate. Do not copy production records into QA.
+4. The current backup service writes local snapshots. Its PostgreSQL check validates the
+   dump archive listing; this is not a full restore into an isolated PostgreSQL instance.
+   Before calling DR complete, implement off-host encrypted backup upload to the private
+   database-backups R2 bucket, then schedule a real isolated pg_restore drill and record
+   the measured RPO/RTO. Do not treat a local Render filesystem as durable backup storage.
+5. Verify Cloudflare origin protection: the Render origin should not remain publicly
+   usable to bypass Cloudflare. Use a supported origin allowlist or Cloudflare Tunnel only
+   after confirming Render networking compatibility and preserving health checks.
+6. Verify the live DNS target for api.vaisentratechnologies.in before production release.
+   A DNS snapshot on 2026-12-28 showed it pointed to e-rickshaw-z32z.onrender.com;
+   DNS was deliberately not changed during this security rollout.
+
+## Incident response checklist
+
+1. Declare the incident, record the UTC start time and assign an incident commander.
+2. Preserve Cloudflare, Render, Supabase, Redis and application logs; do not erase evidence.
+3. Contain the affected identity/IP/session. Revoke active sessions and rotate affected
+   credentials through their owning provider. Do not rotate encryption keys without a
+   data re-encryption plan.
+4. Disable compromised admin accounts and tokens; review role grants, MFA changes,
+   payout/payment changes, document downloads and database access.
+5. Restore service only after the entry point is contained and integrity is checked.
+6. Restore database/media from verified off-host backups; validate row counts, migrations,
+   balances, ride/payment reconciliation and access policies before reopening traffic.
+7. Record scope, root cause, customer impact, evidence, recovery timestamps and corrective
+   actions. Notify affected parties/regulators where applicable.
+
+## Release acceptance checklist
+
+- [ ] Cloudflare WAF managed rules and HTTPS redirect verified with normal API, Admin,
+      Customer, Driver, R2 CDN and map-tile traffic.
+- [ ] Render origin cannot bypass the intended edge policy; current 0.0.0.0/0 allowlists
+      must be replaced only after confirming the exact custom-domain and health-check path.
+- [ ] Production/QA DATA_ENCRYPTION_KEY values are independently configured, with QA
+      encrypted fields migrated before switching from its existing fallback key.
+- [ ] Admin MFA enforced and all Admin permissions tested as positive and negative cases.
+- [ ] Security events visible in centralized SIEM with redaction confirmed.
+- [ ] EDR and full-disk encryption installed on corporate endpoints.
+- [ ] Bandit, pip-audit, CodeQL, Gitleaks and dependency review are passing.
+- [ ] OWASP ZAP passive scan run against QA; findings triaged.
+- [ ] Off-host encrypted backups and isolated PostgreSQL restore drill verified.
+- [ ] Incident response owner, escalation contacts and recovery operators assigned.
