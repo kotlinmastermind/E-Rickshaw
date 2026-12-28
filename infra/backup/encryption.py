@@ -13,7 +13,6 @@ import os
 from pathlib import Path
 from typing import Iterable
 
-from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 
 _MAGIC = b"VSBK"
@@ -154,7 +153,7 @@ def decrypt_file(
                 restored.write(decryptor.finalize())
                 restored.flush()
                 os.fsync(restored.fileno())
-        except (InvalidTag, Exception):
+        except Exception:
             destination.unlink(missing_ok=True)
             raise
 
