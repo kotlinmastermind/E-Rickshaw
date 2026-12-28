@@ -1,0 +1,71 @@
+name: QA DAST (OWASP ZAP Baseline)
+
+on:
+  workflow_dispatch:
+    inputs:
+      target_url:
+        description: "QA API base URL only (https://e-rickshaw-qa-api-5gdv.onrender.com)"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  passive-dast:
+    name: Passive web/API baseline scan
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Validate QA-only scan target
+        env:
+          TARGET_URL: \${{ inputs.target_url }}
+        run: |
+          python - <<'PY'
+          import os
+          from urllib.parse import urlsplit
+
+          value = os.environ["TARGET_URL"].strip()
+          parsed = urlsplit(value)
+          allowed_host = "e-rickshaw-qa-api-5gdv.onrender.com"
+          if (
+              parsed.scheme != "https"
+              or parsed.hostname != allowed_host
+              or parsed.username
+              or parsed.password
+              or parsed.query
+              or parsed.fragment
+          ):
+              raise SystemExit(
+                  "Only the exact HTTPS QA API host is allowed. Production and arbitrary hosts are blocked."
+              )
+          print(f"Validated passive DAST target: https://{allowed_host}")
+          PY
+
+      - name: Run OWASP ZAP baseline scan (passive checks only)
+        env:
+          TARGET_URL: \${{ inputs.target_url }}
+        run: |
+          mkdir -p artifacts/zap
+          docker run --rm \
+            -v "$PWD/artifacts/zap:/zap/wrk/:rw" \
+            ghcr.io/zaproxy/zaproxy:stable \
+            zap-baseline.py \
+              -t "$TARGET_URL" \
+              -m 3 \
+              -T 15 \
+              -J /zap/wrk/zap-report.json \
+              -r /zap/wrk/zap-report.html \
+              -I
+
+      - name: Upload ZAP report
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: owasp-zap-qa-report
+          path: artifacts/zap/
+          if-no-files-found: warn
+          retention-days: 14
