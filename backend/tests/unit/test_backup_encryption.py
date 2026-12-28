@@ -112,3 +112,12 @@ def test_database_url_rejects_non_postgresql_scheme():
 
     with pytest.raises(ValueError):
         parse_database_connection("sqlite:///not-a-postgres-database.db")
+
+
+def test_database_url_rejects_disabled_tls():
+    from infra.backup.backup_to_r2 import parse_database_connection
+
+    with pytest.raises(ValueError, match="must enforce TLS"):
+        parse_database_connection(
+            "postgresql://backup_user:password@db.example:5432/erickshaw?sslmode=disable"
+        )
