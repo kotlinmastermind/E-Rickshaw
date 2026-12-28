@@ -226,7 +226,7 @@ async def test_test_live_mismatch_and_stale_credential_refresh(db_session, monke
         assert "Test/Live" in res.json()["detail"]
 
     # Webhook secret accidentally set equal to key secret fails closed
-    monkeypatch.setattr(settings, "RAZORPAY_WEBHOOK_SECRET", "live_secret_rotated_987654")
+    monkeypatch.setattr(settings, "RAZORPAY_WEBHOOK_SECRET", LIVE_RAZORPAY_KEY_SECRET)
     confused_provider = get_payment_provider()
     live_sig = _sign("order_live_11223344", "pay_live_11223344", LIVE_RAZORPAY_KEY_SECRET)
     assert confused_provider.verify_payment_signature("order_live_11223344", "pay_live_11223344", live_sig) is False
