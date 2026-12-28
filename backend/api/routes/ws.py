@@ -31,10 +31,8 @@ async def _reject_untrusted_edge(websocket: WebSocket) -> bool:
     """Reject direct-origin WebSocket upgrades when production edge auth is enabled."""
     if is_trusted_edge_request(websocket.headers):
         return False
-    logger.warning(
-        "Rejected WebSocket handshake from an untrusted origin path=%s",
-        websocket.url.path,
-    )
+    # Do not log client-controlled URL paths; they can contain control characters.
+    logger.warning("Rejected WebSocket handshake from an untrusted origin.")
     await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
     return True
 
