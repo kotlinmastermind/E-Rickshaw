@@ -346,7 +346,7 @@ def main() -> None:
     staging_key = f"{staging_prefix}{stamp}-{unique}.pgdump.vsbak"
 
     client = build_r2_client()
-    with tempfile.TemporaryDirectory(prefix="vaisentra-backup-", dir="/tmp") as temp:
+    with tempfile.TemporaryDirectory(prefix="vaisentra-backup-") as temp:
         work_dir = Path(temp)
         dump_path = work_dir / "application-public.dump"
         encrypted_path = work_dir / "application-public.dump.vsbak"
