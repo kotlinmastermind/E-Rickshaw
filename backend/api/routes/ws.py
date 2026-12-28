@@ -20,10 +20,23 @@ from backend.domain.models import (
     DriverProfile, DriverAvailability, CustomerProfile, RideAssignment, Ride, VehicleCategory
 )
 from backend.api.deps import get_current_user, security_scheme
+from backend.infrastructure.security.edge_auth import is_trusted_edge_request
 
 logger = logging.getLogger("backend.ws")
 
 router = APIRouter(prefix="/ws", tags=["Real-time WebSockets"])
+
+
+async def _reject_untrusted_edge(websocket: WebSocket) -> bool:
+    """Reject direct-origin WebSocket upgrades when production edge auth is enabled."""
+    if is_trusted_edge_request(websocket.headers):
+        return False
+    logger.warning(
+        "Rejected WebSocket handshake from an untrusted origin path=%s",
+        websocket.url.path,
+    )
+    await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
+    return True
 
 
 # ---------------------------------------------------------------------------
@@ -599,6 +612,9 @@ async def driver_dispatch_websocket(
     - In-flight session, token, and driver approval re-authorization.
     - Delivery acknowledgement (OFFER_ACK) handling.
     """
+    if await _reject_untrusted_edge(websocket):
+        return
+
     raw_token = extract_ws_token(websocket)
     if not raw_token:
         logger.warning("Rejected /ws/driver/dispatch handshake: Missing authentication credentials.")
@@ -831,6 +847,9 @@ async def ride_tracking_websocket(
     ride_id: str,
     ticket: Optional[str] = Query(None)
 ):
+    if await _reject_untrusted_edge(websocket):
+        return
+
     raw_token = extract_ws_token(websocket)
     if not raw_token:
         logger.warning(f"Rejected /rides/{ride_id}/tracking: Missing authentication credentials.")
@@ -1010,6 +1029,9 @@ async def location_telemetry_websocket(
     Customer location is accepted only for a ride owned by that customer.
     Session/account authorization is revalidated while the socket is alive.
     """
+    if await _reject_untrusted_edge(websocket):
+        return
+
     raw_token = extract_ws_token(websocket)
     if not raw_token:
         await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
@@ -1272,6 +1294,9 @@ async def admin_telemetry_websocket(
     websocket: WebSocket,
     ticket: Optional[str] = Query(None)
 ):
+    if await _reject_untrusted_edge(websocket):
+        return
+
     raw_token = extract_ws_token(websocket)
     if not raw_token:
         logger.warning("Admin telemetry WebSocket rejected: reason=missing_credentials")
