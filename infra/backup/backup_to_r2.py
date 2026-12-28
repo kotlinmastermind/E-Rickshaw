@@ -140,7 +140,7 @@ def validate_archive_restore(archive_path: Path, work_dir: Path) -> dict[str, in
     log_path = work_dir / "restore-postgres.log"
     prepare_restore_cluster(data_dir, log_path)
     try:
-        bootstrap_sql = """
+        roles_sql = """
         DO $roles$
         BEGIN
           IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'anon') THEN CREATE ROLE anon; END IF;
@@ -148,24 +148,16 @@ def validate_archive_restore(archive_path: Path, work_dir: Path) -> dict[str, in
           IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'service_role') THEN CREATE ROLE service_role; END IF;
         END
         $roles$;
-        CREATE SCHEMA IF NOT EXISTS auth;
-        CREATE OR REPLACE FUNCTION auth.uid() RETURNS uuid LANGUAGE sql STABLE AS 'SELECT NULL::uuid';
-        CREATE OR REPLACE FUNCTION auth.role() RETURNS text LANGUAGE sql STABLE AS 'SELECT NULL::text';
-        CREATE OR REPLACE FUNCTION auth.jwt() RETURNS jsonb LANGUAGE sql STABLE AS 'SELECT ''{}''::jsonb';
-        -- pg_restore must not fail on the default public schema in a fresh database.
-        DROP SCHEMA IF EXISTS public CASCADE;
-        CREATE SCHEMA public;
-        GRANT ALL ON SCHEMA public TO postgres;
         """
         local_env = os.environ.copy()
         local_env["PGHOST"] = "127.0.0.1"
         local_env["PGPORT"] = RESTORE_PORT
         local_env["PGUSER"] = "postgres"
         run_checked(
-            ["psql", "-v", "ON_ERROR_STOP=1", "-d", "postgres", "-c", bootstrap_sql],
+            ["psql", "-v", "ON_ERROR_STOP=1", "-d", "postgres", "-c", roles_sql],
             env=local_env,
             timeout=60,
-            stage="restore test prerequisite setup",
+            stage="restore test role setup",
         )
         run_checked(
             ["createdb", "--maintenance-db=postgres", RESTORE_DATABASE],
@@ -174,6 +166,22 @@ def validate_archive_restore(archive_path: Path, work_dir: Path) -> dict[str, in
             stage="restore test database creation",
         )
         restore_url = f"postgresql://postgres@127.0.0.1:{RESTORE_PORT}/{RESTORE_DATABASE}"
+        restore_setup_sql = """
+        CREATE SCHEMA IF NOT EXISTS auth;
+        CREATE OR REPLACE FUNCTION auth.uid() RETURNS uuid LANGUAGE sql STABLE AS 'SELECT NULL::uuid';
+        CREATE OR REPLACE FUNCTION auth.role() RETURNS text LANGUAGE sql STABLE AS 'SELECT NULL::text';
+        CREATE OR REPLACE FUNCTION auth.jwt() RETURNS jsonb LANGUAGE sql STABLE AS 'SELECT ''{}''::jsonb';
+        -- Prepare the target database, not the maintenance database, for archive restore.
+        DROP SCHEMA IF EXISTS public CASCADE;
+        CREATE SCHEMA public;
+        GRANT ALL ON SCHEMA public TO postgres;
+        """
+        run_checked(
+            ["psql", "-v", "ON_ERROR_STOP=1", "-d", restore_url, "-c", restore_setup_sql],
+            env=local_env,
+            timeout=60,
+            stage="restore test schema setup",
+        )
         run_checked(
             [
                 "pg_restore", "--exit-on-error", "--clean", "--if-exists",
