@@ -107,6 +107,21 @@ def test_database_url_password_stays_out_of_command_arguments():
     assert command[command.index("--dbname") + 1] == "erickshaw"
 
 
+
+def test_database_subprocess_environment_excludes_backup_credentials(monkeypatch):
+    from infra.backup.backup_to_r2 import parse_database_connection
+
+    monkeypatch.setenv("BACKUP_ENCRYPTION_KEY", "a" * 64)
+    monkeypatch.setenv("R2_SECRET_ACCESS_KEY", "test-r2-secret")
+    _, env = parse_database_connection(
+        "postgresql://backup_user:password@db.example:5432/erickshaw?sslmode=require"
+    )
+
+    assert env["PGPASSWORD"] == "password"
+    assert "BACKUP_ENCRYPTION_KEY" not in env
+    assert "R2_SECRET_ACCESS_KEY" not in env
+
+
 def test_database_url_rejects_non_postgresql_scheme():
     from infra.backup.backup_to_r2 import parse_database_connection
 
