@@ -121,3 +121,12 @@ def test_database_url_rejects_disabled_tls():
         parse_database_connection(
             "postgresql://backup_user:password@db.example:5432/erickshaw?sslmode=disable"
         )
+
+
+def test_database_url_rejects_supabase_transaction_pooler_port():
+    from infra.backup.backup_to_r2 import parse_database_connection
+
+    with pytest.raises(ValueError, match="transaction-mode pooler"):
+        parse_database_connection(
+            "postgresql://backup_user:password@aws-0-ap-southeast-1.pooler.supabase.com:6543/erickshaw?sslmode=require"
+        )
