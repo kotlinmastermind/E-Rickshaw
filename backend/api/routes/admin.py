@@ -3027,40 +3027,29 @@ async def get_admin_audit_logs(
         limit=limit
     )
 
-# 10. Phase 3: Database Backup & Recovery Control
+# 10. Encrypted database backups are managed by the dedicated PostgreSQL 18 worker.
+# The legacy API-local backup code wrote placeholder files and did not perform a real restore.
+# Keep the routes explicitly retired so old clients cannot report local files as verified backups.
+_BACKUP_WORKER_DETAIL = (
+    "API-local database backups are retired. Encrypted off-site backups are handled by the "
+    "dedicated PostgreSQL 18 worker; this API does not create or verify backup snapshots. "
+    "The worker's QA rollout must be validated separately before its recovery points are trusted."
+)
+
+
 @router.get("/backups")
 async def list_database_backups(
     admin: User = Depends(get_current_admin)
 ):
-    from backend.application.services.backup_service import DatabaseBackupService
-    service = DatabaseBackupService()
-    return service.list_backups()
+    raise HTTPException(status_code=status.HTTP_410_GONE, detail=_BACKUP_WORKER_DETAIL)
+
 
 @router.post("/backups/trigger")
 async def trigger_database_backup(
-    admin: User = Depends(get_current_admin),
-    db: AsyncSession = Depends(get_db)
+    admin: User = Depends(get_current_admin)
 ):
-    from backend.application.services.backup_service import DatabaseBackupService
-    from backend.domain.models import AuditLog
+    raise HTTPException(status_code=status.HTTP_410_GONE, detail=_BACKUP_WORKER_DETAIL)
 
-    service = DatabaseBackupService(db)
-    snapshot_meta = service.generate_snapshot(trigger_source=f"ADMIN:{admin.id}")
-
-    # Audit log
-    audit = AuditLog(
-        actor_id=admin.id,
-        actor_role="admin",
-        action="BACKUP_TRIGGERED",
-        target_resource="database_backups",
-        target_id=snapshot_meta["backup_id"],
-        status="SUCCESS" if snapshot_meta["test_restore_passed"] else "FAILED",
-        metadata_json=f'{{"filename": "{snapshot_meta["filename"]}", "sha256": "{snapshot_meta["sha256_checksum"][:16]}..."}}'
-    )
-    db.add(audit)
-    await db.commit()
-
-    return snapshot_meta
 
 # ----------------- Part 4 Disputes, Refunds & Corporate (Features 89, 94, 95, 100) -----------------
 class ResolveDisputePayload(BaseModel):
