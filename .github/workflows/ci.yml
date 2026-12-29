@@ -257,14 +257,16 @@ jobs:
         run: |
           set -euo pipefail
           export BACKUP_READER_CI_PASSWORD="$(python -c 'import secrets; print(secrets.token_hex(32))')"
+          export PGPASSWORD="$BACKUP_READER_CI_PASSWORD"
           cleanup() {
+            unset PGPASSWORD
             psql "$DATABASE_URL_SYNC" -v ON_ERROR_STOP=1 \
               -c "ALTER ROLE vaisentra_backup_reader PASSWORD NULL" >/dev/null 2>&1 || true
           }
           trap cleanup EXIT
 
-          psql "$DATABASE_URL_SYNC" -v ON_ERROR_STOP=1 \
-            -v backup_password="$BACKUP_READER_CI_PASSWORD" <<'SQL'
+          psql "$DATABASE_URL_SYNC" -v ON_ERROR_STOP=1 <<'SQL'
+          \getenv backup_password BACKUP_READER_CI_PASSWORD
           SELECT format(
             'ALTER ROLE vaisentra_backup_reader PASSWORD %L',
             :'backup_password'
