@@ -105,7 +105,7 @@ def upgrade() -> None:
     # All 202 current Production public tables are owned by the postgres role.
     # Match future Alembic-created tables/sequences owned by the migration role.
     op.execute(
-        f"ALTER DEFAULT PRIVILEGES FOR ROLE {owner} IN SCHEMA public "  # nosec B608 - owner and role identifiers are dialect-quoted
+        f"ALTER DEFAULT PRIVILEGES FOR ROLE {owner} IN SCHEMA public "
         f"GRANT SELECT ON TABLES TO {role}"
     )
     op.execute(
@@ -135,12 +135,14 @@ def downgrade() -> None:
     op.execute(f"REVOKE SELECT ON ALL SEQUENCES IN SCHEMA public FROM {role}")  # nosec B608
     op.execute(f"REVOKE USAGE ON SCHEMA public FROM {role}")
     op.execute(f"REVOKE CONNECT ON DATABASE {database} FROM {role}")
+    # B608 suppressions below are limited to dynamic identifiers that have been
+    # quoted with SQLAlchemy's PostgreSQL IdentifierPreparer.
     op.execute(
-        f"ALTER DEFAULT PRIVILEGES FOR ROLE {owner} IN SCHEMA public "
+        f"ALTER DEFAULT PRIVILEGES FOR ROLE {owner} IN SCHEMA public "  # nosec B608
         f"REVOKE SELECT ON TABLES FROM {role}"
     )
     op.execute(
-        f"ALTER DEFAULT PRIVILEGES FOR ROLE {owner} IN SCHEMA public "
+        f"ALTER DEFAULT PRIVILEGES FOR ROLE {owner} IN SCHEMA public "  # nosec B608
         f"REVOKE SELECT ON SEQUENCES FROM {role}"
     )
     # Keep the role record for safe re-upgrade, but remove its ability to log in
