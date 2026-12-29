@@ -65,15 +65,18 @@ def upgrade() -> None:
             or bool(existing["rolcreatedb"])
             or bool(existing["rolcreaterole"])
             or not bool(existing["rolbypassrls"])
+            or bool(existing["rolinherit"])
+            or int(existing["rolconnlimit"] or -1) != _CONNECTION_LIMIT
         ):
             raise RuntimeError(
-                "Existing vaisentra_backup_reader role has unexpected elevated or missing privileges; "
-                "refusing to rewrite its security attributes."
+                "Existing vaisentra_backup_reader role has unexpected privilege attributes; "
+                "refusing to change its BYPASSRLS or role-membership configuration."
             )
-        op.execute(
-            f"ALTER ROLE {role} LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE "
-            f"NOINHERIT BYPASSRLS CONNECTION LIMIT {_CONNECTION_LIMIT}"
-        )
+        # Supabase's admin layer can create a BYPASSRLS role but does not let
+        # the postgres migration role re-ALTER that protected attribute.
+        # Only restore LOGIN after our own downgrade has set NOLOGIN.
+        if not bool(existing["rolcanlogin"]):
+            op.execute(f"ALTER ROLE {role} LOGIN")
 
     # PostgreSQL grants the role creator an administrator-only membership
     # in a newly created role (ADMIN OPTION, but no INHERIT or SET ROLE).
