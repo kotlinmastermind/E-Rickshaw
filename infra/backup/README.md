@@ -45,12 +45,24 @@ writes to a bucket ending in `-qa`. Use separate encryption keys for QA and
 Production. Never reuse the Production database URL or backup key in QA.
 
 `BACKUP_DATABASE_URL` must use a direct PostgreSQL endpoint or a **session-mode**
-pooler endpoint suitable for `pg_dump` (not a transaction-mode pooler). Use a dedicated backup database role with access to every required application
-table, sequence, and schema object, and with permission to read rows protected by
-RLS (for example, `BYPASSRLS` where supported, or the database-owner account).
-A role that sees only RLS-filtered rows is not a valid full-backup identity.
-Keep the password only in the production-backups GitHub Environment secret; never place it in this repository, a workflow file, issue, log or chat.
+pooler endpoint suitable for `pg_dump` (not a transaction-mode pooler). Use the
+dedicated `vaisentra_backup_reader` role provisioned by Alembic migration
+`20261229_01`. It has `BYPASSRLS` only to read the full application dataset,
+SELECT-only table/sequence privileges, no write/DDL/database-creation/role-
+creation privileges, a two-connection limit, and a read-only transaction default.
+The migration deliberately creates it with **no password**. After the relevant
+Production or QA Alembic migration is deployed, an owner must set a unique
+password directly in that Supabase project's SQL Editor:
 
+```sql
+SET password_encryption = 'scram-sha-256';
+ALTER ROLE vaisentra_backup_reader WITH PASSWORD '<unique-random-password>';
+```
+
+Use the matching role and project-specific session-pooler connection URL in
+the matching GitHub Environment secret only. Do not reuse credentials between
+Production and QA. Never put the password in source control, issues, application
+logs or chat.
 
 Use an R2 API token scoped only to the matching environment's database-backup
 bucket with Object Read, Object Write, Object List, and Object Delete permissions.
