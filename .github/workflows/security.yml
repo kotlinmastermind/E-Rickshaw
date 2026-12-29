@@ -136,6 +136,30 @@ jobs:
         with:
           category: "/language:${{ matrix.language }}"
 
+      # Stage the CodeQL output inside the workspace: upload-artifact rejects
+      # parent-directory paths even though CodeQL writes to ../results.
+      - name: Stage CodeQL SARIF diagnostics
+        if: always()
+        shell: bash
+        run: |
+          mkdir -p artifacts/codeql-sarif
+          shopt -s nullglob
+          sarif_files=(../results/*.sarif)
+          if (( ${#sarif_files[@]} )); then
+            cp "${sarif_files[@]}" artifacts/codeql-sarif/
+          else
+            echo "::warning::No CodeQL SARIF files were generated for this language."
+          fi
+
+      - name: Archive CodeQL SARIF diagnostics
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: codeql-sarif-${{ matrix.language }}
+          path: artifacts/codeql-sarif/*.sarif
+          if-no-files-found: warn
+          retention-days: 3
+
   secret-scanning:
     name: Scan newly introduced commits for secrets
     runs-on: ubuntu-latest

@@ -22,6 +22,8 @@ def test_admin_csp_header_allows_mapbox_gl_without_unsafe_eval_or_wildcards():
     assert "https://cdn.tailwindcss.com" not in directives["script-src"]
     assert "blob:" in directives["worker-src"]
     assert "blob:" in directives["child-src"]
+    assert "'none'" in directives["object-src"]
+    assert "'self'" in directives["form-action"]
     assert "'none'" in directives["frame-ancestors"]
     assert "'self'" in directives["base-uri"]
 
@@ -188,7 +190,7 @@ async def test_unknown_sitemap_xml_does_not_fall_back_to_admin_spa():
         response = await client.get("/sitemap.xml")
 
     assert response.status_code == 404
-    assert response.json() == {"detail": "Asset not found"}
+    assert response.json() == {"detail": "Not Found"}
     assert "<html" not in response.text.lower()
 
 

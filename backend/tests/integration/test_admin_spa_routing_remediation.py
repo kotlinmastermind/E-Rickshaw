@@ -164,3 +164,49 @@ async def test_sensitive_files_never_fall_through_to_admin_spa():
             assert "<!DOCTYPE html>" not in response.text, path
             assert response.headers.get("cache-control") == "no-store", path
 
+
+
+@pytest.mark.asyncio
+async def test_global_fallback_only_serves_known_browser_aliases_and_caches_root_safely():
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as client:
+        # Keep the three legacy browser routes, including nested client paths.
+        for path in ("/dashboard", "/rides", "/fleet", "/fleet/live"):
+            response = await client.get(path, headers={"Accept": "text/html"})
+            assert response.status_code == 200, path
+            assert "text/html" in response.headers.get("content-type", ""), path
+            assert response.headers.get("cache-control") == "no-cache, no-store, must-revalidate", path
+
+        # The same alias is not an API response for generic clients.
+        non_browser = await client.get("/dashboard")
+        assert non_browser.status_code == 404
+        assert non_browser.json() == {"detail": "Not Found"}
+
+        # Unknown paths and root-level asset aliases must not be translated to
+        # arbitrary filesystem paths or receive the Admin SPA shell.
+        for path in (
+            "/None",
+            "/not-a-real-route",
+            "/unknown/deep/path",
+            "/assets/missing_chunk.js",
+            "/missing_style.css",
+            "/.env",
+        ):
+            response = await client.get(path, headers={"Accept": "text/html"})
+            assert response.status_code == 404, path
+            assert "application/json" in response.headers.get("content-type", ""), path
+            assert response.json() == {"detail": "Not Found"}, path
+            assert "Select a persisted driver" not in response.text, path
+            assert response.headers.get("cache-control") == "no-store", path
+
+        # The real Admin bundle remains served through the explicit /static mount.
+        for path in ("/static/admin/admin.js", "/static/admin/admin.css"):
+            response = await client.get(path)
+            assert response.status_code == 200, path
+            assert "text/html" not in response.headers.get("content-type", ""), path
+
+        # API-style root discovery is deliberately non-cacheable.
+        root = await client.get("/", headers={"Accept": "application/json"})
+        assert root.status_code == 200
+        assert root.headers.get("cache-control") == "no-store, private"
+        assert root.headers.get("pragma") == "no-cache"

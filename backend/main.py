@@ -557,6 +557,8 @@ ADMIN_CSP_HEADER = (
     "font-src 'self' https://fonts.gstatic.com data:; "
     "img-src 'self' data: blob: https:; "
     "connect-src 'self' ws: wss: https:; "
+    "object-src 'none'; "
+    "form-action 'self'; "
     "frame-ancestors 'none'; "
     "base-uri 'self'"
 )
@@ -827,16 +829,19 @@ async def root(request: Request):
     # If a browser requests the root URL, dynamically serve the Admin Panel SPA
     if "text/html" in accept and os.path.exists(index_file):
         return FileResponse(index_file, headers=SPA_NO_CACHE_HEADERS)
-    return {
-        "service": settings.PROJECT_NAME,
-        "version": "1.0.0",
-        "status": "OPERATIONAL",
-        "admin_panel_url": "/admin",
-        "docs_url": "/docs",
-        "health_url": "/health/ready",
-        "privacy_policy": "/privacy-policy",
-        "api_v1_prefix": settings.API_V1_STR
-    }
+    return JSONResponse(
+        content={
+            "service": settings.PROJECT_NAME,
+            "version": "1.0.0",
+            "status": "OPERATIONAL",
+            "admin_panel_url": "/admin",
+            "docs_url": "/docs",
+            "health_url": "/health/ready",
+            "privacy_policy": "/privacy-policy",
+            "api_v1_prefix": settings.API_V1_STR,
+        },
+        headers={"Cache-Control": "no-store, private", "Pragma": "no-cache"},
+    )
 
 @app.get("/privacy-policy", response_class=HTMLResponse)
 async def privacy_policy():
@@ -912,29 +917,33 @@ async def privacy_policy():
     """
 
 @app.get("/{full_path:path}", include_in_schema=False)
-async def catch_all_spa(full_path: str):
-    """Fallback handler to route SPA client-side routes (e.g. /dashboard, /rides, /fleet) to index.html."""
+async def catch_all_spa(full_path: str, request: Request):
+    """Serve only known legacy SPA aliases; unknown paths must fail closed."""
     norm = full_path.strip("/")
 
     # Reject API and system routes with JSON 404
     if norm.startswith(("api/", "api", "health", "docs", "openapi.json", "redoc", "privacy-policy", "ws")):
         return JSONResponse(status_code=404, content={"detail": "Not Found"})
 
-    # Reject missing static asset files with 404
-    if norm.startswith("assets/") or norm.endswith(STATIC_ASSET_EXTENSIONS):
-        asset_file = _resolve_safe_admin_file(norm)
-        if asset_file:
-            return FileResponse(asset_file)
-        return JSONResponse(status_code=404, content={"detail": "Asset not found"})
+    # The Admin SPA serves its CSS/JS from the dedicated /static mount.
+    # Never translate arbitrary root-level URL paths into filesystem paths here.
+    # This catch-all only serves the three documented browser aliases.
+    spa_aliases = {"dashboard", "rides", "fleet"}
+    is_known_spa_alias = any(
+        norm == alias or norm.startswith(f"{alias}/")
+        for alias in spa_aliases
+    )
+    accepts_html = "text/html" in request.headers.get("accept", "").lower()
+    if is_known_spa_alias and accepts_html:
+        index_file = os.path.join(STATIC_ADMIN_DIR, "index.html")
+        if os.path.exists(index_file):
+            return FileResponse(index_file, headers=SPA_NO_CACHE_HEADERS)
 
-    file_path = _resolve_safe_admin_file(norm)
-    if file_path:
-        return FileResponse(file_path)
-
-    index_file = os.path.join(STATIC_ADMIN_DIR, "index.html")
-    if os.path.exists(index_file):
-        return FileResponse(index_file, headers=SPA_NO_CACHE_HEADERS)
-    return JSONResponse(status_code=404, content={"detail": "Not Found"})
+    return JSONResponse(
+        status_code=404,
+        content={"detail": "Not Found"},
+        headers={"Cache-Control": "no-store"},
+    )
 
 if __name__ == "__main__":
     import uvicorn
