@@ -75,6 +75,24 @@ def upgrade() -> None:
             f"NOINHERIT BYPASSRLS CONNECTION LIMIT {_CONNECTION_LIMIT}"
         )
 
+    # The backup identity must not inherit another role or be assumable
+    # by another login. Either membership direction would widen its scope.
+    memberships = bind.execute(
+        sa.text(
+            """
+            SELECT count(*)
+            FROM pg_auth_members AS membership
+            JOIN pg_roles AS target_role ON target_role.oid = membership.roleid
+            JOIN pg_roles AS member_role ON member_role.oid = membership.member
+            WHERE target_role.rolname = :role_name
+               OR member_role.rolname = :role_name
+            """
+        ),
+        {"role_name": _ROLE_NAME},
+    ).scalar_one()
+    if int(memberships or 0) != 0:
+        raise RuntimeError("Backup role must have no role memberships in either direction.")
+
     # pg_dump is a read operation. Keep this role read-only by default to
     # protect against accidental writes if the credential is used elsewhere.
     op.execute(f"ALTER ROLE {role} SET default_transaction_read_only = on")
