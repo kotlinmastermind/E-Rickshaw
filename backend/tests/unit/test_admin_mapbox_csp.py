@@ -172,8 +172,12 @@ async def test_swagger_docs_uses_nonce_csp_pinned_integrity_assets_and_no_store(
     assert response.headers["cache-control"] == "no-store, private"
     assert response.headers["pragma"] == "no-cache"
     csp = response.headers["content-security-policy"]
+    directives = _parse_csp(csp)
     assert "script-src 'self' 'nonce-" in csp
-    assert "'unsafe-inline'" not in csp.split("script-src", 1)[1].split(";", 1)[0]
+    assert "'unsafe-inline'" not in directives["script-src"]
+    assert "'unsafe-inline'" not in directives["style-src"]
+    assert directives["style-src"] == ["'self'", "https://cdn.jsdelivr.net"]
+    assert directives["style-src-attr"] == ["'unsafe-inline'"]
     assert "https://cdn.jsdelivr.net" in csp
     assert 'swagger-ui-dist@5.36.0/swagger-ui-bundle.js' in response.text
     assert 'integrity="sha384-fUpRgC19yPykTqzdrUbdAg8NTiu16NEKf9U12J+IJWCg8/1mEI8f2+PEIz60Wyd+"' in response.text
