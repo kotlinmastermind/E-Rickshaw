@@ -140,9 +140,14 @@ jobs:
                   f"{app}: Android application backup must remain disabled"
               )
               if debug.exists():
-                  debug_app = ET.parse(debug).getroot().find("application")
+                  debug_root = ET.parse(debug).getroot()
+                  debug_app = debug_root.find("application")
+                  tools = "{http://schemas.android.com/tools}"
                   assert debug_app is not None and debug_app.get(android + "usesCleartextTraffic") == "true", (
                       f"{app}: debug-only HTTP override must remain confined to src/debug"
+                  )
+                  assert debug_app.get(tools + "replace") == "android:usesCleartextTraffic", (
+                      f"{app}: debug manifest must explicitly override the release cleartext policy"
                   )
               print(f"{app}: release cleartext denied; app-data backup disabled")
           PY
