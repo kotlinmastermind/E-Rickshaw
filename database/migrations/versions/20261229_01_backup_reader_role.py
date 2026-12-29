@@ -137,11 +137,11 @@ def downgrade() -> None:
     op.execute(f"REVOKE CONNECT ON DATABASE {database} FROM {role}")
     op.execute(
         f"ALTER DEFAULT PRIVILEGES FOR ROLE {owner} IN SCHEMA public "
-        f"REVOKE SELECT ON TABLES FROM {role}"  # nosec B608
+        f"REVOKE SELECT ON TABLES FROM {role}"
     )
     op.execute(
         f"ALTER DEFAULT PRIVILEGES FOR ROLE {owner} IN SCHEMA public "
-        f"REVOKE SELECT ON SEQUENCES FROM {role}"  # nosec B608
+        f"REVOKE SELECT ON SEQUENCES FROM {role}"
     )
     # Keep the role record for safe re-upgrade, but remove its ability to log in
     # and clear any credential that an owner may have provisioned.
