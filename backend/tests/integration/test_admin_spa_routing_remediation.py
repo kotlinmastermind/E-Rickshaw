@@ -182,14 +182,28 @@ async def test_global_fallback_only_serves_known_browser_aliases_and_caches_root
         assert non_browser.status_code == 404
         assert non_browser.json() == {"detail": "Not Found"}
 
-        # Unknown paths must not receive the Admin SPA shell or its source text.
-        for path in ("/None", "/not-a-real-route", "/unknown/deep/path"):
+        # Unknown paths and root-level asset aliases must not be translated to
+        # arbitrary filesystem paths or receive the Admin SPA shell.
+        for path in (
+            "/None",
+            "/not-a-real-route",
+            "/unknown/deep/path",
+            "/assets/missing_chunk.js",
+            "/missing_style.css",
+            "/.env",
+        ):
             response = await client.get(path, headers={"Accept": "text/html"})
             assert response.status_code == 404, path
             assert "application/json" in response.headers.get("content-type", ""), path
             assert response.json() == {"detail": "Not Found"}, path
             assert "Select a persisted driver" not in response.text, path
             assert response.headers.get("cache-control") == "no-store", path
+
+        # The real Admin bundle remains served through the explicit /static mount.
+        for path in ("/static/admin/admin.js", "/static/admin/admin.css"):
+            response = await client.get(path)
+            assert response.status_code == 200, path
+            assert "text/html" not in response.headers.get("content-type", ""), path
 
         # API-style root discovery is deliberately non-cacheable.
         root = await client.get("/", headers={"Accept": "application/json"})
