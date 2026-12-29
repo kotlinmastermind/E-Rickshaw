@@ -77,7 +77,13 @@ Endpoint), enable disk encryption (BitLocker on Windows), automatic OS/browser u
 screen lock and least-privilege local accounts. Revoke devices and sessions when staff
 leave or a device is lost.
 
-## Live Render configuration findings (2026-12-28)
+## Live Render configuration findings (2026-12-29)
+
+- The GitHub API currently reports the main branch as unprotected, with no required
+  status checks enforced. CI and security workflows run on pull requests, but GitHub
+  branch protection is not currently gating merges. Enable a main-branch ruleset with
+  required CI, CodeQL, Bandit/pip-audit and secret-scan checks in repository settings.
+
 
 - The QA and main E-Rickshaw web services both expose an inbound Render allowlist of
   0.0.0.0/0. Render IP allowlisting has not been changed. Production bypass protection
@@ -101,9 +107,13 @@ leave or a device is lost.
    Preserve existing keys during rotation; re-encrypt data before retiring an old key.
    The current helper falls back to SECRET_KEY when the dedicated key is absent, so
    verify the configured key before declaring field encryption production-ready.
-2. Verify each KYC/driver document object is in a private bucket and is retrievable only
-   after API authorization via short-lived signed URLs. Public CDN hostnames must never
-   serve private KYC, driver, ride or backup objects.
+2. The current Cloudflare R2 configuration reports the Production customer-document,
+   driver-document, ride-media and database-backup buckets have no custom domains and
+   their managed r2.dev endpoints are disabled. The public-assets bucket alone has the
+   active cdn.vaisentratechnologies.in custom domain. This confirms the private buckets
+   are not published through R2 public domains; still complete an authenticated
+   object-level signed-URL positive/negative test for KYC and driver documents before
+   declaring document access fully verified. Never enable public access on those buckets.
 3. Keep QA and Production database, Redis, R2 buckets, API credentials and encryption keys
    separate. Do not copy production records into QA.
 4. PR #210 added a separate PostgreSQL 18 backup worker that streams AES-256-GCM
@@ -123,6 +133,12 @@ leave or a device is lost.
 6. Verify the live DNS target for api.vaisentratechnologies.in before production release.
    A DNS snapshot on 2026-12-28 showed it pointed to e-rickshaw-z32z.onrender.com;
    DNS was deliberately not changed during this security rollout.
+7. A read-only Production database security snapshot on 2026-12-29 found 202 public
+   tables; all 202 have RLS enabled, and anon/authenticated have no table-level SELECT
+   or write grants on those tables. One public-schema function exists and neither anon
+   nor authenticated can execute it. Supabase reports no critical or warning security
+   issues. Its informational RLS-enabled/no-policy check is expected default-deny in
+   this configuration; do not add broad policies merely to silence the lint result.
 
 ## Incident response checklist
 
