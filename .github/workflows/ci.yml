@@ -184,6 +184,46 @@ jobs:
           alembic heads
           alembic upgrade head
           alembic check
+          psql "$DATABASE_URL_SYNC" -v ON_ERROR_STOP=1 <<'SQL'
+          DO $backup_role$
+          DECLARE role_row record;
+          BEGIN
+            SELECT rolcanlogin, rolsuper, rolcreatedb, rolcreaterole,
+                   rolbypassrls, rolinherit, rolconnlimit
+              INTO role_row
+              FROM pg_roles
+             WHERE rolname = 'vaisentra_backup_reader';
+            IF NOT FOUND OR NOT role_row.rolcanlogin OR role_row.rolsuper
+               OR role_row.rolcreatedb OR role_row.rolcreaterole
+               OR NOT role_row.rolbypassrls OR role_row.rolinherit
+               OR role_row.rolconnlimit <> 2 THEN
+              RAISE EXCEPTION 'Backup role security attributes are not least-privilege.';
+            END IF;
+            IF NOT has_database_privilege('vaisentra_backup_reader', current_database(), 'CONNECT')
+               OR NOT has_schema_privilege('vaisentra_backup_reader', 'public', 'USAGE')
+               OR NOT has_table_privilege('vaisentra_backup_reader', 'public.users', 'SELECT')
+               OR has_table_privilege('vaisentra_backup_reader', 'public.users', 'INSERT')
+               OR has_table_privilege('vaisentra_backup_reader', 'public.users', 'UPDATE')
+               OR has_table_privilege('vaisentra_backup_reader', 'public.users', 'DELETE') THEN
+              RAISE EXCEPTION 'Backup role table/database privileges are not read-only.';
+            END IF;
+          END
+          $backup_role$;
+          BEGIN;
+          CREATE TABLE public.__backup_reader_privilege_probe (id integer PRIMARY KEY);
+          CREATE SEQUENCE public.__backup_reader_sequence_probe;
+          DO $future_grants$
+          BEGIN
+            IF NOT has_table_privilege('vaisentra_backup_reader', 'public.__backup_reader_privilege_probe', 'SELECT')
+               OR has_table_privilege('vaisentra_backup_reader', 'public.__backup_reader_privilege_probe', 'INSERT')
+               OR has_sequence_privilege('vaisentra_backup_reader', 'public.__backup_reader_sequence_probe', 'USAGE')
+               OR NOT has_sequence_privilege('vaisentra_backup_reader', 'public.__backup_reader_sequence_probe', 'SELECT') THEN
+              RAISE EXCEPTION 'Backup role default privileges for new tables/sequences are invalid.';
+            END IF;
+          END
+          $future_grants$;
+          ROLLBACK;
+          SQL
           alembic downgrade -1
           alembic upgrade head
           alembic check
