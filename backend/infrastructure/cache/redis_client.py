@@ -498,6 +498,23 @@ class RedisManager:
             self.stats.record_miss()
         return val
 
+    async def get_strict(self, key: str) -> Optional[str]:
+        """Read Redis only; never trust process-local fallback for security state."""
+        client = await self._get_redis()
+        if client is None:
+            raise ConnectionError("Redis is required for this security-sensitive read.")
+        try:
+            value = await client.get(key)
+            if value is not None:
+                self.stats.record_hit()
+            else:
+                self.stats.record_miss()
+            return value
+        except Exception:
+            self.stats.record_error()
+            self.is_connected = False
+            raise
+
     async def get_json(self, key: str) -> Optional[Any]:
         raw = await self.get(key)
         if raw is not None:
@@ -675,6 +692,23 @@ class RedisManager:
             self.is_connected = False
 
         return await self._fallback.incr(key, ex=ttl)
+
+    async def incr_strict(self, key: str, ex: Optional[int] = None) -> int:
+        """Atomically increment a Redis counter; fail instead of using local memory."""
+        client = await self._get_redis()
+        if client is None:
+            raise ConnectionError("Redis is required for this security-sensitive counter.")
+        try:
+            ttl = int(ex) if ex is not None else 0
+            if ttl > 0:
+                value = await client.eval(self.INCR_EXPIRE_LUA, 1, key, ttl)
+            else:
+                value = await client.incr(key)
+            return int(value)
+        except Exception:
+            self.stats.record_error()
+            self.is_connected = False
+            raise
 
     async def expire(self, key: str, seconds: int) -> bool:
         client = await self._get_redis()

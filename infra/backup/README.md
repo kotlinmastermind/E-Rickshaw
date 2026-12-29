@@ -49,7 +49,7 @@ pooler endpoint suitable for `pg_dump` (not a transaction-mode pooler). Use a de
 table, sequence, and schema object, and with permission to read rows protected by
 RLS (for example, `BYPASSRLS` where supported, or the database-owner account).
 A role that sees only RLS-filtered rows is not a valid full-backup identity.
-Keep the password in the Render secret value only.
+Keep the password only in the production-backups GitHub Environment secret; never place it in this repository, a workflow file, issue, log or chat.
 
 
 Use an R2 API token scoped only to the matching environment's database-backup
@@ -60,23 +60,74 @@ The key file format records a non-secret key identifier. During key rotation,
 keep the previous key in `BACKUP_ENCRYPTION_KEY_PREVIOUS` until all backups
 encrypted with it have expired or have been re-encrypted and verified.
 
-## Render deployment
+## Production GitHub Actions schedule (no paid Render Cron)
 
-Create a **QA-only** Docker Cron job first:
+The repository is public. The Production backup workflow uses the standard
+GitHub-hosted Ubuntu runner, which GitHub documents as free for public
+repositories. It avoids adding a paid Render Cron service.
 
-- Runtime: Docker
-- Dockerfile: `infra/backup/Dockerfile`
-- Branch: `security/encrypted-r2-db-backups` for initial validation, then the
-  approved main branch after merge
-- Region: Singapore
-- Schedule: hourly (`0 * * * *`) to target an RPO of one hour
-- Required variables: QA values from the table above
+Workflow: .github/workflows/production-backup.yml
 
-Do not create or enable the Production Cron job until the QA job completes a
-successful upload, remote download/decrypt, and isolated restore. Use a
-resource plan with enough memory and ephemeral disk for the largest expected
-database dump plus a second restored copy; the restore test deliberately fails
-closed when storage or memory is insufficient.
+The workflow is scheduled hourly, but it remains intentionally **disabled**
+until the owner creates the environment secrets and sets the explicit
+repository variable below. A skipped schedule is not a backup and must not be
+treated as successful backup coverage.
+
+### One-time activation
+
+1. In GitHub repository Settings → Environments, create an environment named
+   production-backups.
+2. Add these secrets to that environment:
+   - PRODUCTION_BACKUP_DATABASE_URL — dedicated backup database role using a
+     TLS-enforced direct or Supabase session-mode endpoint. Do not use port 6543.
+   - PRODUCTION_BACKUP_ENCRYPTION_KEY — unique 64-hex-character Production key.
+   - PRODUCTION_BACKUP_R2_ACCESS_KEY_ID — dedicated R2 token scoped only to the
+     Production database-backup bucket.
+   - PRODUCTION_BACKUP_R2_SECRET_ACCESS_KEY — matching R2 secret.
+3. In repository Settings → Secrets and variables → Actions → Variables, add
+   PRODUCTION_BACKUP_ENABLED with value true.
+4. Run the workflow manually once and verify its successful JSON summary and
+   the encrypted object in the private Production backup bucket.
+5. Confirm a real isolated restore and retain the evidence before closing
+   Production backup issue #219.
+
+The Production workflow hard-codes the already verified Production bucket name
+and Cloudflare account ID. It never reads the Render API database URL or reuses
+the general-purpose application R2 key. Missing secrets fail before backup;
+the activation variable prevents a schedule from silently pretending to back
+up while configuration is incomplete.
+
+GitHub standard hosted runners are free for this public repository. The worker
+still needs enough temporary runner disk for the downloaded dump and a second
+restored copy. If the database grows beyond the runner's available storage,
+the backup must fail and the restore execution strategy must be changed rather
+than publishing an unverified backup. No paid larger runner or Render resource
+is created by this workflow.
+
+The Production workflow does not configure QA backups. QA must use a separate
+workflow, QA-only session-mode database URL, QA encryption key, QA R2 token and
+the dedicated vaisentra-database-backups-qa bucket. Production and QA secrets
+must never be reused.
+
+## QA GitHub Actions schedule (strictly separate)
+
+QA has its own independent workflow: .github/workflows/qa-backup.yml. It is
+also scheduled hourly on the free standard GitHub-hosted runner, but remains
+disabled until the QA-only environment secrets and activation variable are
+created.
+
+Create a GitHub Environment named qa-backups and add only these QA secrets:
+- QA_BACKUP_DATABASE_URL — QA direct/session-mode PostgreSQL URL with TLS.
+- QA_BACKUP_ENCRYPTION_KEY — separate 64-hex-character QA key.
+- QA_BACKUP_R2_ACCESS_KEY_ID — R2 token scoped only to the QA database-backup bucket.
+- QA_BACKUP_R2_SECRET_ACCESS_KEY — matching QA secret.
+
+Set the repository variable QA_BACKUP_ENABLED=true only after all four secrets
+are configured. The workflow hard-codes BACKUP_ENVIRONMENT=qa and
+R2_BUCKET_DATABASE_BACKUPS=vaisentra-database-backups-qa. It rejects the
+Production bucket by the worker's environment/bucket guard. No Production
+database URL, R2 bucket token, encryption key or backup object is read or
+written by the QA workflow.
 
 ## Evidence
 

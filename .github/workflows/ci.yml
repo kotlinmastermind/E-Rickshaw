@@ -120,6 +120,37 @@ jobs:
               sys.exit(1)
           print('Static policy checks passed (Google Fonts allowed, FCM-only enforced).')
           "
+      - name: Enforce Android release network and local-data policy
+        run: |
+          python - <<'PY'
+          import pathlib
+          import xml.etree.ElementTree as ET
+
+          android = "{http://schemas.android.com/apk/res/android}"
+          for app in ("customer-android", "driver-android"):
+              main = pathlib.Path(f"apps/{app}/src/main/AndroidManifest.xml")
+              debug = pathlib.Path(f"apps/{app}/src/debug/AndroidManifest.xml")
+              root = ET.parse(main).getroot()
+              application = root.find("application")
+              assert application is not None, f"{app}: missing application node"
+              assert application.get(android + "usesCleartextTraffic") == "false", (
+                  f"{app}: release/main manifest must explicitly disable cleartext traffic"
+              )
+              assert application.get(android + "allowBackup") == "false", (
+                  f"{app}: Android application backup must remain disabled"
+              )
+              if debug.exists():
+                  debug_root = ET.parse(debug).getroot()
+                  debug_app = debug_root.find("application")
+                  tools = "{http://schemas.android.com/tools}"
+                  assert debug_app is not None and debug_app.get(android + "usesCleartextTraffic") == "true", (
+                      f"{app}: debug-only HTTP override must remain confined to src/debug"
+                  )
+                  assert debug_app.get(tools + "replace") == "android:usesCleartextTraffic", (
+                      f"{app}: debug manifest must explicitly override the release cleartext policy"
+                  )
+              print(f"{app}: release cleartext denied; app-data backup disabled")
+          PY
 
       - name: Validate Admin SPA JavaScript syntax
         run: node --check backend/static/admin/admin.js

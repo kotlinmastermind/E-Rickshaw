@@ -22,6 +22,7 @@
     <uses-feature android:name="android.hardware.camera.autofocus" android:required="false" />
 
     <application
+        android:usesCleartextTraffic="false"
         android:name=".DriverApplication"
         android:allowBackup="false"
         android:icon="@android:drawable/sym_def_app_icon"

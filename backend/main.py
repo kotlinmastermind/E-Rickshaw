@@ -654,6 +654,13 @@ async def correlation_and_telemetry_middleware(request: Request, call_next):
         _apply_security_headers(request, denied_response)
         return denied_response
 
+    from backend.infrastructure.security.intrusion_detection import enforce_intrusion_block, observe_security_response
+    blocked_response = await enforce_intrusion_block(request)
+    if blocked_response is not None:
+        blocked_response.headers["X-Correlation-ID"] = correlation_id
+        _apply_security_headers(request, blocked_response)
+        return blocked_response
+
     try:
         response = await call_next(request)
     except Exception as exc:
@@ -703,6 +710,12 @@ async def correlation_and_telemetry_middleware(request: Request, call_next):
         except Exception:
             # Security telemetry must not make the application unavailable.
             logger.exception("Failed to emit security event (corr=%s)", correlation_id)
+
+    try:
+        await observe_security_response(request, response.status_code)
+    except Exception:
+        # Detection must never make normal request handling unavailable.
+        logger.exception("Intrusion detection middleware failed (corr=%s)", correlation_id)
 
     duration_ms = (time.perf_counter() - start_time) * 1000.0
     response.headers["X-Correlation-ID"] = correlation_id
