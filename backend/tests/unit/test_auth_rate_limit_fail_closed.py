@@ -123,3 +123,27 @@ async def test_non_auth_rate_limit_keeps_existing_memory_fallback(monkeypatch):
 def test_auth_and_otp_limiters_are_fail_closed():
     assert rate_limiter.auth_rate_limiter.fail_closed is True
     assert rate_limiter.otp_rate_limiter.fail_closed is True
+
+
+@pytest.mark.parametrize(
+    "route_path",
+    [
+        "/api/v1/auth/passkey/login-challenge",
+        "/api/v1/auth/email/send-verification",
+        "/api/v1/auth/email/verify",
+        "/api/v1/auth/logout",
+        "/api/v1/auth/logout-all",
+    ],
+)
+def test_sensitive_auth_routes_attach_shared_fail_closed_limiter(route_path):
+    from backend.api.routes import auth as auth_routes
+
+    route = next(
+        route
+        for route in auth_routes.router.routes
+        if getattr(route, "path", None) == route_path
+    )
+    assert any(
+        getattr(dependency, "dependency", None) is rate_limiter.auth_rate_limiter
+        for dependency in route.dependencies
+    )
