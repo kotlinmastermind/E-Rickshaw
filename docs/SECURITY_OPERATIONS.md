@@ -36,10 +36,11 @@ Admin SPA, FastAPI backend, PostgreSQL/Supabase, Redis, Cloudflare and Render.
   HSTS in production/staging, disables caching for authentication, admin, payment,
   KYC and document responses, and records structured security events for 401, 403
   and 429.
-- The existing application already has JWT-backed active-session checks and revocation,
-  role/permission enforcement, TOTP administrator MFA enrollment, Redis rate limiting,
-  sensitive-field encryption helpers, PII redaction, private R2 document storage and
-  RLS migration checks. These controls still require deployment and end-to-end verification.
+- The deployed application code includes JWT-backed active-session checks and
+  revocation, role/permission enforcement, TOTP administrator MFA enrollment, Redis
+  rate limiting, sensitive-field encryption helpers, PII redaction, private R2 document
+  storage and RLS migration checks. Live end-to-end verification is still required for
+  every sensitive workflow; code presence alone is not proof of each control's operation.
 - GitHub Actions blocks on Python Bandit SAST, pip-audit, CodeQL and Gitleaks scans of
   newly introduced commits. A separate scheduled/manual Gitleaks job inventories the
   full history. GitHub Dependency Review is unavailable until the repository Dependency
