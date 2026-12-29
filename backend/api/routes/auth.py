@@ -286,7 +286,7 @@ async def oauth_apple(payload: OAuthPayload, request: Request, db: AsyncSession 
     )
 
 # 4. Passkey Sign-In (SECURITY CONTAINMENT: Fail-Closed)
-@router.get("/passkey/login-challenge")
+@router.get("/passkey/login-challenge", dependencies=[Depends(auth_rate_limiter)])
 async def passkey_login_challenge(db: AsyncSession = Depends(get_db)):
     service = UserGovernanceService(db)
     return await service.create_passkey_challenge()
@@ -325,12 +325,12 @@ async def mfa_challenge_verify(payload: MfaChallengeVerifyPayload, request: Requ
     )
 
 # 12. Verified Email Address
-@router.post("/email/send-verification")
+@router.post("/email/send-verification", dependencies=[Depends(auth_rate_limiter)])
 async def send_email_verification(current_user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
     service = UserGovernanceService(db)
     return await service.send_email_verification(current_user.id)
 
-@router.post("/email/verify")
+@router.post("/email/verify", dependencies=[Depends(auth_rate_limiter)])
 async def verify_email(payload: EmailVerifyPayload, current_user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
     service = UserGovernanceService(db)
     return await service.verify_email_code(current_user.id, payload.code)
@@ -518,7 +518,7 @@ class LogoutPayload(BaseModel):
     fcm_token: Optional[str] = Field(None, max_length=512)
 
 
-@router.post("/logout")
+@router.post("/logout", dependencies=[Depends(auth_rate_limiter)])
 async def logout(
     request: Request,
     payload: Optional[LogoutPayload] = Body(default=None),
@@ -542,7 +542,7 @@ async def logout(
         await NotificationService(db).deactivate_token(current_user.id, payload.fcm_token)
     return {"message": "Session terminated successfully."}
 
-@router.post("/logout-all")
+@router.post("/logout-all", dependencies=[Depends(auth_rate_limiter)])
 async def logout_all(
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db)
