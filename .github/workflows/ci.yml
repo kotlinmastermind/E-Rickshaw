@@ -187,17 +187,30 @@ jobs:
           psql "$DATABASE_URL_SYNC" -v ON_ERROR_STOP=1 <<'SQL'
           DO $backup_role$
           DECLARE role_row record;
+          DECLARE membership_count integer;
           BEGIN
             SELECT rolcanlogin, rolsuper, rolcreatedb, rolcreaterole,
                    rolbypassrls, rolinherit, rolconnlimit
               INTO role_row
               FROM pg_roles
              WHERE rolname = 'vaisentra_backup_reader';
-            IF NOT FOUND OR NOT role_row.rolcanlogin OR role_row.rolsuper
+            IF NOT FOUND THEN
+              RAISE EXCEPTION 'Dedicated backup role was not created.';
+            END IF;
+            IF NOT role_row.rolcanlogin OR role_row.rolsuper
                OR role_row.rolcreatedb OR role_row.rolcreaterole
                OR NOT role_row.rolbypassrls OR role_row.rolinherit
                OR role_row.rolconnlimit <> 2 THEN
               RAISE EXCEPTION 'Backup role security attributes are not least-privilege.';
+            END IF;
+            SELECT count(*) INTO membership_count
+              FROM pg_auth_members AS membership
+              JOIN pg_roles AS target_role ON target_role.oid = membership.roleid
+              JOIN pg_roles AS member_role ON member_role.oid = membership.member
+             WHERE target_role.rolname = 'vaisentra_backup_reader'
+                OR member_role.rolname = 'vaisentra_backup_reader';
+            IF membership_count <> 0 THEN
+              RAISE EXCEPTION 'Backup role must not have role memberships.';
             END IF;
             IF NOT has_database_privilege('vaisentra_backup_reader', current_database(), 'CONNECT')
                OR NOT has_schema_privilege('vaisentra_backup_reader', 'public', 'USAGE')
