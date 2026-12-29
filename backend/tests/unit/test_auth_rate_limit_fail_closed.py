@@ -24,6 +24,7 @@ class FakeRedis:
 
 @pytest.mark.asyncio
 async def test_auth_rate_limit_uses_strict_shared_redis_counter(monkeypatch):
+    monkeypatch.setattr(rate_limiter.time, "time", lambda: 30)
     fake = FakeRedis(strict_result=3)
     monkeypatch.setattr(rate_limiter, "redis_client", fake)
 
@@ -42,6 +43,7 @@ async def test_auth_rate_limit_uses_strict_shared_redis_counter(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_auth_rate_limit_returns_503_when_strict_redis_unavailable(monkeypatch):
+    monkeypatch.setattr(rate_limiter.time, "time", lambda: 30)
     fake = FakeRedis(strict_error=ConnectionError("redis unavailable"))
     monkeypatch.setattr(rate_limiter, "redis_client", fake)
 
@@ -63,6 +65,7 @@ async def test_auth_rate_limit_returns_503_when_strict_redis_unavailable(monkeyp
 
 @pytest.mark.asyncio
 async def test_phone_otp_rate_limit_uses_strict_counter(monkeypatch):
+    monkeypatch.setattr(rate_limiter.time, "time", lambda: 30)
     fake = FakeRedis(strict_result=2)
     monkeypatch.setattr(rate_limiter, "redis_client", fake)
 
@@ -82,6 +85,7 @@ async def test_phone_otp_rate_limit_uses_strict_counter(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_phone_otp_rate_limit_returns_503_when_redis_unavailable(monkeypatch):
+    monkeypatch.setattr(rate_limiter.time, "time", lambda: 30)
     fake = FakeRedis(strict_error=ConnectionError("redis unavailable"))
     monkeypatch.setattr(rate_limiter, "redis_client", fake)
 
@@ -100,6 +104,7 @@ async def test_phone_otp_rate_limit_returns_503_when_redis_unavailable(monkeypat
 
 @pytest.mark.asyncio
 async def test_non_auth_rate_limit_keeps_existing_memory_fallback(monkeypatch):
+    monkeypatch.setattr(rate_limiter.time, "time", lambda: 30)
     fake = FakeRedis()
     monkeypatch.setattr(rate_limiter, "redis_client", fake)
 
