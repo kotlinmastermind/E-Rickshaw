@@ -1,0 +1,39 @@
+name: Asset Integrity Hash Report (temporary)
+
+on:
+  push:
+    branches:
+      - security/zap-remediation
+    paths:
+      - ".github/workflows/asset-integrity-report.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  sri:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Calculate SHA-384 integrity values for browser assets
+        shell: bash
+        run: |
+          set -euo pipefail
+          report() {
+            local label="$1"
+            local url="$2"
+            local file="/tmp/asset-$label"
+            printf '\n== %s ==\n' "$label"
+            curl --fail --silent --show-error --location --retry 3 \
+              --output "$file" --write-out 'effective_url=%{url_effective}\n' "$url"
+            printf 'bytes='
+            wc -c < "$file"
+            printf 'integrity=sha384-'
+            openssl dgst -sha384 -binary "$file" | openssl base64 -A
+            printf '\n'
+          }
+          report mapbox_js "https://api.mapbox.com/mapbox-gl-js/v3.9.4/mapbox-gl.js"
+          report mapbox_css "https://api.mapbox.com/mapbox-gl-js/v3.9.4/mapbox-gl.css"
+          report lucide_latest "https://unpkg.com/lucide@latest"
+          report swagger_js "https://cdn.jsdelivr.net/npm/swagger-ui-dist@5/swagger-ui-bundle.js"
+          report swagger_css "https://cdn.jsdelivr.net/npm/swagger-ui-dist@5/swagger-ui.css"
