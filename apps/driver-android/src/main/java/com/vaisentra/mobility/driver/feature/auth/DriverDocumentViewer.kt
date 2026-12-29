@@ -3,7 +3,6 @@ package com.vaisentra.mobility.driver.feature.auth
 import android.content.ClipData
 import android.content.Context
 import android.content.Intent
-import android.net.Uri
 import androidx.core.content.FileProvider
 import com.vaisentra.mobility.driver.data.DriverDocumentDto
 import com.vaisentra.mobility.driver.data.DriverRepository
