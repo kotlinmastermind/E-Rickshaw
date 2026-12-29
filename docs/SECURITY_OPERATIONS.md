@@ -12,13 +12,14 @@ Admin SPA, FastAPI backend, PostgreSQL/Supabase, Redis, Cloudflare and Render.
 - The zone-level http_request_firewall_managed entry point now executes the
   Cloudflare Managed Free Ruleset on incoming requests. This is the Free-plan managed
   ruleset, not the full paid Cloudflare Managed Ruleset or an on-premises network IPS.
-- A request-header transform rule now injects a high-entropy origin-authentication
-  header for the proxied production apex, www and api hostnames. The matching secret
-  and enforcement flag are stored in the Production Render environment with deploy
-  disabled; the next production deployment of this code activates enforcement. Once
-  active, direct Render-origin HTTP and WebSocket requests are rejected, except the
-  minimal /health/live platform check. The edge header value is never placed in source
-  control or ordinary application logs.
+- A request-header transform rule injects a high-entropy origin-authentication
+  header for the proxied production apex, www and api hostnames. Production Render
+  configuration contains the matching secret and enforcement flag. Application logs
+  from 2026-12-28 show direct/untrusted-origin GET and HEAD requests being rejected
+  with HTTP 403, confirming that the HTTP origin guard is active; /health/live remains
+  exempt for platform health checks. The edge header value is never placed in source
+  control or ordinary application logs. WebSocket origin-guard behavior still requires
+  a controlled live handshake test.
 - A custom Cloudflare firewall rule blocks common secret-file, VCS, WordPress and
   framework-exploit probe paths (for example .env/.git, phpMyAdmin, wp-login/xmlrpc,
   PHPUnit and actuator/env paths) before they reach the origin. The expression passed
@@ -45,9 +46,10 @@ Admin SPA, FastAPI backend, PostgreSQL/Supabase, Redis, Cloudflare and Render.
   newly introduced commits. A separate scheduled/manual Gitleaks job inventories the
   full history. GitHub Dependency Review is unavailable until the repository Dependency
   Graph is enabled; Dependabot checks Python, Gradle and Actions dependencies weekly.
-- A scheduled/manual OWASP ZAP Baseline workflow is being added for the Production API.
-  It is passive and report-only during the initial rollout; it does not perform active
-  attacks and does not replace an authorized penetration test.
+- The scheduled/manual OWASP ZAP Baseline workflow is available for the Production
+  API. It is passive and report-only; the 2026-12-29 baseline completed with zero FAIL
+  findings. It does not perform active attacks and does not replace an authorized
+  penetration test.
 
 - The first Production OWASP ZAP Baseline scan (2026-12-29) completed with 57
   baseline checks passing, 11 warning categories, and zero FAIL findings. The report
@@ -113,7 +115,7 @@ Tune thresholds only after observing real login/admin traffic. Repeated failures
 mobile-carrier NAT can represent several legitimate users sharing one public IP; keep
 the automatic block temporary and review false positives before lowering thresholds.
 
-## Android release network policy (new CI gate)
+## Android release network policy (implementation branch; CI validation pending)
 
 Customer and Driver main/release manifests explicitly set
 android:usesCleartextTraffic="false" and android:allowBackup="false".
