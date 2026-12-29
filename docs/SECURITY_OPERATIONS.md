@@ -115,6 +115,19 @@ Tune thresholds only after observing real login/admin traffic. Repeated failures
 mobile-carrier NAT can represent several legitimate users sharing one public IP; keep
 the automatic block temporary and review false positives before lowering thresholds.
 
+## Authentication rate limiting (Redis fail-closed)
+
+Authentication and OTP rate-limit scopes (`auth`, `otp_request`, and per-phone OTP
+request/verify/reset counters) use the Redis-only `incr_strict` operation. They never
+fall back to per-process in-memory counters, which would allow limits to diverge
+between API instances. When Redis is unavailable, these endpoints return HTTP 503
+with `Retry-After: 5` and `Cache-Control: no-store`; OTP/SMS dispatch and password
+reset processing do not continue without a distributed counter.
+
+Non-authentication scopes such as ride booking, driver accept, payment and chat
+retain their existing availability-oriented fallback. Do not disable Redis health
+checks to bypass an authentication 503. Restore Redis connectivity and retry.
+
 ## Android release network policy (implementation branch; CI validation pending)
 
 Customer and Driver main/release manifests explicitly set
