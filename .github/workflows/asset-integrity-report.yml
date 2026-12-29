@@ -15,7 +15,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - name: Calculate SHA-384 integrity values for browser assets
+      - name: Calculate SHA-384 integrity values for pinned browser assets
         shell: bash
         run: |
           set -euo pipefail
@@ -32,8 +32,10 @@ jobs:
             openssl dgst -sha384 -binary "$file" | openssl base64 -A
             printf '\n'
           }
+          swagger_version=$(curl --fail --silent --show-error https://registry.npmjs.org/swagger-ui-dist | jq -r '."dist-tags".latest')
+          echo "swagger_ui_dist_version=$swagger_version"
           report mapbox_js "https://api.mapbox.com/mapbox-gl-js/v3.9.4/mapbox-gl.js"
           report mapbox_css "https://api.mapbox.com/mapbox-gl-js/v3.9.4/mapbox-gl.css"
-          report lucide_latest "https://unpkg.com/lucide@latest"
-          report swagger_js "https://cdn.jsdelivr.net/npm/swagger-ui-dist@5/swagger-ui-bundle.js"
-          report swagger_css "https://cdn.jsdelivr.net/npm/swagger-ui-dist@5/swagger-ui.css"
+          report lucide_1_96_0 "https://unpkg.com/lucide@1.96.0/dist/umd/lucide.min.js"
+          report swagger_js "https://cdn.jsdelivr.net/npm/swagger-ui-dist@${swagger_version}/swagger-ui-bundle.js"
+          report swagger_css "https://cdn.jsdelivr.net/npm/swagger-ui-dist@${swagger_version}/swagger-ui.css"
