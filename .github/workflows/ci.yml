@@ -276,6 +276,7 @@ jobs:
 
           mkdir -p "$RUNNER_TEMP/backup-reader-test"
           docker run --rm --network host \
+            --user "$(id -u):$(id -g)" \
             --env PGPASSWORD \
             --volume "$RUNNER_TEMP/backup-reader-test:/backup" \
             --entrypoint pg_dump \
@@ -294,6 +295,7 @@ jobs:
 
           test -s "$RUNNER_TEMP/backup-reader-test/reader.dump"
           docker run --rm \
+            --user "$(id -u):$(id -g)" \
             --volume "$RUNNER_TEMP/backup-reader-test:/backup" \
             --entrypoint pg_restore \
             vaisentra-backup-worker:ci \
