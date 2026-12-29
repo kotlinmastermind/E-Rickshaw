@@ -1241,6 +1241,7 @@ object DriverRepository {
             val body = res.body()
             if (!res.isSuccessful || body == null) {
                 body?.close()
+                res.errorBody()?.close()
                 return Result.failure(IllegalStateException("Failed to load document content: HTTP ${res.code()}"))
             }
 
