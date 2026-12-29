@@ -20,6 +20,12 @@ internal data class DriverDocumentFormat(
     val extension: String,
 )
 
+private fun readUint32LittleEndian(bytes: ByteArray, offset: Int): Long =
+    (bytes[offset].toLong() and 0xFF) or
+        ((bytes[offset + 1].toLong() and 0xFF) shl 8) or
+        ((bytes[offset + 2].toLong() and 0xFF) shl 16) or
+        ((bytes[offset + 3].toLong() and 0xFF) shl 24)
+
 internal fun detectDriverDocumentFormat(bytes: ByteArray): DriverDocumentFormat? {
     fun startsWith(prefix: ByteArray): Boolean =
         bytes.size >= prefix.size && prefix.indices.all { bytes[it] == prefix[it] }
@@ -31,7 +37,7 @@ internal fun detectDriverDocumentFormat(bytes: ByteArray): DriverDocumentFormat?
             DriverDocumentFormat("image/jpeg", "jpg")
         startsWith(byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A)) ->
             DriverDocumentFormat("image/png", "png")
-        bytes.size >= 12 &&
+        bytes.size >= 20 &&
             bytes[0] == 0x52.toByte() &&
             bytes[1] == 0x49.toByte() &&
             bytes[2] == 0x46.toByte() &&
@@ -39,7 +45,35 @@ internal fun detectDriverDocumentFormat(bytes: ByteArray): DriverDocumentFormat?
             bytes[8] == 0x57.toByte() &&
             bytes[9] == 0x45.toByte() &&
             bytes[10] == 0x42.toByte() &&
-            bytes[11] == 0x50.toByte() ->
+            bytes[11] == 0x50.toByte() &&
+            run {
+                val riffSize = readUint32LittleEndian(bytes, 4)
+                val chunkSize = readUint32LittleEndian(bytes, 16)
+                val isVp8 = bytes[12] == 0x56.toByte() &&
+                    bytes[13] == 0x50.toByte() &&
+                    bytes[14] == 0x38.toByte() &&
+                    bytes[15] == 0x20.toByte()
+                val isVp8l = bytes[12] == 0x56.toByte() &&
+                    bytes[13] == 0x50.toByte() &&
+                    bytes[14] == 0x38.toByte() &&
+                    bytes[15] == 0x4C.toByte()
+                val isVp8x = bytes[12] == 0x56.toByte() &&
+                    bytes[13] == 0x50.toByte() &&
+                    bytes[14] == 0x38.toByte() &&
+                    bytes[15] == 0x58.toByte()
+                val minimumChunkSize = when {
+                    isVp8 -> 10L
+                    isVp8l -> 5L
+                    isVp8x -> 10L
+                    else -> Long.MAX_VALUE
+                }
+                val fileSize = riffSize + 8L
+                val firstChunkEnd = 20L + chunkSize + (chunkSize and 1L)
+                riffSize >= 12L &&
+                    fileSize <= bytes.size.toLong() &&
+                    chunkSize >= minimumChunkSize &&
+                    firstChunkEnd <= fileSize
+            } ->
             DriverDocumentFormat("image/webp", "webp")
         else -> null
     }
