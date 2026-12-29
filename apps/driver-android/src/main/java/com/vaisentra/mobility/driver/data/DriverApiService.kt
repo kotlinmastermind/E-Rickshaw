@@ -93,9 +93,6 @@ interface DriverApiService {
         @Part file: MultipartBody.Part
     ): Response<Map<String, Any>>
 
-    @GET("api/v1/drivers/documents/{document_id}/signed-url")
-    suspend fun getDocumentSignedUrl(@Path("document_id") documentId: String): Response<Map<String, Any>>
-
     @Streaming
     @GET("api/v1/drivers/documents/{document_id}/content")
     suspend fun getDocumentContent(@Path("document_id") documentId: String): Response<ResponseBody>
