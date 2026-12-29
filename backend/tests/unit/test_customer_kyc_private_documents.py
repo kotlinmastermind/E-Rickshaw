@@ -224,3 +224,85 @@ async def test_only_authenticated_admin_can_issue_customer_kyc_signed_download_u
     )
     assert customer_response.status_code == 403
     assert signer_calls == []
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "signed_url",
+    [
+        "http://legacy.supabase.example/storage/v1/object/sign/customer-kyc-documents/file?token=test",
+        "https://attacker.example/storage/v1/object/sign/customer-kyc-documents/file?token=test",
+        "//attacker.example/storage/v1/object/sign/customer-kyc-documents/file?token=test",
+        "https://user@legacy.supabase.example/storage/v1/object/sign/customer-kyc-documents/file?token=test",
+    ],
+)
+async def test_customer_kyc_rejects_untrusted_absolute_signed_url_origins(
+    monkeypatch, signed_url
+):
+    from fastapi import HTTPException
+    from backend.core.config import settings
+    from backend.integrations.storage import customer_kyc
+    from backend.integrations.storage.customer_kyc import CustomerKycStorage
+
+    monkeypatch.setattr(settings, "SUPABASE_URL", "https://legacy.supabase.example")
+    monkeypatch.setattr(settings, "SUPABASE_SERVICE_ROLE_KEY", "legacy-test-key")
+    storage = CustomerKycStorage()
+
+    async def fake_assert_private_bucket(client, timeout=12.0):
+        return None
+
+    class FakeResponse:
+        status_code = 200
+
+        def json(self):
+            return {"signedURL": signed_url}
+
+    class FakeHttpClient:
+        async def post(self, *args, **kwargs):
+            return FakeResponse()
+
+    monkeypatch.setattr(customer_kyc, "get_http_client", lambda: FakeHttpClient())
+    monkeypatch.setattr(storage, "_assert_private_bucket", fake_assert_private_bucket)
+
+    with pytest.raises(HTTPException) as error:
+        await storage.create_signed_url(
+            "private://customer-kyc-documents/customer-1/doc-1.pdf"
+        )
+
+    assert error.value.status_code == 503
+
+
+@pytest.mark.asyncio
+async def test_customer_kyc_accepts_same_origin_https_storage_signed_url(monkeypatch):
+    from backend.core.config import settings
+    from backend.integrations.storage import customer_kyc
+    from backend.integrations.storage.customer_kyc import CustomerKycStorage
+
+    monkeypatch.setattr(settings, "SUPABASE_URL", "https://legacy.supabase.example")
+    monkeypatch.setattr(settings, "SUPABASE_SERVICE_ROLE_KEY", "legacy-test-key")
+    storage = CustomerKycStorage()
+    expected = (
+        "https://LEGACY.SUPABASE.EXAMPLE/storage/v1/object/sign/"
+        "customer-kyc-documents/file?token=trusted"
+    )
+
+    async def fake_assert_private_bucket(client, timeout=12.0):
+        return None
+
+    class FakeResponse:
+        status_code = 200
+
+        def json(self):
+            return {"signedURL": expected}
+
+    class FakeHttpClient:
+        async def post(self, *args, **kwargs):
+            return FakeResponse()
+
+    monkeypatch.setattr(customer_kyc, "get_http_client", lambda: FakeHttpClient())
+    monkeypatch.setattr(storage, "_assert_private_bucket", fake_assert_private_bucket)
+
+    actual = await storage.create_signed_url(
+        "private://customer-kyc-documents/customer-1/doc-1.pdf"
+    )
+
+    assert actual == expected

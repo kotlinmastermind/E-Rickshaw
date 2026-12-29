@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import re
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit
 
 import httpx
 from fastapi import HTTPException, status
@@ -104,6 +104,45 @@ class CustomerKycStorage:
             raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="Customer KYC document could not be saved to private storage.")
         return f"private://{self.bucket}/{object_path}"
 
+    def _normalize_supabase_signed_url(self, signed_url: str) -> str:
+        """Accept only same-origin HTTPS signed URLs or relative Supabase Storage paths."""
+        try:
+            if "\\" in signed_url or any(ord(char) < 32 for char in signed_url):
+                raise ValueError("signed URL contains invalid characters")
+            parsed = urlsplit(signed_url)
+            if parsed.scheme or parsed.netloc:
+                base = urlsplit(self.base_url)
+                signed_port = parsed.port
+                base_port = base.port
+                effective_signed_port = signed_port or (443 if parsed.scheme.lower() == "https" else None)
+                effective_base_port = base_port or (443 if base.scheme.lower() == "https" else None)
+                if (
+                    parsed.scheme.lower() != "https"
+                    or parsed.hostname is None
+                    or base.hostname is None
+                    or parsed.hostname.lower() != base.hostname.lower()
+                    or effective_signed_port != effective_base_port
+                    or parsed.username is not None
+                    or parsed.password is not None
+                    or not parsed.path.startswith("/storage/v1/")
+                    or parsed.fragment
+                ):
+                    raise ValueError("signed URL origin is not trusted")
+                return signed_url
+
+            if parsed.path.startswith("//"):
+                raise ValueError("signed URL path is invalid")
+            if signed_url.startswith("/storage/v1/"):
+                return f"{self.base_url}{signed_url}"
+            if not parsed.path:
+                raise ValueError("signed URL path is empty")
+            return f"{self.base_url}/storage/v1/{signed_url.lstrip('/')}"
+        except ValueError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Customer KYC signed URL origin could not be verified.",
+            ) from exc
+
     async def create_signed_url(self, storage_path: str, expires_in_seconds: int = 60) -> str:
         if self._uses_r2 and storage_path.startswith("r2://"):
             bucket = self._assert_r2_customer_bucket()
@@ -137,11 +176,7 @@ class CustomerKycStorage:
             raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="Customer KYC signed URL response was invalid.") from exc
         if not isinstance(signed_url, str) or not signed_url:
             raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="Customer KYC signed URL was not returned by storage.")
-        if signed_url.startswith(("http://", "https://")):
-            return signed_url
-        if signed_url.startswith("/storage/v1/"):
-            return f"{self.base_url}{signed_url}"
-        return f"{self.base_url}/storage/v1/{signed_url.lstrip('/')}"
+        return self._normalize_supabase_signed_url(signed_url)
 
     async def delete(self, storage_path: str) -> None:
         if self._uses_r2 and storage_path.startswith("r2://"):
