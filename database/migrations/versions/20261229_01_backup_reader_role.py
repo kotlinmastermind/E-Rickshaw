@@ -105,7 +105,7 @@ def upgrade() -> None:
     # All 202 current Production public tables are owned by the postgres role.
     # Match future Alembic-created tables/sequences owned by the migration role.
     op.execute(
-        f"ALTER DEFAULT PRIVILEGES FOR ROLE {owner} IN SCHEMA public "
+        f"ALTER DEFAULT PRIVILEGES FOR ROLE {owner} IN SCHEMA public "  # nosec B608 - owner and role identifiers are dialect-quoted
         f"GRANT SELECT ON TABLES TO {role}"
     )
     op.execute(
