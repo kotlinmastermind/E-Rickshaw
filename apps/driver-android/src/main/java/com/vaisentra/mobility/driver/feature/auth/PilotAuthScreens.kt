@@ -1,6 +1,5 @@
 package com.vaisentra.mobility.driver.feature.auth
 
-import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
@@ -1826,20 +1825,15 @@ fun DocumentVaultScreen(onNavigate: (String) -> Unit) {
             dismissButton = {
                 TextButton(onClick = {
                     scope.launch {
-                        val res = DriverRepository.fetchDocumentSignedUrl(activePreview.id)
-                        val url = res.getOrNull()
-                        if (!url.isNullOrBlank()) {
-                            try {
-                                val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url))
-                                intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                context.startActivity(intent)
-                            } catch (e: Exception) {
-                                DriverDialogController.showToast("Could not open URL: ${e.message}")
-                            }
+                        val result = DriverDocumentViewer.open(context, activePreview)
+                        if (result.isFailure) {
+                            DriverDialogController.showToast(
+                                result.exceptionOrNull()?.message ?: "Unable to open this document."
+                            )
                         }
                     }
                 }) {
-                    Text("Open External / Link", color = PilotElectricCyan)
+                    Text("Open in Viewer", color = PilotElectricCyan)
                 }
             },
             title = {
@@ -2025,20 +2019,15 @@ fun DocumentExpiryWatchdogScreen(onNavigate: (String) -> Unit) {
             dismissButton = {
                 TextButton(onClick = {
                     scope.launch {
-                        val res = DriverRepository.fetchDocumentSignedUrl(activePreview.id)
-                        val url = res.getOrNull()
-                        if (!url.isNullOrBlank()) {
-                            try {
-                                val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url))
-                                intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                context.startActivity(intent)
-                            } catch (e: Exception) {
-                                DriverDialogController.showToast("Could not open URL: ${e.message}")
-                            }
+                        val result = DriverDocumentViewer.open(context, activePreview)
+                        if (result.isFailure) {
+                            DriverDialogController.showToast(
+                                result.exceptionOrNull()?.message ?: "Unable to open this document."
+                            )
                         }
                     }
                 }) {
-                    Text("Open External", color = PilotElectricCyan)
+                    Text("Open in Viewer", color = PilotElectricCyan)
                 }
             },
             title = {
