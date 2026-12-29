@@ -268,7 +268,8 @@ jobs:
           SELECT format(
             'ALTER ROLE vaisentra_backup_reader PASSWORD %L',
             :'backup_password'
-          ) \gexec
+          )
+          \gexec
           SQL
 
           mkdir -p "$RUNNER_TEMP/backup-reader-test"
