@@ -129,17 +129,19 @@ def downgrade() -> None:
     database_name = bind.execute(sa.text("SELECT current_database()")).scalar_one()
     database = bind.dialect.identifier_preparer.quote(database_name)
 
-    op.execute(f"REVOKE SELECT ON ALL TABLES IN SCHEMA public FROM {role}")
-    op.execute(f"REVOKE SELECT ON ALL SEQUENCES IN SCHEMA public FROM {role}")
+    # B608 is suppressed only here: role/owner identifiers are quoted by SQLAlchemy's
+    # PostgreSQL IdentifierPreparer before interpolation; no user input enters SQL.
+    op.execute(f"REVOKE SELECT ON ALL TABLES IN SCHEMA public FROM {role}")  # nosec B608
+    op.execute(f"REVOKE SELECT ON ALL SEQUENCES IN SCHEMA public FROM {role}")  # nosec B608
     op.execute(f"REVOKE USAGE ON SCHEMA public FROM {role}")
     op.execute(f"REVOKE CONNECT ON DATABASE {database} FROM {role}")
     op.execute(
         f"ALTER DEFAULT PRIVILEGES FOR ROLE {owner} IN SCHEMA public "
-        f"REVOKE SELECT ON TABLES FROM {role}"
+        f"REVOKE SELECT ON TABLES FROM {role}"  # nosec B608
     )
     op.execute(
         f"ALTER DEFAULT PRIVILEGES FOR ROLE {owner} IN SCHEMA public "
-        f"REVOKE SELECT ON SEQUENCES FROM {role}"
+        f"REVOKE SELECT ON SEQUENCES FROM {role}"  # nosec B608
     )
     # Keep the role record for safe re-upgrade, but remove its ability to log in
     # and clear any credential that an owner may have provisioned.
