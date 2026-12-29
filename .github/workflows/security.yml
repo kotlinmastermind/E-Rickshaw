@@ -136,6 +136,17 @@ jobs:
         with:
           category: "/language:${{ matrix.language }}"
 
+      # Keep the SARIF output briefly so new-alert diagnostics can be inspected
+      # without relying on the GitHub code-scanning UI endpoint.
+      - name: Archive CodeQL SARIF diagnostics
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: codeql-sarif-${{ matrix.language }}
+          path: results/*.sarif
+          if-no-files-found: warn
+          retention-days: 3
+
   secret-scanning:
     name: Scan newly introduced commits for secrets
     runs-on: ubuntu-latest
