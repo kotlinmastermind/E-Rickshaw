@@ -51,18 +51,22 @@ dedicated `vaisentra_backup_reader` role provisioned by Alembic migration
 SELECT-only table/sequence privileges, no write/DDL/database-creation/role-
 creation privileges, a two-connection limit, and a read-only transaction default.
 The migration deliberately creates it with **no password**. After the relevant
-Production or QA Alembic migration is deployed, an owner must set a unique
-password directly in that Supabase project's SQL Editor:
+Production or QA Alembic migration is deployed, connect to that project's
+PostgreSQL database over TLS as the database administrator using psql.
+Confirm SHOW password_encryption; returns scram-sha-256 (otherwise set it for
+the session), then run the interactive psql command:
 
-```sql
-SET password_encryption = 'scram-sha-256';
-ALTER ROLE vaisentra_backup_reader WITH PASSWORD '<unique-random-password>';
+```text
+\password vaisentra_backup_reader
 ```
 
-Use the matching role and project-specific session-pooler connection URL in
-the matching GitHub Environment secret only. Do not reuse credentials between
-Production and QA. Never put the password in source control, issues, application
-logs or chat.
+Choose a unique 64-character hexadecimal password. The interactive prompt
+does not echo the password or put it in the SQL statement/history. Use it only
+in the matching GitHub Environment's database URL secret. The Supabase session
+pooler username format is normally
+vaisentra_backup_reader.<project-ref>; use the exact TLS session-mode URL
+shown by Supabase. Do not reuse credentials between Production and QA. Never
+put the password in source control, issues, application logs or chat.
 
 Use an R2 API token scoped only to the matching environment's database-backup
 bucket with Object Read, Object Write, Object List, and Object Delete permissions.
