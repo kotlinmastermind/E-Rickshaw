@@ -63,6 +63,65 @@ Admin SPA, FastAPI backend, PostgreSQL/Supabase, Redis, Cloudflare and Render.
   audit of Mapbox workers, fonts, and payment popups could break legitimate cross-origin
   resources; revisit only with a tested cross-origin-isolation requirement.
 
+## Cloudflare OTP edge rate limiting (Production active)
+
+On 2026-12-29, the Production zone's http_ratelimit entrypoint was verified
+after creation of the single Free-plan rate-limit rule.
+
+- Match only the exact paths /api/v1/auth/otp/request, /api/v1/auth/otp/send,
+  /api/v1/auth/otp/verify and /api/v1/auth/password/reset-with-otp.
+- Count by source IP and Cloudflare colocation (cf.colo.id + ip.src).
+- Block bursts above 20 matching requests in a 10-second period for 10 seconds.
+- No ride, driver-location, map, chat, general Admin, payment or other API path is
+  matched by this rule.
+
+This uses the one rate-limit rule available on the current Cloudflare Free zone.
+It is edge mitigation, not an account-wide identity-aware limiter. Many mobile users
+may share one carrier NAT IP/colocation and can reach the aggregate threshold, so
+watch for false positives and adjust only after reviewing production traffic.
+The Cloudflare rule was verified by reading the live ruleset after creation; an
+intentional burst test was not sent to avoid disrupting customer OTP traffic.
+
+## Application-layer IDS / IPS (implementation branch; pending CI and Production deployment)
+
+A Redis-backed application-layer intrusion detector and temporary blocking control
+has been implemented on a review branch. It is not yet part of the Production
+deployment; do not treat it as a live control until its pull request passes CI,
+merges, deploys and the Redis runtime is verified in Production.
+
+- Detection inputs are deliberately narrow: repeated HTTP 401 responses under
+  /api/v1/auth, repeated HTTP 403 responses under Admin/KYC/Driver document
+  endpoints, and repeated 404 probes for secret/VCS/private-key/known-exploit paths.
+  Ordinary 403/404 responses and 429 rate-limit responses are not counted.
+- Default detection window is 5 minutes. Default thresholds are 30 authentication
+  failures, 20 sensitive-endpoint authorization denials, or 8 sensitive-path probes
+  from one public client IP.
+- A threshold creates a 15-minute automatic IP block. The IP is keyed with HMAC
+  using the application SECRET_KEY; plaintext IPs are not used in Redis key names.
+- Block and counter state use Redis-only strict operations, never process-local cache
+  fallback. /health/live is exempt so platform health checks cannot be locked out.
+- When Redis is unavailable, detection/blocking fails open for service availability
+  and emits a throttled SECURITY_IDS_UNAVAILABLE warning. This is a degraded mode,
+  not evidence of continuous intrusion prevention; Redis availability and alerting
+  must be monitored.
+- The control is application-layer heuristic detection, not a network IDS sensor,
+  packet inspection engine, endpoint EDR, or SIEM. Cloudflare WAF remains the edge
+  prevention layer. Centralized retention, correlation, alert routing and human
+  incident acknowledgement still require a configured log destination/SIEM.
+
+Tune thresholds only after observing real login/admin traffic. Repeated failures from
+mobile-carrier NAT can represent several legitimate users sharing one public IP; keep
+the automatic block temporary and review false positives before lowering thresholds.
+
+## Android release network policy (new CI gate)
+
+Customer and Driver main/release manifests explicitly set
+android:usesCleartextTraffic="false" and android:allowBackup="false".
+The only cleartext override is in each src/debug/AndroidManifest.xml for local
+debugging. CI asserts this separation so a debug HTTP exception cannot silently
+enter a production APK. Do not add cleartext exceptions to main, staging, or release
+manifests.
+
 ## Security event schema
 
 The backend writes one-line JSON records prefixed with SECURITY_EVENT. Events include
@@ -183,7 +242,11 @@ leave or a device is lost.
       encrypted fields migrated before switching from its existing fallback key.
 - [ ] Admin MFA enforced and all Admin permissions tested as positive and negative cases.
 - [ ] Security events visible in centralized SIEM with redaction confirmed; Logpush
-      currently has no configured account- or zone-level jobs.
+      currently has no configured account- or zone-level jobs and the current Cloudflare
+      connection lacks Logs Write permission.
+- [ ] Application IDS/IPS implementation branch has passed full CI, merged and deployed;
+      Redis connectivity, temporary blocks, alert delivery and mobile-carrier NAT false
+      positives must be verified with controlled Production tests before calling it active.
 - [ ] EDR and full-disk encryption installed on corporate endpoints.
 - [ ] Bandit, pip-audit, CodeQL, Gitleaks and dependency review are passing.
 - [ ] Production OWASP ZAP passive baseline workflow merged, executed, and findings
