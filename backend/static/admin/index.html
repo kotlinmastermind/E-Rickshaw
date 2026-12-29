@@ -15,11 +15,17 @@
     <link rel="stylesheet" href="/static/admin/tailwind.css">
 
     <!-- Mapbox GL JS: public token is fetched from the backend config endpoint at runtime. -->
-    <link href="https://api.mapbox.com/mapbox-gl-js/v3.9.4/mapbox-gl.css" rel="stylesheet" />
-    <script src="https://api.mapbox.com/mapbox-gl-js/v3.9.4/mapbox-gl.js" defer></script>
+    <link href="https://api.mapbox.com/mapbox-gl-js/v3.9.4/mapbox-gl.css" rel="stylesheet"
+        integrity="sha384-GTsgKcJXGSkBp0M68qpxkz9XovzVH0PwSrjYONvkn3tXtySOSq+a14bG2gVJHwQG"
+        crossorigin="anonymous" referrerpolicy="no-referrer" />
+    <script src="https://api.mapbox.com/mapbox-gl-js/v3.9.4/mapbox-gl.js" defer
+        integrity="sha384-6n2K1DrzgWGGSk27MMcdlTM9vJMWP+SZztsVIlnZ2UIApwUc+mJq8Ql2Z9g+QopV"
+        crossorigin="anonymous" referrerpolicy="no-referrer"></script>
 
-    <!-- Lucide Icons -->
-    <script src="https://unpkg.com/lucide@latest" defer></script>
+    <!-- Pinned Lucide UMD bundle with Subresource Integrity. -->
+    <script src="https://unpkg.com/lucide@1.96.0/dist/umd/lucide.min.js" defer
+        integrity="sha384-pCpzBAhbUvzob+JhWwO2IDuVvjbxosYZPe/7lSsOKZkaFA1ZrCfu4oSgZrj69AXt"
+        crossorigin="anonymous" referrerpolicy="no-referrer"></script>
 
     <link rel="stylesheet" href="/static/admin/admin.css">
     <script src="/static/admin/admin.js" defer></script>
