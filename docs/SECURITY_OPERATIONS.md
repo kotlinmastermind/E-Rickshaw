@@ -86,11 +86,14 @@ leave or a device is lost.
   required CI, CodeQL, Bandit/pip-audit and secret-scan checks in repository settings.
 
 
-- The QA and main E-Rickshaw web services both expose an inbound Render allowlist of
-  0.0.0.0/0. Render IP allowlisting has not been changed. Production bypass protection
-  is instead staged with the Cloudflare-injected secret header and application guard;
-  it becomes effective only after the next production deploy. QA remains separately
-  reachable at its Render hostname until the same control is enabled for the QA branch.
+- The QA and Production Render web services both expose an inbound allowlist of
+  0.0.0.0/0. Production Render IP allowlisting has not been changed. Production
+  application-level edge-origin authentication is active: Render application logs on
+  2026-12-28 show untrusted-origin GET/HEAD requests to / returning HTTP 403 and
+  structured SECURITY_EVENT records. This is runtime evidence of the origin guard,
+  not an independent external curl test. Render web-service IP allowlisting requires
+  a Scale or Enterprise workspace plan. QA remains separately reachable at its
+  Render hostname and has not been changed by this Production rollout.
 - The Cloudflare DNS snapshot showed api.vaisentratechnologies.in, the apex and www
   pointing at e-rickshaw-z32z.onrender.com. Render identifies that URL as the main-branch
   E-Rickshaw service; the separate QA service is e-rickshaw-qa-api-5gdv.onrender.com.
