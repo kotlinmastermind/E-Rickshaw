@@ -50,6 +50,9 @@ dedicated `vaisentra_backup_reader` role provisioned by Alembic migration
 `20261229_01`. It has `BYPASSRLS` only to read the full application dataset,
 SELECT-only table/sequence privileges, no write/DDL/database-creation/role-
 creation privileges, a two-connection limit, and a read-only transaction default.
+PostgreSQL may grant the role creator one ADMIN OPTION membership on the new
+role; the migration allows only that administrator membership with INHERIT and
+SET ROLE both false. The backup identity itself has no memberships.
 The migration deliberately creates it with **no password**. After the relevant
 Production or QA Alembic migration is deployed, connect to that project's
 PostgreSQL database over TLS as the database administrator using psql.
