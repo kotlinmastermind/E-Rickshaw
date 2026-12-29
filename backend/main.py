@@ -925,15 +925,9 @@ async def catch_all_spa(full_path: str, request: Request):
     if norm.startswith(("api/", "api", "health", "docs", "openapi.json", "redoc", "privacy-policy", "ws")):
         return JSONResponse(status_code=404, content={"detail": "Not Found"})
 
-    # Reject missing static asset files with 404
-    if norm.startswith("assets/") or norm.endswith(STATIC_ASSET_EXTENSIONS):
-        asset_file = _resolve_safe_admin_file(norm)
-        if asset_file:
-            return FileResponse(asset_file)
-        return JSONResponse(status_code=404, content={"detail": "Asset not found"})
-
-    # Preserve only the three legacy browser aliases documented by the original
-    # route. Arbitrary paths (including scanner-generated /None) are not SPA pages.
+    # The Admin SPA serves its CSS/JS from the dedicated /static mount.
+    # Never translate arbitrary root-level URL paths into filesystem paths here.
+    # This catch-all only serves the three documented browser aliases.
     spa_aliases = {"dashboard", "rides", "fleet"}
     is_known_spa_alias = any(
         norm == alias or norm.startswith(f"{alias}/")
@@ -944,10 +938,6 @@ async def catch_all_spa(full_path: str, request: Request):
         index_file = os.path.join(STATIC_ADMIN_DIR, "index.html")
         if os.path.exists(index_file):
             return FileResponse(index_file, headers=SPA_NO_CACHE_HEADERS)
-
-    file_path = _resolve_safe_admin_file(norm)
-    if file_path:
-        return FileResponse(file_path)
 
     return JSONResponse(
         status_code=404,
