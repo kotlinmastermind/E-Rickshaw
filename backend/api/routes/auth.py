@@ -146,6 +146,7 @@ async def request_otp(
         scope="otp_request_phone",
         max_requests=OTP_PHONE_REQUEST_LIMIT,
         window_seconds=300,
+        fail_closed=True,
     )
     service = AuthService(db)
     return await service.request_otp(
@@ -162,6 +163,7 @@ async def verify_otp(payload: OtpVerifyPayload, request: Request, db: AsyncSessi
         scope="otp_verify_phone",
         max_requests=OTP_PHONE_VERIFY_LIMIT,
         window_seconds=60,
+        fail_closed=True,
     )
     service = AuthService(db)
     ip = extract_client_ip(request)
@@ -363,6 +365,7 @@ async def reset_password_with_otp(
         scope="otp_verify_phone",
         max_requests=OTP_PHONE_VERIFY_LIMIT,
         window_seconds=60,
+        fail_closed=True,
     )
     service = AuthService(db)
     ip = extract_client_ip(request)
