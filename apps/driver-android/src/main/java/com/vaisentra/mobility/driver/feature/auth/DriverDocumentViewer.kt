@@ -12,6 +12,7 @@ import java.io.FileOutputStream
 import java.io.IOException
 import java.util.Locale
 import java.util.UUID
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -93,11 +94,24 @@ internal object DriverDocumentViewer {
             return Result.failure(IllegalStateException("Downloaded document type does not match its record."))
         }
 
-        val uri = try {
+        val cacheFile = try {
             withContext(Dispatchers.IO) {
-                createPrivateCacheUri(context, bytes, format)
+                createPrivateCacheFile(context, bytes, format)
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
+            return Result.failure(e)
+        }
+
+        val uri = try {
+            FileProvider.getUriForFile(
+                context,
+                "${context.packageName}.fileprovider",
+                cacheFile,
+            )
+        } catch (e: Exception) {
+            withContext(Dispatchers.IO) { cacheFile.delete() }
             return Result.failure(e)
         }
 
@@ -114,21 +128,21 @@ internal object DriverDocumentViewer {
             }
             context.startActivity(chooser)
             Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
-            withContext(Dispatchers.IO) {
-                runCatching { File(requireNotNull(uri.path)).delete() }
-            }
+            withContext(Dispatchers.IO) { cacheFile.delete() }
             Result.failure(
                 IllegalStateException("No compatible document viewer is available.", e)
             )
         }
     }
 
-    private fun createPrivateCacheUri(
+    private fun createPrivateCacheFile(
         context: Context,
         bytes: ByteArray,
         format: DriverDocumentFormat,
-    ): Uri {
+    ): File {
         val directory = File(context.cacheDir, CACHE_DIRECTORY)
         if (!directory.exists() && !directory.mkdirs()) {
             throw IOException("Private document cache is unavailable.")
@@ -148,11 +162,7 @@ internal object DriverDocumentViewer {
                 output.write(bytes)
                 output.fd.sync()
             }
-            return FileProvider.getUriForFile(
-                context,
-                "${context.packageName}.fileprovider",
-                file,
-            )
+            return file
         } catch (e: Exception) {
             file.delete()
             throw e
