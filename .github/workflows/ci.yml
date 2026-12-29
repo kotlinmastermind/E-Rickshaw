@@ -184,9 +184,123 @@ jobs:
           alembic heads
           alembic upgrade head
           alembic check
+          psql "postgresql://erickshaw_test:erickshaw_test_password@127.0.0.1:5432/erickshaw_test_db" -v ON_ERROR_STOP=1 <<'SQL'
+          DO $backup_role$
+          DECLARE
+            role_row record;
+            membership_count integer;
+          BEGIN
+            SELECT rolcanlogin, rolsuper, rolcreatedb, rolcreaterole,
+                   rolbypassrls, rolinherit, rolconnlimit
+              INTO role_row
+              FROM pg_roles
+             WHERE rolname = 'vaisentra_backup_reader';
+            IF NOT FOUND THEN
+              RAISE EXCEPTION 'Dedicated backup role was not created.';
+            END IF;
+            IF NOT role_row.rolcanlogin OR role_row.rolsuper
+               OR role_row.rolcreatedb OR role_row.rolcreaterole
+               OR NOT role_row.rolbypassrls OR role_row.rolinherit
+               OR role_row.rolconnlimit <> 2 THEN
+              RAISE EXCEPTION 'Backup role security attributes are not least-privilege.';
+            END IF;
+            SELECT count(*) INTO membership_count
+              FROM pg_auth_members AS membership
+              JOIN pg_roles AS target_role ON target_role.oid = membership.roleid
+              JOIN pg_roles AS member_role ON member_role.oid = membership.member
+              JOIN pg_roles AS grantor_role ON grantor_role.oid = membership.grantor
+             WHERE (target_role.rolname = 'vaisentra_backup_reader'
+                OR member_role.rolname = 'vaisentra_backup_reader')
+               AND NOT (
+                 target_role.rolname = 'vaisentra_backup_reader'
+                 AND member_role.rolname = current_user
+                 AND membership.admin_option
+                 AND NOT membership.inherit_option
+                 AND NOT membership.set_option
+                 AND grantor_role.rolname IN (current_user, 'supabase_admin')
+               );
+            IF membership_count <> 0 THEN
+              RAISE EXCEPTION 'Backup role has a membership other than the administrator-only control grant.';
+            END IF;
+            IF NOT has_database_privilege('vaisentra_backup_reader', current_database(), 'CONNECT')
+               OR NOT has_schema_privilege('vaisentra_backup_reader', 'public', 'USAGE')
+               OR NOT has_table_privilege('vaisentra_backup_reader', 'public.users', 'SELECT')
+               OR has_table_privilege('vaisentra_backup_reader', 'public.users', 'INSERT')
+               OR has_table_privilege('vaisentra_backup_reader', 'public.users', 'UPDATE')
+               OR has_table_privilege('vaisentra_backup_reader', 'public.users', 'DELETE') THEN
+              RAISE EXCEPTION 'Backup role table/database privileges are not read-only.';
+            END IF;
+          END
+          $backup_role$;
+          BEGIN;
+          CREATE TABLE public.__backup_reader_privilege_probe (id integer PRIMARY KEY);
+          CREATE SEQUENCE public.__backup_reader_sequence_probe;
+          DO $future_grants$
+          BEGIN
+            IF NOT has_table_privilege('vaisentra_backup_reader', 'public.__backup_reader_privilege_probe', 'SELECT')
+               OR has_table_privilege('vaisentra_backup_reader', 'public.__backup_reader_privilege_probe', 'INSERT')
+               OR has_sequence_privilege('vaisentra_backup_reader', 'public.__backup_reader_sequence_probe', 'USAGE')
+               OR NOT has_sequence_privilege('vaisentra_backup_reader', 'public.__backup_reader_sequence_probe', 'SELECT') THEN
+              RAISE EXCEPTION 'Backup role default privileges for new tables/sequences are invalid.';
+            END IF;
+          END
+          $future_grants$;
+          ROLLBACK;
+          SQL
           alembic downgrade -1
           alembic upgrade head
           alembic check
+
+      - name: Verify restricted backup reader can create a PostgreSQL archive
+        env:
+          DATABASE_URL_SYNC: "postgresql://erickshaw_test:erickshaw_test_password@127.0.0.1:5432/erickshaw_test_db"
+        run: |
+          set -euo pipefail
+          export BACKUP_READER_CI_PASSWORD="$(python -c 'import secrets; print(secrets.token_hex(32))')"
+          export PGPASSWORD="$BACKUP_READER_CI_PASSWORD"
+          cleanup() {
+            unset PGPASSWORD
+            psql "$DATABASE_URL_SYNC" -v ON_ERROR_STOP=1 \
+              -c "ALTER ROLE vaisentra_backup_reader PASSWORD NULL" >/dev/null 2>&1 || true
+          }
+          trap cleanup EXIT
+
+          psql "$DATABASE_URL_SYNC" -v ON_ERROR_STOP=1 <<'SQL'
+          \getenv backup_password BACKUP_READER_CI_PASSWORD
+          SELECT format(
+            'ALTER ROLE vaisentra_backup_reader PASSWORD %L',
+            :'backup_password'
+          )
+          \gexec
+          SQL
+
+          mkdir -p "$RUNNER_TEMP/backup-reader-test"
+          docker run --rm --network host \
+            --user "$(id -u):$(id -g)" \
+            --env PGPASSWORD \
+            --volume "$RUNNER_TEMP/backup-reader-test:/backup" \
+            --entrypoint pg_dump \
+            vaisentra-backup-worker:ci \
+            --no-password \
+            --format=custom \
+            --compress=1 \
+            --no-owner \
+            --no-acl \
+            --schema=public \
+            --host 127.0.0.1 \
+            --port 5432 \
+            --username vaisentra_backup_reader \
+            --dbname erickshaw_test_db \
+            --file /backup/reader.dump
+
+          test -s "$RUNNER_TEMP/backup-reader-test/reader.dump"
+          docker run --rm \
+            --user "$(id -u):$(id -g)" \
+            --volume "$RUNNER_TEMP/backup-reader-test:/backup" \
+            --entrypoint pg_restore \
+            vaisentra-backup-worker:ci \
+            --list /backup/reader.dump >/dev/null
+          echo "Restricted backup reader pg_dump and archive validation passed."
 
       - name: Run PostgreSQL public-schema security integration tests
         env:

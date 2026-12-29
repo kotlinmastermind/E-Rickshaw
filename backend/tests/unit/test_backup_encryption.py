@@ -100,7 +100,7 @@ def test_database_url_password_stays_out_of_command_arguments():
     from infra.backup.backup_to_r2 import parse_database_connection
 
     command, env = parse_database_connection(
-        "postgresql+psycopg2://backup_user:p%40ss%3Aword@db.example:5432/erickshaw?sslmode=verify-full"
+        "postgresql+psycopg2://vaisentra_backup_reader:p%40ss%3Aword@db.example:5432/erickshaw?sslmode=verify-full"
     )
 
     assert "p@ss:word" not in " ".join(command)
@@ -118,7 +118,7 @@ def test_database_subprocess_environment_excludes_backup_credentials(monkeypatch
     monkeypatch.setenv("BACKUP_ENCRYPTION_KEY", "a" * 64)
     monkeypatch.setenv("R2_SECRET_ACCESS_KEY", "test-r2-secret")
     _, env = parse_database_connection(
-        "postgresql://backup_user:password@db.example:5432/erickshaw?sslmode=require"
+        "postgresql://vaisentra_backup_reader:password@db.example:5432/erickshaw?sslmode=require"
     )
 
     assert env["PGPASSWORD"] == "password"
@@ -138,7 +138,7 @@ def test_database_url_rejects_disabled_tls():
 
     with pytest.raises(ValueError, match="must enforce TLS"):
         parse_database_connection(
-            "postgresql://backup_user:password@db.example:5432/erickshaw?sslmode=disable"
+            "postgresql://vaisentra_backup_reader:password@db.example:5432/erickshaw?sslmode=disable"
         )
 
 
@@ -147,5 +147,5 @@ def test_database_url_rejects_supabase_transaction_pooler_port():
 
     with pytest.raises(ValueError, match="transaction-mode pooler"):
         parse_database_connection(
-            "postgresql://backup_user:password@aws-0-ap-southeast-1.pooler.supabase.com:6543/erickshaw?sslmode=require"
+            "postgresql://vaisentra_backup_reader.projectref:password@aws-0-ap-southeast-1.pooler.supabase.com:6543/erickshaw?sslmode=require"
         )

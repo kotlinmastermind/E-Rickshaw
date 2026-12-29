@@ -45,12 +45,32 @@ writes to a bucket ending in `-qa`. Use separate encryption keys for QA and
 Production. Never reuse the Production database URL or backup key in QA.
 
 `BACKUP_DATABASE_URL` must use a direct PostgreSQL endpoint or a **session-mode**
-pooler endpoint suitable for `pg_dump` (not a transaction-mode pooler). Use a dedicated backup database role with access to every required application
-table, sequence, and schema object, and with permission to read rows protected by
-RLS (for example, `BYPASSRLS` where supported, or the database-owner account).
-A role that sees only RLS-filtered rows is not a valid full-backup identity.
-Keep the password only in the production-backups GitHub Environment secret; never place it in this repository, a workflow file, issue, log or chat.
+pooler endpoint suitable for `pg_dump` (not a transaction-mode pooler). Use the
+dedicated `vaisentra_backup_reader` role provisioned by Alembic migration
+`20261229_01`. It has `BYPASSRLS` only to read the full application dataset,
+SELECT-only table/sequence privileges, no write/DDL/database-creation/role-
+creation privileges, a two-connection limit, and a read-only transaction default.
+PostgreSQL may grant the role creator one ADMIN OPTION membership on the new
+role; the migration allows only the current database administrator as that
+member, with INHERIT and SET ROLE both false. The backup role is not a member
+of any other role and cannot inherit or assume any other role's privileges.
+The migration deliberately creates it with **no password**. After the relevant
+Production or QA Alembic migration is deployed, connect to that project's
+PostgreSQL database over TLS as the database administrator using psql.
+Confirm SHOW password_encryption; returns scram-sha-256 (otherwise set it for
+the session), then run the interactive psql command:
 
+```text
+\password vaisentra_backup_reader
+```
+
+Choose a unique 64-character hexadecimal password. The interactive prompt
+does not echo the password or put it in the SQL statement/history. Use it only
+in the matching GitHub Environment's database URL secret. The Supabase session
+pooler username format is normally
+vaisentra_backup_reader.<project-ref>; use the exact TLS session-mode URL
+shown by Supabase. Do not reuse credentials between Production and QA. Never
+put the password in source control, issues, application logs or chat.
 
 Use an R2 API token scoped only to the matching environment's database-backup
 bucket with Object Read, Object Write, Object List, and Object Delete permissions.
