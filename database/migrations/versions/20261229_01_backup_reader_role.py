@@ -75,23 +75,37 @@ def upgrade() -> None:
             f"NOINHERIT BYPASSRLS CONNECTION LIMIT {_CONNECTION_LIMIT}"
         )
 
-    # The backup identity must not inherit another role or be assumable
-    # by another login. Either membership direction would widen its scope.
-    memberships = bind.execute(
+    # PostgreSQL grants the role creator an administrator-only membership
+    # in a newly created role (ADMIN OPTION, but no INHERIT or SET ROLE).
+    # Supabase may record supabase_admin as grantor while postgres is the member.
+    # Permit only that single controlled admin relation; any other relationship
+    # would let the backup identity inherit or acquire unrelated privileges.
+    unexpected_memberships = bind.execute(
         sa.text(
             """
             SELECT count(*)
             FROM pg_auth_members AS membership
             JOIN pg_roles AS target_role ON target_role.oid = membership.roleid
             JOIN pg_roles AS member_role ON member_role.oid = membership.member
-            WHERE target_role.rolname = :role_name
-               OR member_role.rolname = :role_name
+            JOIN pg_roles AS grantor_role ON grantor_role.oid = membership.grantor
+            WHERE (target_role.rolname = :role_name OR member_role.rolname = :role_name)
+              AND NOT (
+                target_role.rolname = :role_name
+                AND member_role.rolname = :current_user
+                AND membership.admin_option
+                AND NOT membership.inherit_option
+                AND NOT membership.set_option
+                AND grantor_role.rolname IN (:current_user, 'supabase_admin')
+              )
             """
         ),
-        {"role_name": _ROLE_NAME},
+        {"role_name": _ROLE_NAME, "current_user": current_user},
     ).scalar_one()
-    if int(memberships or 0) != 0:
-        raise RuntimeError("Backup role must have no role memberships in either direction.")
+    if int(unexpected_memberships or 0) != 0:
+        raise RuntimeError(
+            "Backup role has an unexpected membership; only the database administrator's "
+            "non-inheriting, non-settable ADMIN OPTION membership is permitted."
+        )
 
     # pg_dump is a read operation. Keep this role read-only by default to
     # protect against accidental writes if the credential is used elsewhere.
