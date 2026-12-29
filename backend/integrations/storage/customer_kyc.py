@@ -122,6 +122,7 @@ class CustomerKycStorage:
                     or effective_signed_port != effective_base_port
                     or parsed.username is not None
                     or parsed.password is not None
+                    or not parsed.path.startswith("/storage/v1/")
                     or parsed.fragment
                 ):
                     raise ValueError("signed URL origin is not trusted")
