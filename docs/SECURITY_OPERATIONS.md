@@ -71,7 +71,8 @@ On 2026-12-29, the Production zone's http_ratelimit entrypoint was verified
 after creation of the single Free-plan rate-limit rule.
 
 - Match only the exact paths /api/v1/auth/otp/request, /api/v1/auth/otp/send,
-  /api/v1/auth/otp/verify and /api/v1/auth/password/reset-with-otp.
+  /api/v1/auth/otp/verify, /api/v1/auth/recovery/reset-password and
+  /api/v1/auth/password/reset-with-otp.
 - Count by source IP and Cloudflare colocation (cf.colo.id + ip.src).
 - Block bursts above 20 matching requests in a 10-second period for 10 seconds.
 - No ride, driver-location, map, chat, general Admin, payment or other API path is
@@ -84,12 +85,18 @@ watch for false positives and adjust only after reviewing production traffic.
 The Cloudflare rule was verified by reading the live ruleset after creation; an
 intentional burst test was not sent to avoid disrupting customer OTP traffic.
 
-## Application-layer IDS / IPS (implementation branch; pending CI and Production deployment)
+## Application-layer IDS / IPS (Production deployed; controlled blocking test pending)
 
 A Redis-backed application-layer intrusion detector and temporary blocking control
-has been implemented on a review branch. It is not yet part of the Production
-deployment; do not treat it as a live control until its pull request passes CI,
-merges, deploys and the Redis runtime is verified in Production.
+was merged in PR #224 and deployed to the Production Render service on
+2026-12-29 (commit e743b0d5043b4ead29b89bbf8973684128ea3046).
+Production has SECURITY_IDS_ENABLED=true. Render reported the service live,
+application startup complete, and /health/live HTTP 200. The initial post-deploy
+observation window contained no SECURITY_IDS_UNAVAILABLE or application error
+logs. These checks establish deployment and startup, but not a malicious-traffic
+blocking test or a direct /health/ready Redis probe: the external readiness probe
+was stopped at Cloudflare before reaching the origin. Do not claim those tests
+were performed.
 
 - Detection inputs are deliberately narrow: repeated HTTP 401 responses under
   /api/v1/auth, repeated HTTP 403 responses under Admin/KYC/Driver document
@@ -127,8 +134,7 @@ reset processing do not continue without a distributed counter.
 Non-authentication scopes such as ride booking, driver accept, payment and chat
 retain their existing availability-oriented fallback. Do not disable Redis health
 checks to bypass an authentication 503. Restore Redis connectivity and retry.
-
-## Android release network policy (implementation branch; CI validation pending)
+## Android release network policy (main branch enforced by CI)
 
 Customer and Driver main/release manifests explicitly set
 android:usesCleartextTraffic="false" and android:allowBackup="false".
@@ -259,14 +265,19 @@ leave or a device is lost.
 - [ ] Security events visible in centralized SIEM with redaction confirmed; Logpush
       currently has no configured account- or zone-level jobs and the current Cloudflare
       connection lacks Logs Write permission.
-- [ ] Application IDS/IPS implementation branch has passed full CI, merged and deployed;
-      Redis connectivity, temporary blocks, alert delivery and mobile-carrier NAT false
-      positives must be verified with controlled Production tests before calling it active.
+- [ ] Application IDS/IPS is merged, enabled and deployed to Production; the deployment
+      starts successfully and platform liveness returns 200. A controlled blocking test,
+      direct readiness/Redis proof, alert delivery and mobile-carrier NAT false-positive
+      review remain pending. Do not label network IDS/EDR/SIEM coverage as implemented.
 - [ ] EDR and full-disk encryption installed on corporate endpoints.
 - [ ] Bandit, pip-audit, CodeQL, Gitleaks and dependency review are passing.
 - [ ] Production OWASP ZAP passive baseline workflow merged, executed, and findings
       triaged; an active penetration test remains a separately authorized exercise.
-- [ ] Off-host encrypted backups and isolated PostgreSQL restore drill verified.
+- [ ] Production and QA have separate passwordless, SELECT-only backup-reader roles;
+      Production Alembic migration 20261229_01 is deployed and QA role grants were
+      verified independently. No GitHub Environment DB URL/encryption/R2 secrets or
+      activation variables are configured, no encrypted backup object exists, and no
+      isolated Production restore drill has been completed.
 - [ ] Incident response owner, escalation contacts and recovery operators assigned.
 ## Git secret-scan scope and historical triage
 
@@ -275,3 +286,24 @@ leave or a device is lost.
 - The first full-history inventory on 2026-12-28 reported 52 candidate findings across commits dated 2026-10-26 through 2026-12-03: 10 matched the GCP API-key detector and 42 matched the generic API-key detector. None originated in the layered-hardening PR commits. Gitleaks redacted every Secret field in the artifact.
 - These are candidates, not yet confirmed active credentials. An owner must validate each candidate in its provider console without copying values into chat, issues, or logs. Revoke/rotate confirmed live backend, payment, Mapbox secret, or service-account credentials; restrict Google/Firebase client keys by API and Android package/SHA, and restrict Mapbox public tokens by scope/origin. Test fixtures and intentionally public client identifiers should be documented as reviewed findings, not used to dismiss unrelated keys.
 - Do not add a broad Gitleaks allowlist or baseline until each finding is classified and any exposed active credential has been rotated. Gitleaks reports are temporary (7–30 day artifact retention); never upload unredacted reports.
+## Security control boundaries and remaining external prerequisites
+
+- The Production OTP edge rule and application IDS/IPS are active, but no intentional
+  Production brute-force/burst test has been run because source-IP blocking can
+  affect multiple legitimate riders behind a shared mobile-carrier NAT.
+- The Driver private-document viewer has CI evidence; installation and verification
+  on the physical OPPO pilot device remain outstanding.
+- Production and QA each have a separate passwordless `vaisentra_backup_reader` role.
+  Production Alembic migration 20261229_01 is deployed; the QA role was provisioned and
+  its 168-table SELECT-only grants/default privileges were verified. The roles have no
+  passwords. Backup workflows remain disabled until separate environment-specific
+  GitHub Environment DB URL, AES-256 key, bucket-scoped R2 credentials and explicit
+  PRODUCTION_BACKUP_ENABLED / QA_BACKUP_ENABLED variables are configured. No off-host
+  encrypted backup object or isolated restore evidence exists yet.
+- The current GitHub integration cannot write repository rulesets/branch protection,
+  so main still has no required-check enforcement.
+- Cloudflare Logpush/SIEM is not configured; the current Cloudflare token lacks the
+  required Logs Write capability. Application security events remain in Render logs.
+- Thirty-two legacy driver document/inspection-photo objects remain unavailable;
+  recover originals only, never synthesize verification evidence.
+- Mapbox token scope/pinning and vendor certificate-rotation proof remain open.
