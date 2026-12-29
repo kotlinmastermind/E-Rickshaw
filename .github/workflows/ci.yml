@@ -251,6 +251,52 @@ jobs:
           alembic upgrade head
           alembic check
 
+      - name: Verify restricted backup reader can create a PostgreSQL archive
+        env:
+          DATABASE_URL_SYNC: "postgresql://erickshaw_test:erickshaw_test_password@127.0.0.1:5432/erickshaw_test_db"
+        run: |
+          set -euo pipefail
+          export BACKUP_READER_CI_PASSWORD="$(python -c 'import secrets; print(secrets.token_hex(32))')"
+          cleanup() {
+            psql "$DATABASE_URL_SYNC" -v ON_ERROR_STOP=1 \
+              -c "ALTER ROLE vaisentra_backup_reader PASSWORD NULL" >/dev/null 2>&1 || true
+          }
+          trap cleanup EXIT
+
+          psql "$DATABASE_URL_SYNC" -v ON_ERROR_STOP=1 \
+            -v backup_password="$BACKUP_READER_CI_PASSWORD" <<'SQL'
+          SELECT format(
+            'ALTER ROLE vaisentra_backup_reader PASSWORD %L',
+            :'backup_password'
+          ) \gexec
+          SQL
+
+          mkdir -p "$RUNNER_TEMP/backup-reader-test"
+          docker run --rm --network host \
+            --env PGPASSWORD \
+            --volume "$RUNNER_TEMP/backup-reader-test:/backup" \
+            --entrypoint pg_dump \
+            vaisentra-backup-worker:ci \
+            --no-password \
+            --format=custom \
+            --compress=1 \
+            --no-owner \
+            --no-acl \
+            --schema=public \
+            --host 127.0.0.1 \
+            --port 5432 \
+            --username vaisentra_backup_reader \
+            --dbname erickshaw_test_db \
+            --file /backup/reader.dump
+
+          test -s "$RUNNER_TEMP/backup-reader-test/reader.dump"
+          docker run --rm \
+            --volume "$RUNNER_TEMP/backup-reader-test:/backup" \
+            --entrypoint pg_restore \
+            vaisentra-backup-worker:ci \
+            --list /backup/reader.dump >/dev/null
+          echo "Restricted backup reader pg_dump and archive validation passed."
+
       - name: Run PostgreSQL public-schema security integration tests
         env:
           TESTING: "1"
