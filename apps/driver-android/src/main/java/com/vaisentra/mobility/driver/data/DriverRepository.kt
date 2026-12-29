@@ -90,7 +90,7 @@ internal fun rupeesToPaise(amountRupees: Double): Long? {
  */
 object DriverRepository {
 
-    private const val MAX_DRIVER_DOCUMENT_BYTES = 5 * 1024 * 1024
+    private const val MAX_DRIVER_DOCUMENT_BYTES = 5L * 1024L * 1024L
 
     private const val TAG = "DriverRepository"
     private const val MAX_AVATAR_DIMENSION_PX = 512
@@ -1253,14 +1253,14 @@ object DriverRepository {
 
             val bytes = body.byteStream().use { input ->
                 val output = java.io.ByteArrayOutputStream(
-                    if (contentLength in 1..MAX_DRIVER_DOCUMENT_BYTES.toLong()) contentLength.toInt() else 32 * 1024
+                    if (contentLength in 1L..MAX_DRIVER_DOCUMENT_BYTES) contentLength.toInt() else 32 * 1024
                 )
                 val buffer = ByteArray(8 * 1024)
-                var total = 0
+                var total = 0L
                 while (true) {
                     val read = input.read(buffer)
                     if (read < 0) break
-                    total += read
+                    total += read.toLong()
                     if (total > MAX_DRIVER_DOCUMENT_BYTES) {
                         throw java.io.IOException("Document exceeds the 5 MB viewing limit.")
                     }
