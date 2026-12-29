@@ -3,6 +3,7 @@ import asyncio
 import json
 import logging
 import os
+import secrets
 import time
 import uuid
 from typing import Optional
@@ -12,6 +13,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import JSONResponse, HTMLResponse, FileResponse
 from fastapi.staticfiles import StaticFiles
+from fastapi.openapi.docs import get_swagger_ui_html, get_swagger_ui_oauth2_redirect_html
 from backend.core.config import settings
 from backend.core.worker_logging import worker_logger
 from backend.infrastructure.database.session import init_db, async_session_maker
@@ -403,8 +405,74 @@ app = FastAPI(
     title=settings.PROJECT_NAME,
     version="1.0.0",
     description="Production-grade API for VAISENTRA MOBILITY.",
-    lifespan=lifespan
+    lifespan=lifespan,
+    docs_url=None,
+    redoc_url=None,
 )
+
+SWAGGER_UI_JS_URL = "https://cdn.jsdelivr.net/npm/swagger-ui-dist@5.36.0/swagger-ui-bundle.js"
+SWAGGER_UI_CSS_URL = "https://cdn.jsdelivr.net/npm/swagger-ui-dist@5.36.0/swagger-ui.css"
+SWAGGER_UI_JS_SRI = "sha384-fUpRgC19yPykTqzdrUbdAg8NTiu16NEKf9U12J+IJWCg8/1mEI8f2+PEIz60Wyd+"
+SWAGGER_UI_CSS_SRI = "sha384-z/AtSaOHGn5MJ5auAHXUypohywlIWLBZo1jeGmhdpVIbCnFhxAH92cwdV41oyINc"
+
+
+@app.get("/docs", include_in_schema=False)
+async def swagger_ui_documentation():
+    """Serve Swagger UI with pinned CDN assets, SRI and a per-response nonce."""
+    nonce = secrets.token_urlsafe(24)
+    page = get_swagger_ui_html(
+        openapi_url=app.openapi_url or "/openapi.json",
+        title=f"{settings.PROJECT_NAME} API documentation",
+        swagger_js_url=SWAGGER_UI_JS_URL,
+        swagger_css_url=SWAGGER_UI_CSS_URL,
+        swagger_favicon_url=None,
+        oauth2_redirect_url="/docs/oauth2-redirect",
+    )
+    html = page.body.decode("utf-8")
+    html = html.replace(
+        f'<link type="text/css" rel="stylesheet" href="{SWAGGER_UI_CSS_URL}">',
+        f'<link type="text/css" rel="stylesheet" href="{SWAGGER_UI_CSS_URL}" '
+        f'integrity="{SWAGGER_UI_CSS_SRI}" crossorigin="anonymous">',
+    )
+    html = html.replace(
+        f'<script src="{SWAGGER_UI_JS_URL}"></script>',
+        f'<script src="{SWAGGER_UI_JS_URL}" integrity="{SWAGGER_UI_JS_SRI}" '
+        f'crossorigin="anonymous"></script>',
+    )
+    html = html.replace("<script>", f'<script nonce="{nonce}">')
+    csp = (
+        "default-src 'none'; "
+        f"script-src 'self' 'nonce-{nonce}' https://cdn.jsdelivr.net; "
+        "style-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net; "
+        "img-src 'self' data:; "
+        "font-src 'self' data: https://cdn.jsdelivr.net; "
+        "connect-src 'self'; "
+        "object-src 'none'; "
+        "base-uri 'none'; "
+        "frame-ancestors 'none'; "
+        "form-action 'self'"
+    )
+    return HTMLResponse(
+        content=html,
+        headers={"Content-Security-Policy": csp, "Cache-Control": "no-store, private", "Pragma": "no-cache"},
+    )
+
+
+@app.get("/docs/oauth2-redirect", include_in_schema=False)
+async def swagger_ui_oauth2_redirect():
+    """Provide the Swagger OAuth redirect page with a nonce-only inline script."""
+    nonce = secrets.token_urlsafe(24)
+    page = get_swagger_ui_oauth2_redirect_html()
+    html = page.body.decode("utf-8").replace("<script>", f'<script nonce="{nonce}">')
+    csp = (
+        "default-src 'none'; "
+        f"script-src 'nonce-{nonce}'; "
+        "object-src 'none'; base-uri 'none'; frame-ancestors 'none'"
+    )
+    return HTMLResponse(
+        content=html,
+        headers={"Content-Security-Policy": csp, "Cache-Control": "no-store, private", "Pragma": "no-cache"},
+    )
 
 
 _SENSITIVE_PATH_COMPONENTS = {
@@ -498,6 +566,9 @@ def _apply_security_headers(request: Request, response) -> None:
     response.headers.setdefault("X-Frame-Options", "DENY")
     response.headers.setdefault("X-Permitted-Cross-Domain-Policies", "none")
     response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
+    response.headers.setdefault("Permissions-Policy", "camera=(), geolocation=(self), usb=()")
+    response.headers.setdefault("Cross-Origin-Opener-Policy", "same-origin-allow-popups")
+    response.headers.setdefault("Cross-Origin-Resource-Policy", "same-site")
 
     # HSTS is emitted only in managed environments. Browsers ignore it over
     # plain HTTP; one year is used without includeSubDomains until every
@@ -509,6 +580,9 @@ def _apply_security_headers(request: Request, response) -> None:
 
     path = request.url.path
     content_type = (response.headers.get("content-type") or "").lower()
+    if path in {"/docs", "/docs/oauth2-redirect", "/openapi.json"}:
+        response.headers.setdefault("Cache-Control", "no-store, private")
+        response.headers.setdefault("Pragma", "no-cache")
     if "text/html" in content_type and not path.startswith(("/docs", "/redoc", "/track/share")):
         response.headers.setdefault("Content-Security-Policy", ADMIN_CSP_HEADER)
 
@@ -705,7 +779,7 @@ SPA_NO_CACHE_HEADERS = {
 
 STATIC_ASSET_EXTENSIONS = (
     ".js", ".css", ".png", ".jpg", ".jpeg", ".svg", ".webp", ".gif",
-    ".ico", ".woff", ".woff2", ".ttf", ".eot", ".map", ".json", ".txt"
+    ".ico", ".woff", ".woff2", ".ttf", ".eot", ".map", ".json", ".txt", ".xml"
 )
 
 def _resolve_safe_admin_file(relative_path: str) -> Optional[str]:

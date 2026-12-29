@@ -38,6 +38,9 @@ async def test_admin_html_serves_mapbox_csp_and_security_headers():
     assert response.status_code == 200
     assert response.headers.get("x-content-type-options") == "nosniff"
     assert response.headers.get("x-frame-options") == "DENY"
+    assert response.headers.get("permissions-policy") == "camera=(), geolocation=(self), usb=()"
+    assert response.headers.get("cross-origin-opener-policy") == "same-origin-allow-popups"
+    assert response.headers.get("cross-origin-resource-policy") == "same-site"
 
     csp = response.headers.get("content-security-policy", "")
     directives = _parse_csp(csp)
@@ -82,6 +85,10 @@ async def test_admin_uses_locally_compiled_tailwind_asset():
     assert html_response.status_code == 200
     assert "cdn.tailwindcss.com" not in html_response.text
     assert '/static/admin/tailwind.css' in html_response.text
+    assert 'lucide@1.96.0/dist/umd/lucide.min.js' in html_response.text
+    assert 'integrity="sha384-6n2K1DrzgWGGSk27MMcdlTM9vJMWP+SZztsVIlnZ2UIApwUc+mJq8Ql2Z9g+QopV"' in html_response.text
+    assert 'integrity="sha384-GTsgKcJXGSkBp0M68qpxkz9XovzVH0PwSrjYONvkn3tXtySOSq+a14bG2gVJHwQG"' in html_response.text
+    assert 'crossorigin="anonymous"' in html_response.text
     assert css_response.status_code == 200
     assert "text-cyan-glow" in css_response.text
     assert ".bg-obsidian" in css_response.text
@@ -150,3 +157,45 @@ def test_development_environment_does_not_emit_hsts(monkeypatch):
     response = Response(content="{}", media_type="application/json")
     _apply_security_headers(Request(scope), response)
     assert "strict-transport-security" not in response.headers
+
+
+
+@pytest.mark.asyncio
+async def test_swagger_docs_uses_nonce_csp_pinned_integrity_assets_and_no_store():
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="https://test") as client:
+        response = await client.get("/docs")
+        redirect = await client.get("/docs/oauth2-redirect")
+
+    assert response.status_code == 200
+    assert response.headers["cache-control"] == "no-store, private"
+    assert response.headers["pragma"] == "no-cache"
+    csp = response.headers["content-security-policy"]
+    assert "script-src 'self' 'nonce-" in csp
+    assert "'unsafe-inline'" not in csp.split("script-src", 1)[1].split(";", 1)[0]
+    assert "https://cdn.jsdelivr.net" in csp
+    assert 'swagger-ui-dist@5.36.0/swagger-ui-bundle.js' in response.text
+    assert 'integrity="sha384-fUpRgC19yPykTqzdrUbdAg8NTiu16NEKf9U12J+IJWCg8/1mEI8f2+PEIz60Wyd+"' in response.text
+    assert 'integrity="sha384-z/AtSaOHGn5MJ5auAHXUypohywlIWLBZo1jeGmhdpVIbCnFhxAH92cwdV41oyINc"' in response.text
+    assert 'nonce=' in response.text
+    assert redirect.status_code == 200
+    assert "script-src 'nonce-" in redirect.headers["content-security-policy"]
+    assert 'nonce=' in redirect.text
+
+
+@pytest.mark.asyncio
+async def test_unknown_sitemap_xml_does_not_fall_back_to_admin_spa():
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        response = await client.get("/sitemap.xml")
+
+    assert response.status_code == 404
+    assert response.json() == {"detail": "Asset not found"}
+    assert "<html" not in response.text.lower()
+
+
+@pytest.mark.asyncio
+async def test_openapi_schema_is_not_shared_cacheable():
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        response = await client.get("/openapi.json")
+
+    assert response.status_code == 200
+    assert response.headers["cache-control"] == "no-store, private"
