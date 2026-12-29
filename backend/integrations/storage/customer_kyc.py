@@ -107,6 +107,8 @@ class CustomerKycStorage:
     def _normalize_supabase_signed_url(self, signed_url: str) -> str:
         """Accept only same-origin HTTPS signed URLs or relative Supabase Storage paths."""
         try:
+            if "\\" in signed_url or any(ord(char) < 32 for char in signed_url):
+                raise ValueError("signed URL contains invalid characters")
             parsed = urlsplit(signed_url)
             if parsed.scheme or parsed.netloc:
                 base = urlsplit(self.base_url)
@@ -128,7 +130,7 @@ class CustomerKycStorage:
                     raise ValueError("signed URL origin is not trusted")
                 return signed_url
 
-            if parsed.path.startswith("//") or "\\" in signed_url or any(ord(char) < 32 for char in signed_url):
+            if parsed.path.startswith("//"):
                 raise ValueError("signed URL path is invalid")
             if signed_url.startswith("/storage/v1/"):
                 return f"{self.base_url}{signed_url}"
