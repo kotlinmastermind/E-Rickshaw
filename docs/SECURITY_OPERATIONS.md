@@ -30,10 +30,12 @@ Admin SPA, FastAPI backend, PostgreSQL/Supabase, Redis, Cloudflare and Render.
   This permits accurate IP-scoped Redis limits behind Render's ingress without allowing
   direct-origin callers to spoof forwarded-client-IP headers.
 - The existing Cloudflare-managed L7 DDoS ruleset is present on the zone.
-- Cloudflare edge HSTS is enabled for one year with includeSubDomains and preload
-  disabled; X-Content-Type-Options nosniff is enabled. FastAPI also emits HSTS in
-  production/staging, disables caching for authentication, admin, payment, KYC and
-  document responses, and records structured security events for 401, 403 and 429.
+- Cloudflare edge HSTS is enabled for one year with includeSubDomains enabled,
+  preload disabled, and X-Content-Type-Options nosniff enabled. All DNS records
+  currently present in the zone are proxied through Cloudflare. FastAPI also emits
+  HSTS in production/staging, disables caching for authentication, admin, payment,
+  KYC and document responses, and records structured security events for 401, 403
+  and 429.
 - The existing application already has JWT-backed active-session checks and revocation,
   role/permission enforcement, TOTP administrator MFA enrollment, Redis rate limiting,
   sensitive-field encryption helpers, PII redaction, private R2 document storage and
@@ -42,8 +44,9 @@ Admin SPA, FastAPI backend, PostgreSQL/Supabase, Redis, Cloudflare and Render.
   newly introduced commits. A separate scheduled/manual Gitleaks job inventories the
   full history. GitHub Dependency Review is unavailable until the repository Dependency
   Graph is enabled; Dependabot checks Python, Gradle and Actions dependencies weekly.
-- A manual OWASP ZAP baseline workflow is provided for the exact QA API host only. It
-  performs passive baseline checks; it is not an active penetration test.
+- A scheduled/manual OWASP ZAP Baseline workflow is being added for the Production API.
+  It is passive and report-only during the initial rollout; it does not perform active
+  attacks and does not replace an authorized penetration test.
 
 ## Security event schema
 
@@ -54,8 +57,9 @@ string), client IP, user ID when already authenticated, user agent and correlati
 The event logger intentionally excludes request bodies, authorization headers, cookies,
 OTP values, tokens and query parameters. Configure a Render log drain and Cloudflare
 Logpush/Security Events export to forward these records to a separately managed SIEM.
-Central SIEM ingestion, retention, alert routing and on-call acknowledgement are not
-automatically enabled by this repository change.
+As of the current live check, no Cloudflare account- or zone-level Logpush jobs are
+configured. Central SIEM ingestion, retention, alert routing and on-call
+acknowledgement are therefore still outstanding.
 
 Recommended alerts:
 - repeated authentication_failure from the same IP or account;
@@ -102,14 +106,20 @@ leave or a device is lost.
    serve private KYC, driver, ride or backup objects.
 3. Keep QA and Production database, Redis, R2 buckets, API credentials and encryption keys
    separate. Do not copy production records into QA.
-4. The current backup service writes local snapshots. Its PostgreSQL check validates the
-   dump archive listing; this is not a full restore into an isolated PostgreSQL instance.
-   Before calling DR complete, implement off-host encrypted backup upload to the private
-   database-backups R2 bucket, then schedule a real isolated pg_restore drill and record
-   the measured RPO/RTO. Do not treat a local Render filesystem as durable backup storage.
-5. Verify Cloudflare origin protection: the Render origin should not remain publicly
-   usable to bypass Cloudflare. Use a supported origin allowlist or Cloudflare Tunnel only
-   after confirming Render networking compatibility and preserving health checks.
+4. PR #210 added a separate PostgreSQL 18 backup worker that streams AES-256-GCM
+   encrypted application-schema dumps to the private environment-specific R2 bucket,
+   downloads and verifies the object, decrypts it, and performs an isolated PostgreSQL
+   restore before publishing it under the verified prefix. CI has passed the local
+   PostgreSQL 18 dump/restore self-test, but no real Production R2 backup or restore drill
+   has yet run. Production scheduling and its dedicated database URL, encryption key and
+   bucket-scoped R2 credentials remain pending. Do not claim DR readiness until a real
+   Production upload/download/decrypt/restore succeeds and RPO/RTO are recorded.
+5. Cloudflare injects the Production origin-authentication header and the API application
+   requires it for normal HTTP/WebSocket traffic; health checks remain exempt. The
+   Production Render web service is still on the Free plan with inbound allowlist
+   0.0.0.0/0. Render IP allowlists for web services require a Scale or Enterprise
+   workspace plan, so network-level origin allowlisting is not currently applied.
+   Do not upgrade the workspace or alter DNS without a separate cost/traffic plan.
 6. Verify the live DNS target for api.vaisentratechnologies.in before production release.
    A DNS snapshot on 2026-12-28 showed it pointed to e-rickshaw-z32z.onrender.com;
    DNS was deliberately not changed during this security rollout.
@@ -138,10 +148,12 @@ leave or a device is lost.
 - [ ] Production/QA DATA_ENCRYPTION_KEY values are independently configured, with QA
       encrypted fields migrated before switching from its existing fallback key.
 - [ ] Admin MFA enforced and all Admin permissions tested as positive and negative cases.
-- [ ] Security events visible in centralized SIEM with redaction confirmed.
+- [ ] Security events visible in centralized SIEM with redaction confirmed; Logpush
+      currently has no configured account- or zone-level jobs.
 - [ ] EDR and full-disk encryption installed on corporate endpoints.
 - [ ] Bandit, pip-audit, CodeQL, Gitleaks and dependency review are passing.
-- [ ] OWASP ZAP passive scan run against QA; findings triaged.
+- [ ] Production OWASP ZAP passive baseline workflow merged, executed, and findings
+      triaged; an active penetration test remains a separately authorized exercise.
 - [ ] Off-host encrypted backups and isolated PostgreSQL restore drill verified.
 - [ ] Incident response owner, escalation contacts and recovery operators assigned.
 ## Git secret-scan scope and historical triage
