@@ -443,7 +443,8 @@ async def swagger_ui_documentation():
     csp = (
         "default-src 'none'; "
         f"script-src 'self' 'nonce-{nonce}' https://cdn.jsdelivr.net; "
-        "style-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net; "
+        "style-src 'self' https://cdn.jsdelivr.net; "
+        "style-src-attr 'unsafe-inline'; "
         "img-src 'self' data:; "
         "font-src 'self' data: https://cdn.jsdelivr.net; "
         "connect-src 'self'; "
