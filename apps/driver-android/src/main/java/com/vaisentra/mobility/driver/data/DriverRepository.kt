@@ -90,6 +90,8 @@ internal fun rupeesToPaise(amountRupees: Double): Long? {
  */
 object DriverRepository {
 
+    private const val MAX_DRIVER_DOCUMENT_BYTES = 5 * 1024 * 1024
+
     private const val TAG = "DriverRepository"
     private const val MAX_AVATAR_DIMENSION_PX = 512
     private const val MAX_SELECTED_PROFILE_PHOTO_DIMENSION_PX = 640
@@ -1231,35 +1233,49 @@ object DriverRepository {
     }
 
     suspend fun fetchDocumentContentBytes(documentId: String): Result<ByteArray> {
+        if (documentId.isBlank()) {
+            return Result.failure(IllegalArgumentException("Document reference is missing."))
+        }
         return try {
             val res = DriverNetworkClient.apiService.getDocumentContent(documentId)
             val body = res.body()
-            if (res.isSuccessful && body != null) {
-                val bytes = body.bytes()
-                Result.success(bytes)
-            } else {
-                Result.failure(IllegalStateException("Failed to load document content: HTTP ${res.code()}"))
+            if (!res.isSuccessful || body == null) {
+                body?.close()
+                return Result.failure(IllegalStateException("Failed to load document content: HTTP ${res.code()}"))
             }
+
+            val contentLength = body.contentLength()
+            if (contentLength > MAX_DRIVER_DOCUMENT_BYTES) {
+                body.close()
+                return Result.failure(IllegalStateException("Document exceeds the 5 MB viewing limit."))
+            }
+
+            val bytes = body.byteStream().use { input ->
+                val output = java.io.ByteArrayOutputStream(
+                    if (contentLength in 1..MAX_DRIVER_DOCUMENT_BYTES.toLong()) contentLength.toInt() else 32 * 1024
+                )
+                val buffer = ByteArray(8 * 1024)
+                var total = 0
+                while (true) {
+                    val read = input.read(buffer)
+                    if (read < 0) break
+                    total += read
+                    if (total > MAX_DRIVER_DOCUMENT_BYTES) {
+                        throw java.io.IOException("Document exceeds the 5 MB viewing limit.")
+                    }
+                    output.write(buffer, 0, read)
+                }
+                output.toByteArray()
+            }
+            if (bytes.isEmpty()) {
+                Result.failure(IllegalStateException("Document content is empty."))
+            } else {
+                Result.success(bytes)
+            }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Result.failure(e)
-        }
-    }
-
-    suspend fun fetchDocumentSignedUrl(documentId: String): Result<String> {
-        return try {
-            val res = DriverNetworkClient.apiService.getDocumentSignedUrl(documentId)
-            val body = res.body()
-            val signedUrl = body?.get("signed_url") as? String
-            if (res.isSuccessful && !signedUrl.isNullOrBlank()) {
-                val fullUrl = if (signedUrl.startsWith("http")) signedUrl else "${DriverNetworkClient.baseUrl.removeSuffix("/")}$signedUrl"
-                Result.success(fullUrl)
-            } else {
-                val fallback = "${DriverNetworkClient.baseUrl.removeSuffix("/")}/api/v1/drivers/documents/$documentId/content"
-                Result.success(fallback)
-            }
-        } catch (e: Exception) {
-            val fallback = "${DriverNetworkClient.baseUrl.removeSuffix("/")}/api/v1/drivers/documents/$documentId/content"
-            Result.success(fallback)
         }
     }
 
