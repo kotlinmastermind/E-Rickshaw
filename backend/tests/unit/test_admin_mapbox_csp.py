@@ -22,6 +22,8 @@ def test_admin_csp_header_allows_mapbox_gl_without_unsafe_eval_or_wildcards():
     assert "https://cdn.tailwindcss.com" not in directives["script-src"]
     assert "blob:" in directives["worker-src"]
     assert "blob:" in directives["child-src"]
+    assert "'none'" in directives["object-src"]
+    assert "'self'" in directives["form-action"]
     assert "'none'" in directives["frame-ancestors"]
     assert "'self'" in directives["base-uri"]
 
