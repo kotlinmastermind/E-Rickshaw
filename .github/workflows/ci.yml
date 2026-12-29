@@ -184,7 +184,7 @@ jobs:
           alembic heads
           alembic upgrade head
           alembic check
-          psql "$DATABASE_URL_SYNC" -v ON_ERROR_STOP=1 <<'SQL'
+          psql "postgresql://erickshaw_test:erickshaw_test_password@127.0.0.1:5432/erickshaw_test_db" -v ON_ERROR_STOP=1 <<'SQL'
           DO $backup_role$
           DECLARE
             role_row record;
