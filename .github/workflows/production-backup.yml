@@ -31,7 +31,7 @@ jobs:
     environment: production-backups
     steps:
       - name: Checkout trusted main source
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           ref: main
           persist-credentials: false
