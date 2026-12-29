@@ -59,6 +59,8 @@ jobs:
               raise SystemExit("BACKUP_DATABASE_URL must be a PostgreSQL URL.")
           if not parsed.hostname or not parsed.username or not parsed.path.strip("/"):
               raise SystemExit("BACKUP_DATABASE_URL is missing a required connection component.")
+          if parsed.username != "vaisentra_backup_reader" and not parsed.username.startswith("vaisentra_backup_reader."):
+              raise SystemExit("BACKUP_DATABASE_URL must use the dedicated vaisentra_backup_reader role.")
           if parsed.port == 6543:
               raise SystemExit("Use a direct or session-mode PostgreSQL endpoint, not the transaction pooler.")
           PY

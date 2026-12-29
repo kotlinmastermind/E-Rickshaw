@@ -76,6 +76,9 @@ def parse_database_connection(database_url: str) -> tuple[list[str], dict[str, s
         raise ValueError("BACKUP_DATABASE_URL must be a PostgreSQL connection URL.")
     if not parsed.hostname or not parsed.username or not parsed.path.strip("/"):
         raise ValueError("BACKUP_DATABASE_URL is missing host, username, or database name.")
+    backup_username = unquote(parsed.username)
+    if backup_username != "vaisentra_backup_reader" and not backup_username.startswith("vaisentra_backup_reader."):
+        raise ValueError("BACKUP_DATABASE_URL must authenticate as the dedicated vaisentra_backup_reader role.")
     if parsed.port == 6543:
         raise ValueError("BACKUP_DATABASE_URL must not use the Supabase transaction-mode pooler on port 6543.")
 
