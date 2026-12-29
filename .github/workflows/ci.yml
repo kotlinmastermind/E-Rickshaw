@@ -186,8 +186,9 @@ jobs:
           alembic check
           psql "$DATABASE_URL_SYNC" -v ON_ERROR_STOP=1 <<'SQL'
           DO $backup_role$
-          DECLARE role_row record;
-          DECLARE membership_count integer;
+          DECLARE
+            role_row record;
+            membership_count integer;
           BEGIN
             SELECT rolcanlogin, rolsuper, rolcreatedb, rolcreaterole,
                    rolbypassrls, rolinherit, rolconnlimit
