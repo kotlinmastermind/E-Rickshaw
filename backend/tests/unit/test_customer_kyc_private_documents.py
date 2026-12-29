@@ -198,3 +198,29 @@ async def test_customer_kyc_requires_explicit_processing_consent(client, custome
     )
     assert response.status_code == 422
     assert "consent" in response.text.lower()
+
+@pytest.mark.asyncio
+async def test_only_authenticated_admin_can_issue_customer_kyc_signed_download_url(
+    client, customer_token, monkeypatch
+):
+    from backend.integrations.storage.customer_kyc import customer_kyc_storage
+
+    signer_calls = []
+
+    async def deny_if_called(*args, **kwargs):
+        signer_calls.append((args, kwargs))
+        raise AssertionError("Unauthorized requests must not reach the private-storage signer.")
+
+    monkeypatch.setattr(customer_kyc_storage, "create_signed_url", deny_if_called)
+    document_id = str(uuid.uuid4())
+    endpoint = f"/api/v1/admin/customer-kyc/documents/{document_id}/download"
+
+    anonymous_response = await client.get(endpoint)
+    assert anonymous_response.status_code == 401
+
+    customer_response = await client.get(
+        endpoint,
+        headers={"Authorization": f"Bearer {customer_token}"},
+    )
+    assert customer_response.status_code == 403
+    assert signer_calls == []
