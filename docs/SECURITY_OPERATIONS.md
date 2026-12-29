@@ -49,6 +49,20 @@ Admin SPA, FastAPI backend, PostgreSQL/Supabase, Redis, Cloudflare and Render.
   It is passive and report-only during the initial rollout; it does not perform active
   attacks and does not replace an authorized penetration test.
 
+- The first Production OWASP ZAP Baseline scan (2026-12-29) completed with 57
+  baseline checks passing, 11 warning categories, and zero FAIL findings. The report
+  flagged the unknown /sitemap.xml path because the SPA catch-all served index.html
+  for that .xml path; this is a routing false positive, now fixed by treating .xml as a
+  static-asset extension so missing XML files return 404 rather than Admin HTML.
+- Third-party browser assets in the Admin SPA and Swagger UI are pinned to immutable
+  versions and protected with SHA-384 Subresource Integrity. Swagger UI is served with
+  a per-response nonce CSP and no-store caching. Admin HTML continues to use its
+  dedicated CSP; the API docs are not excluded from security headers.
+- Production responses now carry Permissions-Policy, COOP and CORP. COEP remains
+  deliberately unset: enabling require-corp/credentialless globally without a complete
+  audit of Mapbox workers, fonts, and payment popups could break legitimate cross-origin
+  resources; revisit only with a tested cross-origin-isolation requirement.
+
 ## Security event schema
 
 The backend writes one-line JSON records prefixed with SECURITY_EVENT. Events include
