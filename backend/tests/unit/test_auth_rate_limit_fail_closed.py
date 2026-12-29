@@ -128,11 +128,11 @@ def test_auth_and_otp_limiters_are_fail_closed():
 @pytest.mark.parametrize(
     "route_path",
     [
-        "/api/v1/auth/passkey/login-challenge",
-        "/api/v1/auth/email/send-verification",
-        "/api/v1/auth/email/verify",
-        "/api/v1/auth/logout",
-        "/api/v1/auth/logout-all",
+        "/passkey/login-challenge",
+        "/email/send-verification",
+        "/email/verify",
+        "/logout",
+        "/logout-all",
     ],
 )
 def test_sensitive_auth_routes_attach_shared_fail_closed_limiter(route_path):
