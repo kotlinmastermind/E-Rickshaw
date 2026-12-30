@@ -131,8 +131,6 @@ def test_auth_and_otp_limiters_are_fail_closed():
         "/auth/passkey/login-challenge",
         "/auth/email/send-verification",
         "/auth/email/verify",
-        "/auth/logout",
-        "/auth/logout-all",
     ],
 )
 def test_sensitive_auth_routes_attach_shared_fail_closed_limiter(route_path):
@@ -147,3 +145,21 @@ def test_sensitive_auth_routes_attach_shared_fail_closed_limiter(route_path):
         getattr(dependency, "dependency", None) is rate_limiter.auth_rate_limiter
         for dependency in route.dependencies
     )
+
+
+@pytest.mark.parametrize("route_path", ["/auth/logout", "/auth/logout-all"])
+def test_session_revocation_routes_do_not_depend_on_redis_availability(route_path):
+    from backend.api.routes import auth as auth_routes
+
+    route = next(
+        route
+        for route in auth_routes.router.routes
+        if getattr(route, "path", None) == route_path
+    )
+    dependencies = [
+        getattr(dependency, "dependency", None)
+        for dependency in route.dependencies
+    ]
+    assert rate_limiter.session_revocation_rate_limiter.fail_closed is False
+    assert rate_limiter.session_revocation_rate_limiter in dependencies
+    assert rate_limiter.auth_rate_limiter not in dependencies
