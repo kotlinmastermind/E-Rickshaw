@@ -526,18 +526,23 @@ async def logout(
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db)
 ):
-    """Terminates active session, blacklists it across distributed instances, and deactivates optional device push token."""
-    auth_header = request.headers.get("authorization", "")
-    if auth_header.startswith("Bearer "):
-        token = auth_header.split(" ")[1]
-        try:
-            decoded = decode_jwt_token(token)
-            session_id = decoded.get("session_id")
-            if session_id:
-                service = AuthService(db)
-                await service.revoke_session(session_id)
-        except Exception:
-            pass
+    """Revoke the authenticated session and deactivate an optional device push token."""
+    session_id = getattr(request.state, "session_id", None)
+    if not session_id:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="An active authenticated session is required.",
+        )
+    try:
+        await AuthService(db).revoke_session(session_id)
+    except Exception:
+        await db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Session revocation is temporarily unavailable. Please retry.",
+            headers={"Retry-After": "5", "Cache-Control": "no-store"},
+        ) from None
+
     if payload and payload.fcm_token:
         from backend.application.services.notification_service import NotificationService
         await NotificationService(db).deactivate_token(current_user.id, payload.fcm_token)
