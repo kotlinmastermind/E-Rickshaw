@@ -529,3 +529,100 @@ async def test_no_fabricated_fallback_coordinates_in_place_details_or_shared_lin
     assert geo_uri["longitude"] == pytest.approx(77.5946)
 
 
+
+
+
+@pytest.mark.asyncio
+async def test_logout_does_not_claim_success_when_session_revocation_fails(db_session, monkeypatch):
+    """A DB/session revocation failure must not be swallowed as a successful logout."""
+    from backend.api.routes import auth as auth_routes
+
+    suffix = uuid.uuid4().hex[:8]
+    user = User(
+        phone_number=f"+9194{int(suffix[:6], 16) % 100000000:08d}",
+        email=f"logout_failure_{suffix}@erickshaw.in",
+        full_name="Logout Failure Test",
+        role="customer",
+        is_active=True,
+        is_verified=True,
+    )
+    db_session.add(user)
+    await db_session.flush()
+
+    session = Session(
+        id=str(uuid.uuid4()),
+        user_id=user.id,
+        token_hash=hash_secret(f"logout-failure:{suffix}"),
+        is_revoked=False,
+        expires_at=__import__("datetime").datetime.now(__import__("datetime").timezone.utc)
+        + __import__("datetime").timedelta(hours=1),
+    )
+    db_session.add(session)
+    await db_session.commit()
+
+    headers = {
+        "Authorization": f"Bearer {create_jwt_token(user.id, 'customer', session.id)}"
+    }
+
+    async def fail_revoke(_service, _session_id):
+        raise RuntimeError("database session revoke failed")
+
+    monkeypatch.setattr(auth_routes.AuthService, "revoke_session", fail_revoke)
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        response = await client.post("/api/v1/auth/logout", headers=headers)
+
+    assert response.status_code == 503
+    assert response.headers["Retry-After"] == "5"
+    assert response.headers["Cache-Control"] == "no-store"
+
+    await db_session.refresh(session)
+    assert session.is_revoked is False
+
+
+@pytest.mark.asyncio
+async def test_logout_all_remains_available_and_revokes_sessions_when_redis_is_unavailable(db_session, monkeypatch):
+    """Database session revocation remains authoritative during a Redis outage."""
+    from backend.infrastructure.cache.redis_client import redis_client
+
+    suffix = uuid.uuid4().hex[:8]
+    user = User(
+        phone_number=f"+9193{int(suffix[:6], 16) % 100000000:08d}",
+        email=f"logout_all_{suffix}@erickshaw.in",
+        full_name="Logout All Test",
+        role="customer",
+        is_active=True,
+        is_verified=True,
+    )
+    db_session.add(user)
+    await db_session.flush()
+
+    session = Session(
+        id=str(uuid.uuid4()),
+        user_id=user.id,
+        token_hash=hash_secret(f"logout-all:{suffix}"),
+        is_revoked=False,
+        expires_at=__import__("datetime").datetime.now(__import__("datetime").timezone.utc)
+        + __import__("datetime").timedelta(hours=1),
+    )
+    db_session.add(session)
+    await db_session.commit()
+    session_id = session.id
+
+    async def redis_unavailable():
+        return None
+
+    monkeypatch.setattr(redis_client, "_get_redis", redis_unavailable)
+    headers = {
+        "Authorization": f"Bearer {create_jwt_token(user.id, 'customer', session.id)}"
+    }
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        response = await client.post("/api/v1/auth/logout-all", headers=headers)
+
+    assert response.status_code == 200, response.text
+    db_session.expire_all()
+    persisted = (
+        await db_session.execute(select(Session).where(Session.id == session_id))
+    ).scalar_one()
+    assert persisted.is_revoked is True

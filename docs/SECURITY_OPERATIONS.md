@@ -26,9 +26,8 @@ Admin SPA, FastAPI backend, PostgreSQL/Supabase, Redis, Cloudflare and Render.
   .aws/.ssh/.docker/.npmrc/.pypirc, .htaccess/.htpasswd/.DS_Store/.idea/.vscode,
   phpMyAdmin, WordPress login/admin, xmlrpc, PHPUnit, actuator/env, server-status,
   config.php, .pem/.key/.p12/.pfx/.jks/.keystore and .bak/.old/.orig/.sql.
-  The updated expression was accepted and read back from the live Cloudflare
-  http_request_firewall_custom entrypoint. No intentional probe burst was sent to
-  Production.
+  The updated expression was read back from the live Cloudflare custom-firewall
+  entrypoint. No intentional probe burst was sent to Production.
 - Backend client-IP resolution trusts Cloudflare CF-Connecting-IP only when the direct
   peer is inside Cloudflare's published IPv4/IPv6 proxy ranges, or when the per-request
   origin-authentication secret has already verified that Cloudflare injected the request.
@@ -74,25 +73,27 @@ Admin SPA, FastAPI backend, PostgreSQL/Supabase, Redis, Cloudflare and Render.
 
 On 2026-12-30, the Production zone's single Free-plan http_ratelimit entrypoint
 rule was expanded and read back from the live ruleset. It matches exactly these
-21 authentication paths:
+24 authentication paths (session-revocation endpoints are deliberately excluded):
 
 - OTP and password recovery: /api/v1/auth/otp/request, /api/v1/auth/otp/send,
   /api/v1/auth/otp/verify, /api/v1/auth/password/reset-with-otp,
   /api/v1/auth/recovery/request, /api/v1/auth/recovery/reset-password.
-- Password and account entry: /api/v1/auth/password/login,
+- Password, account and session lifecycle: /api/v1/auth/password/login,
   /api/v1/auth/password/register, /api/v1/auth/login,
   /api/v1/auth/login/unified, /api/v1/auth/signup/customer,
-  /api/v1/auth/signup/driver, /api/v1/auth/oauth/apple.
+  /api/v1/auth/signup/driver, /api/v1/auth/oauth/apple,
+  /api/v1/auth/change-password, /api/v1/auth/token/refresh,
 - Admin authentication: /api/v1/auth/admin/password/login,
   /api/v1/auth/admin/mfa/setup, /api/v1/auth/admin/mfa/enable,
   /api/v1/auth/admin/invitations/accept, /api/v1/auth/mfa/challenge-verify.
-- Passkey and verification: /api/v1/auth/passkey/login-challenge,
-  /api/v1/auth/passkey/login-verify, /api/v1/auth/email/send-verification.
+- Passkey and email verification: /api/v1/auth/passkey/login-challenge,
+  /api/v1/auth/passkey/login-verify, /api/v1/auth/email/send-verification,
+  /api/v1/auth/email/verify.
 
 The rule counts by source IP and Cloudflare colocation (cf.colo.id + ip.src),
 then blocks bursts above 20 matching requests in a 10-second period for 10 seconds.
-Ride booking, driver GPS/location, map, chat, payment, general Admin and other
-non-listed API paths are not matched by this rule.
+Ride booking, driver GPS/location, map, chat, payment and non-listed Admin routes
+are not matched by this rule.
 
 This uses the one rate-limit rule available on the current Cloudflare Free zone.
 It is edge mitigation, not an account-wide identity-aware limiter. Several mobile
@@ -137,6 +138,26 @@ were performed.
 Tune thresholds only after observing real login/admin traffic. Repeated failures from
 mobile-carrier NAT can represent several legitimate users sharing one public IP; keep
 the automatic block temporary and review false positives before lowering thresholds.
+
+## Authentication rate limiting (Redis fail-closed)
+
+Authentication and OTP rate-limit scopes (`auth`, `otp_request`, and per-phone OTP
+request/verify/reset counters) use the Redis-only `incr_strict` operation. They never
+fall back to per-process in-memory counters, which would allow limits to diverge
+between API instances. When Redis is unavailable, these endpoints return HTTP 503
+with `Retry-After: 5` and `Cache-Control: no-store`; OTP/SMS dispatch and password
+reset processing do not continue without a distributed counter.
+
+Logout and logout-all use a separate bounded session-revocation limiter with the
+availability-oriented fallback. Session revocation must remain reachable during a
+Redis outage: the service first commits `Session.is_revoked=true` in PostgreSQL, and
+the active-session dependency independently checks that database flag. The Redis
+revocation marker accelerates cross-instance checks but is not the authoritative
+persistence record. Do not attach the fail-closed authentication limiter to logout.
+
+Other non-authentication scopes such as ride booking, driver accept, payment and
+chat retain their existing availability-oriented fallback. Do not disable Redis
+health checks to bypass an authentication 503. Restore Redis connectivity and retry.
 
 ## Android release network policy (main branch enforced by CI)
 
@@ -269,15 +290,21 @@ leave or a device is lost.
 - [ ] Security events visible in centralized SIEM with redaction confirmed; Logpush
       currently has no configured account- or zone-level jobs and the current Cloudflare
       connection lacks Logs Write permission.
-- [ ] Application IDS/IPS implementation branch has passed full CI, merged and deployed;
-      Redis connectivity, temporary blocks, alert delivery and mobile-carrier NAT false
-      positives must be verified with controlled Production tests before calling it active.
+- [ ] Application IDS/IPS is merged, enabled and deployed to Production; the deployment
+      starts successfully and platform liveness returns 200. A controlled blocking test,
+      direct readiness/Redis proof, alert delivery and mobile-carrier NAT false-positive
+      review remain pending. Do not label network IDS/EDR/SIEM coverage as implemented.
 - [ ] EDR and full-disk encryption installed on corporate endpoints.
 - [ ] Bandit, pip-audit, CodeQL, Gitleaks and dependency review are passing.
 - [ ] Production OWASP ZAP passive baseline workflow merged, executed, and findings
       triaged; an active penetration test remains a separately authorized exercise.
-- [ ] Off-host encrypted backups and isolated PostgreSQL restore drill verified.
+- [ ] Production and QA have separate passwordless, SELECT-only backup-reader roles;
+      Production Alembic migration 20261229_01 is deployed and QA role grants were
+      verified independently. No GitHub Environment DB URL/encryption/R2 secrets or
+      activation variables are configured, no encrypted backup object exists, and no
+      isolated Production restore drill has been completed.
 - [ ] Incident response owner, escalation contacts and recovery operators assigned.
+
 ## Git secret-scan scope and historical triage
 
 - Pull requests and pushes run blocking Gitleaks scans only over commits introduced by that change (`base..HEAD` for PRs). This prevents unrelated historical findings from masking a newly introduced credential.
@@ -292,10 +319,13 @@ leave or a device is lost.
   affect multiple legitimate riders behind a shared mobile-carrier NAT.
 - The Driver private-document viewer has CI evidence; installation and verification
   on the physical OPPO pilot device remain outstanding.
-- The Production backup worker is not active until the production-backups GitHub
-  Environment secrets, a bucket-scoped R2 token and PRODUCTION_BACKUP_ENABLED=true
-  are configured. QA has a separately provisioned no-password backup-reader role;
-  QA credentials and R2 tokens remain distinct and the QA workflow is also disabled.
+- Production and QA each have a separate passwordless `vaisentra_backup_reader` role.
+  Production Alembic migration 20261229_01 is deployed; the QA role was provisioned and
+  its 168-table SELECT-only grants/default privileges were verified. The roles have no
+  passwords. Backup workflows remain disabled until separate environment-specific
+  GitHub Environment DB URL, AES-256 key, bucket-scoped R2 credentials and explicit
+  PRODUCTION_BACKUP_ENABLED / QA_BACKUP_ENABLED variables are configured. No off-host
+  encrypted backup object or isolated restore evidence exists yet.
 - The current GitHub integration cannot write repository rulesets/branch protection,
   so main still has no required-check enforcement.
 - Cloudflare Logpush/SIEM is not configured; the current Cloudflare token lacks the
@@ -303,3 +333,4 @@ leave or a device is lost.
 - Thirty-two legacy driver document/inspection-photo objects remain unavailable;
   recover originals only, never synthesize verification evidence.
 - Mapbox token scope/pinning and vendor certificate-rotation proof remain open.
+

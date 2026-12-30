@@ -10,6 +10,17 @@ settings.DATABASE_URL = "sqlite+aiosqlite:///file:testdb?mode=memory&cache=share
 settings.DATABASE_URL_SYNC = "sqlite:///file:testdb?mode=memory&cache=shared&uri=true"
 settings.REDIS_URL = os.getenv("REDIS_TEST_URL") or None
 
+# RedisManager captures REDIS_URL when the singleton is constructed. Some test
+# imports can create it before pytest applies the test-service URL above, so
+# explicitly synchronize the already-imported singleton with the real CI Redis
+# service. Auth/OTP rate-limit tests must exercise Redis, never the memory fallback.
+from backend.infrastructure.cache.redis_client import redis_client
+redis_client.redis_url = settings.REDIS_URL
+redis_client._redis = None
+redis_client.is_connected = False
+redis_client._last_reconnect_attempt = 0.0
+redis_client._reconnect_backoff = 1.0
+
 import pytest
 import pytest_asyncio
 from sqlalchemy import select

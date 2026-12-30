@@ -14,6 +14,7 @@ from backend.api.deps import get_current_user
 from backend.infrastructure.security.rate_limiter import (
     auth_rate_limiter,
     otp_rate_limiter,
+    session_revocation_rate_limiter,
     enforce_phone_rate_limit,
     extract_client_ip,
     OTP_PHONE_REQUEST_LIMIT,
@@ -146,6 +147,7 @@ async def request_otp(
         scope="otp_request_phone",
         max_requests=OTP_PHONE_REQUEST_LIMIT,
         window_seconds=300,
+        fail_closed=True,
     )
     service = AuthService(db)
     return await service.request_otp(
@@ -162,6 +164,7 @@ async def verify_otp(payload: OtpVerifyPayload, request: Request, db: AsyncSessi
         scope="otp_verify_phone",
         max_requests=OTP_PHONE_VERIFY_LIMIT,
         window_seconds=60,
+        fail_closed=True,
     )
     service = AuthService(db)
     ip = extract_client_ip(request)
@@ -284,7 +287,7 @@ async def oauth_apple(payload: OAuthPayload, request: Request, db: AsyncSession 
     )
 
 # 4. Passkey Sign-In (SECURITY CONTAINMENT: Fail-Closed)
-@router.get("/passkey/login-challenge")
+@router.get("/passkey/login-challenge", dependencies=[Depends(auth_rate_limiter)])
 async def passkey_login_challenge(db: AsyncSession = Depends(get_db)):
     service = UserGovernanceService(db)
     return await service.create_passkey_challenge()
@@ -323,12 +326,12 @@ async def mfa_challenge_verify(payload: MfaChallengeVerifyPayload, request: Requ
     )
 
 # 12. Verified Email Address
-@router.post("/email/send-verification")
+@router.post("/email/send-verification", dependencies=[Depends(auth_rate_limiter)])
 async def send_email_verification(current_user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
     service = UserGovernanceService(db)
     return await service.send_email_verification(current_user.id)
 
-@router.post("/email/verify")
+@router.post("/email/verify", dependencies=[Depends(auth_rate_limiter)])
 async def verify_email(payload: EmailVerifyPayload, current_user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
     service = UserGovernanceService(db)
     return await service.verify_email_code(current_user.id, payload.code)
@@ -363,6 +366,7 @@ async def reset_password_with_otp(
         scope="otp_verify_phone",
         max_requests=OTP_PHONE_VERIFY_LIMIT,
         window_seconds=60,
+        fail_closed=True,
     )
     service = AuthService(db)
     ip = extract_client_ip(request)
@@ -515,31 +519,36 @@ class LogoutPayload(BaseModel):
     fcm_token: Optional[str] = Field(None, max_length=512)
 
 
-@router.post("/logout")
+@router.post("/logout", dependencies=[Depends(session_revocation_rate_limiter)])
 async def logout(
     request: Request,
     payload: Optional[LogoutPayload] = Body(default=None),
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db)
 ):
-    """Terminates active session, blacklists it across distributed instances, and deactivates optional device push token."""
-    auth_header = request.headers.get("authorization", "")
-    if auth_header.startswith("Bearer "):
-        token = auth_header.split(" ")[1]
-        try:
-            decoded = decode_jwt_token(token)
-            session_id = decoded.get("session_id")
-            if session_id:
-                service = AuthService(db)
-                await service.revoke_session(session_id)
-        except Exception:
-            pass
+    """Revoke the authenticated session and deactivate an optional device push token."""
+    session_id = getattr(request.state, "session_id", None)
+    if not session_id:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="An active authenticated session is required.",
+        )
+    try:
+        await AuthService(db).revoke_session(session_id)
+    except Exception:
+        await db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Session revocation is temporarily unavailable. Please retry.",
+            headers={"Retry-After": "5", "Cache-Control": "no-store"},
+        ) from None
+
     if payload and payload.fcm_token:
         from backend.application.services.notification_service import NotificationService
         await NotificationService(db).deactivate_token(current_user.id, payload.fcm_token)
     return {"message": "Session terminated successfully."}
 
-@router.post("/logout-all")
+@router.post("/logout-all", dependencies=[Depends(session_revocation_rate_limiter)])
 async def logout_all(
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db)

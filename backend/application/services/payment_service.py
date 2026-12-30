@@ -672,6 +672,12 @@ class PaymentService:
             if not allow_supersede_on_amount_change:
                 lease_stmt = lease_stmt.where(Payment.provider_order_id.is_(None))
 
+            # The predicate is evaluated by the database. Do not let SQLAlchemy's
+            # Python "evaluate" synchronizer compare a naive in-memory lease timestamp
+            # with the timezone-aware UTC bound used by the database predicate.
+            # "fetch" synchronizes matching identities from the database without
+            # re-evaluating datetime comparisons in Python.
+            lease_stmt = lease_stmt.execution_options(synchronize_session="fetch")
             lease_res = await self.db.execute(lease_stmt)
             if lease_res.rowcount == 1:
                 await self.db.commit()
