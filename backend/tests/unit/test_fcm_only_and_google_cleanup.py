@@ -578,3 +578,50 @@ async def test_logout_does_not_claim_success_when_session_revocation_fails(db_se
 
     await db_session.refresh(session)
     assert session.is_revoked is False
+
+
+@pytest.mark.asyncio
+async def test_logout_all_remains_available_and_revokes_sessions_when_redis_is_unavailable(db_session, monkeypatch):
+    """Database session revocation remains authoritative during a Redis outage."""
+    from backend.infrastructure.cache.redis_client import redis_client
+
+    suffix = uuid.uuid4().hex[:8]
+    user = User(
+        phone_number=f"+9193{int(suffix[:6], 16) % 100000000:08d}",
+        email=f"logout_all_{suffix}@erickshaw.in",
+        full_name="Logout All Test",
+        role="customer",
+        is_active=True,
+        is_verified=True,
+    )
+    db_session.add(user)
+    await db_session.flush()
+
+    session = Session(
+        id=str(uuid.uuid4()),
+        user_id=user.id,
+        token_hash=hash_secret(f"logout-all:{suffix}"),
+        is_revoked=False,
+        expires_at=__import__("datetime").datetime.now(__import__("datetime").timezone.utc)
+        + __import__("datetime").timedelta(hours=1),
+    )
+    db_session.add(session)
+    await db_session.commit()
+
+    async def redis_unavailable():
+        return None
+
+    monkeypatch.setattr(redis_client, "_get_redis", redis_unavailable)
+    headers = {
+        "Authorization": f"Bearer {create_jwt_token(user.id, 'customer', session.id)}"
+    }
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        response = await client.post("/api/v1/auth/logout-all", headers=headers)
+
+    assert response.status_code == 200, response.text
+    db_session.expire_all()
+    persisted = (
+        await db_session.execute(select(Session).where(Session.id == session.id))
+    ).scalar_one()
+    assert persisted.is_revoked is True
