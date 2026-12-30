@@ -607,6 +607,7 @@ async def test_logout_all_remains_available_and_revokes_sessions_when_redis_is_u
     )
     db_session.add(session)
     await db_session.commit()
+    session_id = session.id
 
     async def redis_unavailable():
         return None
@@ -622,6 +623,6 @@ async def test_logout_all_remains_available_and_revokes_sessions_when_redis_is_u
     assert response.status_code == 200, response.text
     db_session.expire_all()
     persisted = (
-        await db_session.execute(select(Session).where(Session.id == session.id))
+        await db_session.execute(select(Session).where(Session.id == session_id))
     ).scalar_one()
     assert persisted.is_revoked is True
