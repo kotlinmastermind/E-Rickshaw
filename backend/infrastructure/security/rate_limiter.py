@@ -1,5 +1,6 @@
 import hashlib
 import ipaddress
+import logging
 import os
 import time
 from typing import Dict, Optional
@@ -7,6 +8,18 @@ from fastapi import Request, HTTPException, status
 from backend.infrastructure.cache.redis_client import redis_client
 from backend.integrations.sms.provider import normalize_e164_phone
 from backend.infrastructure.security.edge_auth import edge_auth_required, is_trusted_edge_request
+
+logger = logging.getLogger("security.rate_limit")
+_last_rate_limit_warning_by_scope: dict[str, float] = {}
+
+
+def _warn_rate_limit_unavailable(scope: str) -> None:
+    """Throttle outage warnings so a Redis incident cannot amplify log volume."""
+    now = time.monotonic()
+    previous = _last_rate_limit_warning_by_scope.get(scope, 0.0)
+    if now - previous >= 60.0:
+        _last_rate_limit_warning_by_scope[scope] = now
+        logger.warning("SECURITY_RATE_LIMIT_UNAVAILABLE scope=%s", scope)
 
 
 # Cloudflare's published proxied-traffic source ranges. Keep this list aligned
@@ -120,12 +133,35 @@ async def _enforce_rate_limit(
     scope: str,
     max_requests: int,
     window_seconds: int,
+    fail_closed: bool = False,
 ) -> Dict[str, str]:
     now = int(time.time())
     window_bucket = now // window_seconds
     cache_key = f"ratelimit:{scope}:{identifier}:{window_bucket}"
 
-    current_count = await redis_client.incr(cache_key, ex=window_seconds * 2)
+    try:
+        if fail_closed:
+            # Authentication/OTP counters must be shared across all API instances.
+            # RedisManager.incr_strict never falls back to process-local memory.
+            current_count = await redis_client.incr_strict(
+                cache_key,
+                ex=window_seconds * 2,
+            )
+        else:
+            current_count = await redis_client.incr(cache_key, ex=window_seconds * 2)
+    except Exception:
+        if not fail_closed:
+            raise
+        _warn_rate_limit_unavailable(scope)
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Authentication rate limiting is temporarily unavailable. Please retry shortly.",
+            headers={
+                "Retry-After": "5",
+                "Cache-Control": "no-store",
+            },
+        ) from None
+
     remaining = max(0, max_requests - current_count)
     reset_time = (window_bucket + 1) * window_seconds
     retry_after = max(1, reset_time - now)
@@ -161,12 +197,14 @@ class RateLimiter:
         max_requests: int,
         window_seconds: int = 60,
         scope: str = "global",
-        by_user: bool = False
+        by_user: bool = False,
+        fail_closed: bool = False,
     ):
         self.max_requests = max_requests
         self.window_seconds = window_seconds
         self.scope = scope
         self.by_user = by_user
+        self.fail_closed = fail_closed
 
     async def __call__(self, request: Request):
         client_ip = extract_client_ip(request)
@@ -182,6 +220,7 @@ class RateLimiter:
             scope=self.scope,
             max_requests=self.max_requests,
             window_seconds=self.window_seconds,
+            fail_closed=self.fail_closed,
         )
         return True
 
@@ -191,6 +230,7 @@ async def enforce_phone_rate_limit(
     scope: str = "otp_phone",
     max_requests: int = 5,
     window_seconds: int = 300,
+    fail_closed: bool = False,
 ) -> bool:
     """Enforces a per-normalized-phone rate limit independent of client IP."""
     norm_phone = normalize_e164_phone(phone_number)
@@ -202,6 +242,7 @@ async def enforce_phone_rate_limit(
         scope=scope,
         max_requests=max_requests,
         window_seconds=window_seconds,
+        fail_closed=fail_closed,
     )
     return True
 
@@ -218,8 +259,18 @@ ADMIN_LIMIT = int(os.getenv("RATE_LIMIT_ADMIN", "100"))
 DEVICE_TOKEN_LIMIT = int(os.getenv("RATE_LIMIT_DEVICE_TOKEN", "30"))
 
 # Predefined rate limiters for key endpoints
-auth_rate_limiter = RateLimiter(max_requests=AUTH_LIMIT, window_seconds=60, scope="auth")
-otp_rate_limiter = RateLimiter(max_requests=10, window_seconds=60, scope="otp_request")
+auth_rate_limiter = RateLimiter(
+    max_requests=AUTH_LIMIT,
+    window_seconds=60,
+    scope="auth",
+    fail_closed=True,
+)
+otp_rate_limiter = RateLimiter(
+    max_requests=10,
+    window_seconds=60,
+    scope="otp_request",
+    fail_closed=True,
+)
 ride_booking_rate_limiter = RateLimiter(max_requests=RIDE_LIMIT, window_seconds=60, scope="ride_booking", by_user=True)
 driver_accept_rate_limiter = RateLimiter(max_requests=DRIVER_LIMIT, window_seconds=60, scope="driver_accept", by_user=True)
 payment_rate_limiter = RateLimiter(max_requests=PAYMENT_LIMIT, window_seconds=60, scope="payment", by_user=True)
