@@ -58,3 +58,38 @@ async def test_security_incr_strict_uses_atomic_remote_expiring_counter(monkeypa
     assert await manager.incr_strict("security:ids:fail:test", ex=300) == 7
     assert fake.args == (manager.INCR_EXPIRE_LUA, 1, "security:ids:fail:test", 300)
 
+
+@pytest.mark.asyncio
+async def test_concurrent_first_redis_connection_shares_one_bounded_connect_attempt(monkeypatch):
+    import asyncio
+    import redis.asyncio as aioredis
+
+    manager = RedisManager()
+    manager.redis_url = "redis://redis.test/0"
+    release_ping = asyncio.Event()
+
+    class FakeRedis:
+        async def ping(self):
+            await release_ping.wait()
+            return True
+
+        async def eval(self, script, numkeys, key, ttl):
+            return 1
+
+    fake = FakeRedis()
+    monkeypatch.setattr(aioredis, "from_url", lambda *args, **kwargs: fake)
+
+    first = asyncio.create_task(manager._get_redis())
+    # Let the first caller enter ping and hold the connection attempt open.
+    await asyncio.sleep(0)
+    second = asyncio.create_task(manager.incr_strict("ratelimit:auth:ip:test:0", ex=120))
+    await asyncio.sleep(0)
+
+    # The second strict caller must wait for the in-flight connection attempt;
+    # it must not fail closed just because the first caller set reconnect backoff.
+    assert not second.done()
+
+    release_ping.set()
+    assert await first is fake
+    assert await second == 1
+    assert manager.is_connected is True
