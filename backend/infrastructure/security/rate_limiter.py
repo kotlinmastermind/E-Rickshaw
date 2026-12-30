@@ -19,7 +19,7 @@ def _warn_rate_limit_unavailable(scope: str) -> None:
     previous = _last_rate_limit_warning_by_scope.get(scope, 0.0)
     if now - previous >= 60.0:
         _last_rate_limit_warning_by_scope[scope] = now
-        _warn_rate_limit_unavailable(scope)
+        logger.warning("SECURITY_RATE_LIMIT_UNAVAILABLE scope=%s", scope)
 
 
 # Cloudflare's published proxied-traffic source ranges. Keep this list aligned
@@ -152,7 +152,7 @@ async def _enforce_rate_limit(
     except Exception:
         if not fail_closed:
             raise
-        logger.warning("SECURITY_RATE_LIMIT_UNAVAILABLE scope=%s", scope)
+        _warn_rate_limit_unavailable(scope)
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="Authentication rate limiting is temporarily unavailable. Please retry shortly.",
