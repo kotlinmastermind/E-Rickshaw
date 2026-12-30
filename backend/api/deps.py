@@ -66,6 +66,7 @@ async def get_current_user(
 
     if request is not None:
         request.state.user = user
+        request.state.session_id = session_id
     return user
 
 async def get_current_active_user(user: User = Depends(get_current_user)) -> User:
