@@ -14,6 +14,7 @@ from backend.api.deps import get_current_user
 from backend.infrastructure.security.rate_limiter import (
     auth_rate_limiter,
     otp_rate_limiter,
+    session_revocation_rate_limiter,
     enforce_phone_rate_limit,
     extract_client_ip,
     OTP_PHONE_REQUEST_LIMIT,
@@ -518,7 +519,7 @@ class LogoutPayload(BaseModel):
     fcm_token: Optional[str] = Field(None, max_length=512)
 
 
-@router.post("/logout", dependencies=[Depends(auth_rate_limiter)])
+@router.post("/logout", dependencies=[Depends(session_revocation_rate_limiter)])
 async def logout(
     request: Request,
     payload: Optional[LogoutPayload] = Body(default=None),
@@ -542,7 +543,7 @@ async def logout(
         await NotificationService(db).deactivate_token(current_user.id, payload.fcm_token)
     return {"message": "Session terminated successfully."}
 
-@router.post("/logout-all", dependencies=[Depends(auth_rate_limiter)])
+@router.post("/logout-all", dependencies=[Depends(session_revocation_rate_limiter)])
 async def logout_all(
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db)
