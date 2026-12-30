@@ -431,6 +431,9 @@ class RedisManager:
         self._last_reconnect_attempt = 0.0
         self._reconnect_backoff = 1.0
         self._max_reconnect_backoff = 60.0
+        # A single request owns each connection attempt; overlapping strict callers
+        # wait for that result instead of mistaking the connect backoff for an outage.
+        self._connection_attempt_in_progress = False
 
     async def _get_redis(self):
         if not self.redis_url:
@@ -440,11 +443,26 @@ class RedisManager:
         if self.is_connected and self._redis:
             return self._redis
 
-        # If disconnected, apply exponential backoff with jitter before retrying
+        # The first caller owns the connect/ping attempt. Other concurrent callers
+        # wait for that same attempt instead of returning None just because the
+        # owner's reconnect-backoff timestamp is fresh. This matters for strict
+        # authentication counters during worker cold-start and Redis recovery.
+        if self._connection_attempt_in_progress:
+            import asyncio
+
+            deadline = time.monotonic() + 10.5  # two bounded 5-second socket timeouts + margin
+            while self._connection_attempt_in_progress and time.monotonic() < deadline:
+                await asyncio.sleep(0.01)
+            if self.is_connected and self._redis:
+                return self._redis
+            return None
+
+        # If disconnected, apply exponential backoff with jitter before retrying.
         if (now - self._last_reconnect_attempt) < self._reconnect_backoff:
             return None
 
         self._last_reconnect_attempt = now
+        self._connection_attempt_in_progress = True
         try:
             import redis.asyncio as aioredis
             import random
@@ -474,6 +492,8 @@ class RedisManager:
                 "Gracefully falling back to in-memory TTL cache."
             )
             return None
+        finally:
+            self._connection_attempt_in_progress = False
 
     async def get(self, key: str) -> Optional[str]:
         client = await self._get_redis()
