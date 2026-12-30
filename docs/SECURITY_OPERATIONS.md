@@ -73,7 +73,7 @@ Admin SPA, FastAPI backend, PostgreSQL/Supabase, Redis, Cloudflare and Render.
 
 On 2026-12-30, the Production zone's single Free-plan http_ratelimit entrypoint
 rule was expanded and read back from the live ruleset. It matches exactly these
-26 authentication paths:
+24 authentication paths (session-revocation endpoints are deliberately excluded):
 
 - OTP and password recovery: /api/v1/auth/otp/request, /api/v1/auth/otp/send,
   /api/v1/auth/otp/verify, /api/v1/auth/password/reset-with-otp,
@@ -83,7 +83,6 @@ rule was expanded and read back from the live ruleset. It matches exactly these
   /api/v1/auth/login/unified, /api/v1/auth/signup/customer,
   /api/v1/auth/signup/driver, /api/v1/auth/oauth/apple,
   /api/v1/auth/change-password, /api/v1/auth/token/refresh,
-  /api/v1/auth/logout, /api/v1/auth/logout-all.
 - Admin authentication: /api/v1/auth/admin/password/login,
   /api/v1/auth/admin/mfa/setup, /api/v1/auth/admin/mfa/enable,
   /api/v1/auth/admin/invitations/accept, /api/v1/auth/mfa/challenge-verify.
@@ -149,9 +148,16 @@ between API instances. When Redis is unavailable, these endpoints return HTTP 50
 with `Retry-After: 5` and `Cache-Control: no-store`; OTP/SMS dispatch and password
 reset processing do not continue without a distributed counter.
 
-Non-authentication scopes such as ride booking, driver accept, payment and chat
-retain their existing availability-oriented fallback. Do not disable Redis health
-checks to bypass an authentication 503. Restore Redis connectivity and retry.
+Logout and logout-all use a separate bounded session-revocation limiter with the
+availability-oriented fallback. Session revocation must remain reachable during a
+Redis outage: the service first commits `Session.is_revoked=true` in PostgreSQL, and
+the active-session dependency independently checks that database flag. The Redis
+revocation marker accelerates cross-instance checks but is not the authoritative
+persistence record. Do not attach the fail-closed authentication limiter to logout.
+
+Other non-authentication scopes such as ride booking, driver accept, payment and
+chat retain their existing availability-oriented fallback. Do not disable Redis
+health checks to bypass an authentication 503. Restore Redis connectivity and retry.
 
 ## Android release network policy (main branch enforced by CI)
 
