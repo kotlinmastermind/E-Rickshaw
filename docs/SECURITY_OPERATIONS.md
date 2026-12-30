@@ -20,10 +20,15 @@ Admin SPA, FastAPI backend, PostgreSQL/Supabase, Redis, Cloudflare and Render.
   exempt for platform health checks. The edge header value is never placed in source
   control or ordinary application logs. WebSocket origin-guard behavior still requires
   a controlled live handshake test.
-- A custom Cloudflare firewall rule blocks common secret-file, VCS, WordPress and
-  framework-exploit probe paths (for example .env/.git, phpMyAdmin, wp-login/xmlrpc,
-  PHPUnit and actuator/env paths) before they reach the origin. The expression passed
-  Cloudflare validate-only/dry-run before it was enabled.
+- A custom Cloudflare firewall rule blocks secret/configuration/VCS paths,
+  private-key and database-backup file extensions, and common exploit/scanner paths
+  before they reach the origin. The live expression covers .env/.git/.svn/.hg/.bzr,
+  .aws/.ssh/.docker/.npmrc/.pypirc, .htaccess/.htpasswd/.DS_Store/.idea/.vscode,
+  phpMyAdmin, WordPress login/admin, xmlrpc, PHPUnit, actuator/env, server-status,
+  config.php, .pem/.key/.p12/.pfx/.jks/.keystore and .bak/.old/.orig/.sql.
+  The updated expression was accepted and read back from the live Cloudflare
+  http_request_firewall_custom entrypoint. No intentional probe burst was sent to
+  Production.
 - Backend client-IP resolution trusts Cloudflare CF-Connecting-IP only when the direct
   peer is inside Cloudflare's published IPv4/IPv6 proxy ranges, or when the per-request
   origin-authentication secret has already verified that Cloudflare injected the request.
