@@ -10,6 +10,16 @@ from backend.integrations.sms.provider import normalize_e164_phone
 from backend.infrastructure.security.edge_auth import edge_auth_required, is_trusted_edge_request
 
 logger = logging.getLogger("security.rate_limit")
+_last_rate_limit_warning_by_scope: dict[str, float] = {}
+
+
+def _warn_rate_limit_unavailable(scope: str) -> None:
+    """Throttle outage warnings so a Redis incident cannot amplify log volume."""
+    now = time.monotonic()
+    previous = _last_rate_limit_warning_by_scope.get(scope, 0.0)
+    if now - previous >= 60.0:
+        _last_rate_limit_warning_by_scope[scope] = now
+        _warn_rate_limit_unavailable(scope)
 
 
 # Cloudflare's published proxied-traffic source ranges. Keep this list aligned
